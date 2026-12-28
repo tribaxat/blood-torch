@@ -32,6 +32,8 @@ $docs = @('The red kite is over the hill. Mia picks it up and walks home. ' * 16
 
 ## Session protocol
 
+For opt-in CUDA BF16 and FP16 training, see [precision, scaling and skipped updates](../docs/precision.md). FP32 remains the default.
+
 Use the [memory planner](../docs/memory.md) for budget fields, the read-only `plan` request and recoverable context refusals.
 
 On the development branch, `size` also accepts a [validated shape](../docs/configuration.md#development-checkout) such as `"1x32"`. The opening reply adds `config` with the resolved dimensions, positions, context, vocabulary, memory and parameter count. An omitted size still selects small. For a base file the stored model determines geometry. For custom shapes or more than 8,449 IDs, request `"versioned":true` on save. See [snapshot formats and recovery](../docs/snapshots.md) for file budgets, compatibility and exact CPU continuation.

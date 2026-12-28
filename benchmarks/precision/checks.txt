@@ -1,0 +1,5 @@
+fp16=0.0 fp16_scaled=1.1920929e-7 bf16=1.1920929e-7
+fp32 size=1x32 rows=1 context=128 scale=1 mma=0 two_chunks=5.55362963676453 single=5.55363 next=5.384977 replay=5.384978 single_next=5.384977
+bf16 size=1x32 rows=1 context=128 scale=1 mma=12 two_chunks=5.55363249778748 single=5.5536323 next=5.3850474 replay=5.385049 single_next=5.3850484
+fp16 size=1x32 rows=1 context=128 scale=128 mma=12 two_chunks=5.55363178253174 single=5.553632 next=5.3849792 replay=5.3849792 single_next=5.38498
+fp16 size=1x32 rows=1 context=128 scale=1073741824 skipped=2 step=1 unchanged_sha256=84378AA18F080DB82504708B6FEF8C8F7CD0B58A52FC5676EF82FE3D9FD7BF8E
