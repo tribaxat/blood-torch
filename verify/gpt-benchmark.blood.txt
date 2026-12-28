@@ -14,7 +14,7 @@ namespace gpt_bench
 // GptTape.loss, backward, Optimizer.step and zero_grad. Both start from the same weights,
 // read the same ids and targets and use rate 0.003, decay 0.05, beta2 0.95 and clip 1.
 // Before any timing the first update of both is compared: loss within 1e-5, every gradient within 1e-4
-// of the largest gradient, weights within the largest weight (coarse).
+// of the largest gradient of the same named parameter, weights within the largest weight (coarse).
 
 const WARMUPS: u64 = 2
 const WINDOWS: u64 = 5
@@ -100,7 +100,10 @@ fn check(c: Case, g: bloodtorch.GPT, p0: Vec<f32>, x: [u64], y: [u64]) needs { s
     let loss = k.m.loss(mut t,k.ps,x,y,c.time)?
     let lv = t.value(k.ps,loss).values()[0]
     t.backward(mut k.ps,loss)?
-    let grad = max_ratio(k.m.grads_flat(k.ps)?,want.values)
+    // The specialized gradient as a parameter set gives the same names, so each parameter is compared on its own scale.
+    let named = bloodtorch.GptTape.new(g,want.values)?
+    let grad: f64 = 0.0
+    for id in k.ps.ids() { grad = std.f64.max(grad,max_ratio(k.ps.grad(id).values(),named.1.value(id).values())) }
     let _ = s.opt.update(mut s.p,want.values,RATE)
     let _ = k.opt.step(mut k.ps)?
     let weights = max_ratio(k.m.values_flat(k.ps)?,s.p)

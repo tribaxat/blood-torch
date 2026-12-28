@@ -277,13 +277,13 @@ struct GtStep { norm: f32, logits: f32, loss: f32, grad: f64, first: f64, second
 // `steps` updates of the specialized trainer and the composed one from the same weights and ids, compared after
 // each. With `synced` the composed weights are replaced by the specialized ones after every update, so each
 // step compares one update from equal weights. Without, each trainer runs on its own weights.
-priv fn gt_steps(g: GPT, seed: u64, rows: u64, time: u64, steps: u64, synced: bool) -> Vec<GtStep>
+priv fn gt_steps(g: GPT, seed: u64, rows: u64, time: u64, steps: u64, synced: bool, clip: bool) -> Vec<GtStep>
     fails { TapeError, TensorError, GptTapeError, OptimError, ParamError, LoadError } {
     let p = gt_init(g,seed)
     let built = GptTape.new(g,p)?
     let m = built.0
     let ps = built.1
-    let opt = Optimizer.new(ps,.Adamw,.Constant { rate: GT_RATE },0.05,.Some(1.0),0.95)?
+    let opt = Optimizer.new(ps,.Adamw,.Constant { rate: GT_RATE },0.05,if clip { .Some(1.0) } else { .None },0.95)?
     let spec = AdamW.new(g.count())
     let out = Vec.new<GtStep>()
     for s in 0..steps {
@@ -300,7 +300,7 @@ priv fn gt_steps(g: GPT, seed: u64, rows: u64, time: u64, steps: u64, synced: bo
         let gr = gt_ratio(m.grads_flat(ps)?,want.values,g)
         let norm = opt.step(mut ps)?
         ps.zero_grad()
-        let _ = spec.update(mut p,want.values,GT_RATE)
+        let _ = spec.apply(mut p,want.values,GT_RATE,0.95,0.05,clip)
         let bytes = opt.save(ps)?
         let f1 = gt_ratio(m.flat(gt_moments(bytes,ps,false))?,spec.first,g)
         let f2 = gt_ratio(m.flat(gt_moments(bytes,ps,true))?,spec.second,g)
@@ -315,7 +315,7 @@ test "composed GPT matches the specialized trainer: logits, loss, gradients and 
     // (layers, width, rows, time): two layers and one head, two heads and several rows, a short context, one position.
     let cases: [(u64, u64, u64, u64)] = [(2,32,2,8),(1,64,3,5),(2,32,4,2),(1,32,4,1)]
     for c in cases {
-        let r = gt_steps(GPT { layers: c.0, width: c.1 },c.0*100+c.1,c.2,c.3,1,true)?
+        let r = gt_steps(GPT { layers: c.0, width: c.1 },c.0*100+c.1,c.2,c.3,1,true,true)?
         let s = r[0]
         // The gradient norm is above the clip limit 1, so the clipped update is the one compared.
         assert s.norm > 1.0
@@ -327,8 +327,23 @@ test "composed GPT matches the specialized trainer: logits, loss, gradients and 
     }
 }
 
+test "composed GPT matches the specialized trainer at a context of 128 and on an update without clipping" {
+    // A real context: the score matrices are 128 x 128 and the causal mask covers most of them.
+    let long = gt_steps(GPT { layers: 1, width: 32 },5,1,128,1,true,true)?
+    // Clipping off in both trainers, so the update without the clip scale is compared too.
+    let plain = gt_steps(GPT { layers: 2, width: 32 },9,2,8,1,true,false)?
+    assert long[0].norm > 1.0 && plain[0].norm > 1.0
+    for s in [long[0],plain[0]] {
+        assert s.logits <= GT_LOGITS
+        assert s.loss <= GT_LOSS
+        assert s.grad <= GT_GRAD
+        assert s.first <= GT_MOMENT && s.second <= 2.0*GT_MOMENT
+        assert s.weights <= GT_WEIGHT*GT_RATE
+    }
+}
+
 test "composed GPT matches over four updates from equal weights each time" {
-    let r = gt_steps(GPT { layers: 2, width: 32 },7,2,8,4,true)?
+    let r = gt_steps(GPT { layers: 2, width: 32 },7,2,8,4,true,true)?
     for s in r {
         assert s.logits <= GT_LOGITS && s.loss <= GT_LOSS && s.grad <= GT_GRAD
         assert s.first <= GT_MOMENT && s.second <= 2.0*GT_MOMENT
@@ -337,7 +352,7 @@ test "composed GPT matches over four updates from equal weights each time" {
 }
 
 test "composed GPT follows the specialized trainer over free-running updates" {
-    let r = gt_steps(GPT { layers: 1, width: 64 },11,3,5,4,false)?
+    let r = gt_steps(GPT { layers: 1, width: 64 },11,3,5,4,false,true)?
     // The first update starts from equal weights and meets the bounds of the synchronized test.
     assert r[0].logits <= GT_LOGITS && r[0].grad <= GT_GRAD && r[0].weights <= GT_WEIGHT*GT_RATE
     for k in 0..r.len() {
