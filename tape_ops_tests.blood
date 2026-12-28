@@ -557,3 +557,43 @@ test "the unchecked scatter equals the checked one on every layout" {
     let big = gv_fill([2,2,2,2,2,2,2,2],3)?
     assert tg_same_scatter(big.layout().shape(),big.view().permute([7,6,5,4,3,2,1,0])?.layout())?
 }
+
+test "division gradient survives an overflowing quotient and a zero upstream gradient" {
+    // a/b = 1e39 is inf in f32, but db = -g*a/b^2 = -1e-30*1e38/0.01 = -1e10 is finite.
+    let ps = ParamSet.new()
+    let a = ps.add(gv_nums([1.0e38,1.0e38],[2])?)?
+    let b = ps.add(gv_nums([0.1,0.1],[2])?)?
+    let t = GradTape.new(true)
+    let q = t.div(ps,t.param(ps,a)?,t.param(ps,b)?)?
+    assert t.value(ps,q).values()[0] == std.f32.INFINITY
+    t.backward_with(mut ps,q,gv_nums([1.0e-30,0.0],[2])?)?
+    let db = ps.grad(b).values()
+    assert db[0] < -9.0e9 && db[0] > -1.1e10 && db[1] == 0.0
+}
+
+test "a constant gets no gradient buffer and no rule" {
+    let ps = ParamSet.new()
+    let w = ps.add(Tensor.zeros([128,128])?)?
+    let t = GradTape.new(true)
+    let x = t.input(Tensor.zeros([1024,128])?)
+    let y = t.matmul(ps,x,t.param(ps,w)?)?
+    let seed = Tensor.zeros([1024,128])?
+    let b0 = std.perf.heap_bytes()
+    t.backward_with(mut ps,y,seed)?
+    // The result's gradient (512 KiB) and the weight's (64 KiB) and its product (64 KiB), not another 1 MiB for x.
+    assert std.perf.heap_bytes()-b0 < 900000
+    // Only constants: nothing to write, nothing to trap.
+    let c = t.mul(ps,x,x)?
+    t.backward_with(mut ps,c,Tensor.zeros([1024,128])?)?
+    let gw = ps.grad(w).values()
+    for i in 0..gw.len() { assert gw[i] == 0.0 }
+}
+
+test "backward on an inference tape refuses before it allocates" {
+    let ps = ParamSet.new()
+    let off = GradTape.new(false)
+    let x = off.input(Tensor.zeros([1])?)
+    let c0 = std.perf.heap_allocs()
+    let r: Option<TapeError> = try { off.backward(mut ps,x)?; Option.None } catch { e => .Some(e) }
+    assert r == Option.Some(TapeError.NotRecording) && std.perf.heap_allocs() == c0
+}

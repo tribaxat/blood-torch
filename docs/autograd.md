@@ -147,7 +147,7 @@ Every element is checked, in all parameters, with 2 evaluations of the function 
 | `add` | `a += unbroadcast(g)`, `b += unbroadcast(g)`. |
 | `sub` | `a += unbroadcast(g)`, `b -= unbroadcast(g)`. |
 | `mul` | `a += unbroadcast(g * b)`, `b += unbroadcast(g * a)`. |
-| `div` | `a += unbroadcast(g / b)`, `b -= unbroadcast(g * out / b)` where `out = a / b` is the node itself, so `-g*a/b^2` without a second saved tensor. |
+| `div` | `a += unbroadcast(g / b)`, `b -= unbroadcast(((g / b) * a) / b)`, which is `-g*a/b^2` from the two parents without a second saved tensor. It does not go through the node's own `a / b`, which can overflow to infinity where the gradient is finite, and gives NaN for a zero `g`. |
 | `sum` | Every element of `x` receives the gradient of its group: `g` stretched over the reduced axes. |
 | `mean` | The same, with `g` divided by the group size (as in the forward value, in FP32). |
 | `max` | The gradient of a group is divided evenly between the elements equal to its maximum. |
@@ -162,19 +162,19 @@ Every element is checked, in all parameters, with 2 evaluations of the function 
 | Ties for the maximum | Each of the `k` tied elements receives `g/k`, as PyTorch `amax`. `0.0` and `-0.0` tie, `inf` ties with `inf`, `-inf` with `-inf`. The checker sees a tie as a kink: the share lies between the one-sided slopes 0 and 1. |
 | NaN in a maximum | A group with a NaN has the value NaN (as in the forward pass). Its NaN elements are the tied maxima and share the gradient. The other elements get 0. |
 | Empty reduced axis | `sum` and `mean` of nothing have no element in `x` to receive a gradient, so the gradient of `x` stays empty. The mean value is NaN. `max` of an empty axis is refused by the forward call with `Range` unless the result is empty too, when nothing is computed and nothing flows. |
-| Division by zero | IEEE 754 in the value and both gradients, never a trap. `a/0` is `±inf`. `da = g/b` is `±inf`, and `db = -g*out/b` is `±inf` or NaN (`0/0` gives NaN in the value, in `da` an infinity, in `db` NaN). A zero upstream gradient times an infinity is NaN. |
+| Division by zero | IEEE 754 in the value and both gradients, never a trap. `a/0` is `±inf`. `da = g/b` is `±inf`, and `db = -((g/b)*a)/b` is `±inf` or NaN (`0/0` gives NaN in the value, in `da` an infinity, in `db` NaN). A zero upstream gradient times an infinity is NaN. |
 | Empty tensors | Each rule works on an empty operand or result and writes nothing. A broadcast of a length-1 axis to 0 sums nothing and gives 0. |
 | Inner length 0 | The product is zeros of shape `[batch.., m, n]`. `da` has shape `[batch.., m, 0]` and `db` shape `[batch.., 0, n]`, both empty, so the gradients of both operands keep their shape and stay 0. |
 | Rank 0 | Allowed for arithmetic, `sum`, `mean` and `max` (with no axis, a copy). A scalar against `[2,2]` collects all four elements. `matmul` needs rank 2 or more. |
 
-**Guarantees of the tape.** Reachability and the stale-parameter check run over `Add`, `Sub`, `Mul`, `Div`, `Sum`, `Mean`, `Max` and `MatMul` parents as over any node, a bad seed is `SeedShape`, an unrecorded tape is `NotRecording`, and all of these are decided before the first gradient buffer exists (the tests count allocations). Nothing is written to the set until the end of the pass.
+**Guarantees of the tape.** Reachability and the stale-parameter check run over `Add`, `Sub`, `Mul`, `Div`, `Sum`, `Mean`, `Max` and `MatMul` parents as over any node, a bad seed is `SeedShape`, an unrecorded tape is `NotRecording` (also for `backward`, before its seed is allocated), and all of these are decided before the first gradient buffer exists (the tests count allocations). Nothing is written to the set until the end of the pass.
 
 **Memory.**
 
 | Cost | Amount |
 | --- | --- |
 | Per forward node | One tensor of the result (4 bytes per element) plus, when recording, one `TapeOp` (a few words, `Leaf` is the largest). No operand is copied, a stretched operand costs nothing, and an inference tape pushes no op. |
-| Backward pass | One zeroed gradient per live node (the size of its value), as before. Interior gradients are released after use. |
+| Backward pass | One zeroed gradient per live node that needs one (the size of its value). A node needs a gradient when it is a parameter or has a parent that does, so an `input` and what is computed only from constants get no buffer and no rule: the first layer fed by data does not compute `g * W^T`. Interior gradients are released after use. |
 | Temporaries of one rule | `add`, `sub`: none if no axis was stretched, otherwise the sum (the size of the operand). `mul`: none for equal shapes, otherwise one tensor of the result size. `div`: one or two of the result size. `sum`, `mean`: one of the size of `x`, which replaces its gradient, and one of the size of `g` for the mean. `max`: two of the size of `x` (the marks and their product) and two of the size of `g`. `matmul`: one of the product size per operand. All are freed when the rule ends, one rule at a time. |
 
 Transposed operands of matmul take the paths of [the operator table](operators.md#which-layout-takes-which-path): `g * b^T` reads both operands along the inner axis. `a^T * g` reads `g` along its rows.

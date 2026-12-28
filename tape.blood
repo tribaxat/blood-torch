@@ -187,34 +187,48 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
             }
         }
     }
+    // A node needs a gradient when it is a parameter or has a parent that does. A constant
+    // and what only constants feed get no buffer and no rule.
+    let need = Vec.filled<bool>(n,false)
+    for i in 0..n {
+        if live[i] {
+            need[i] = match t.ops[i] {
+                .Leaf { .. } => true,
+                .Add { a, b } | .Mul { a, b } | .Sub { a, b } | .Div { a, b } | .MatMul { a, b } => need[a.at] || need[b.at],
+                .Sum { src, .. } | .Mean { src, .. } | .Max { src, .. } => need[src.at],
+                .View { src, .. } => need[src.at],
+                _ => false,
+            }
+        }
+    }
     let grads = Vec.with_capacity<Tensor>(n)
     for i in 0..n {
-        grads.push(if live[i] { tape_zeros(t.operand(ps,Var { at: i }).layout().shape())? } else { tape_zeros([0])? })
+        grads.push(if need[i] { tape_zeros(t.operand(ps,Var { at: i }).layout().shape())? } else { tape_zeros([0])? })
     }
-    grads[root.at].add_from(seed)
+    if need[root.at] { grads[root.at].add_from(seed) }
     for k in 0..n {
         let i = root.at-k
-        if live[i] {
+        if need[i] {
             match t.ops[i] {
                 .Add { a, b } => {
                     let g = tape_take(mut grads,i)?
-                    tape_unbroadcast(mut grads[a.at],g,false)?
-                    tape_unbroadcast(mut grads[b.at],g,false)?
+                    if need[a.at] { tape_unbroadcast(mut grads[a.at],g,false)? }
+                    if need[b.at] { tape_unbroadcast(mut grads[b.at],g,false)? }
                 },
                 .Sub { a, b } => {
                     let g = tape_take(mut grads,i)?
-                    tape_unbroadcast(mut grads[a.at],g,false)?
-                    tape_unbroadcast(mut grads[b.at],g,true)?
+                    if need[a.at] { tape_unbroadcast(mut grads[a.at],g,false)? }
+                    if need[b.at] { tape_unbroadcast(mut grads[b.at],g,true)? }
                 },
                 .Mul { a, b } => {
                     let g = tape_take(mut grads,i)?
-                    tape_back_mul(mut grads[a.at],g,t.operand(ps,b))?
-                    tape_back_mul(mut grads[b.at],g,t.operand(ps,a))?
+                    if need[a.at] { tape_back_mul(mut grads[a.at],g,t.operand(ps,b))? }
+                    if need[b.at] { tape_back_mul(mut grads[b.at],g,t.operand(ps,a))? }
                 },
                 .Div { a, b } => {
                     let g = tape_take(mut grads,i)?
-                    tape_back_div_a(mut grads[a.at],g,t.operand(ps,b))?
-                    tape_back_div_b(mut grads[b.at],g,t.operand(ps,Var { at: i }),t.operand(ps,b))?
+                    if need[a.at] { tape_back_div_a(mut grads[a.at],g,t.operand(ps,b))? }
+                    if need[b.at] { tape_back_div_b(mut grads[b.at],g,t.operand(ps,a),t.operand(ps,b))? }
                 },
                 .Sum { src, axes } => {
                     let g = tape_take(mut grads,i)?
@@ -230,8 +244,8 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
                 },
                 .MatMul { a, b } => {
                     let g = tape_take(mut grads,i)?
-                    tape_back_matmul_a(mut grads[a.at],g,t.operand(ps,b))?
-                    tape_back_matmul_b(mut grads[b.at],g,t.operand(ps,a))?
+                    if need[a.at] { tape_back_matmul_a(mut grads[a.at],g,t.operand(ps,b))? }
+                    if need[b.at] { tape_back_matmul_b(mut grads[b.at],g,t.operand(ps,a))? }
                 },
                 .View { src, layout } => {
                     let g = tape_take(mut grads,i)?
@@ -250,6 +264,7 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
 
 // Seed of ones. Only a root with exactly one element has a default seed.
 fn GradTape.backward(t: GradTape, mut ps: ParamSet, root: Var) fails { TapeError } {
+    if !t.record { fail TapeError.NotRecording }
     t.check(ps,root)?
     let shape = t.operand(ps,root).layout()
     if shape.len() != 1 { fail TapeError.NonScalarRoot { len: shape.len() } }

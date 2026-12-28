@@ -118,9 +118,10 @@ priv fn tape_back_div_a(mut d: Tensor, g: Tensor, b: Tensor) fails { TapeError }
     tape_unbroadcast(mut d,q,false)?
 }
 
-// a/b: db = -g*a/b^2, written as -(g*out)/b with the node's own value out.
-priv fn tape_back_div_b(mut d: Tensor, g: Tensor, out: Tensor, b: Tensor) fails { TapeError } {
-    let q = try { g.view().mul(out.view())?.view().div(b.view())? } catch { e => fail TapeError.Tensor { error: e } }
+// a/b: db = -g*a/b^2, written as -((g/b)*a)/b. Not through the node's value a/b, which
+// can overflow where the gradient does not, and where 0*inf gives NaN for a zero g.
+priv fn tape_back_div_b(mut d: Tensor, g: Tensor, a: Tensor, b: Tensor) fails { TapeError } {
+    let q = try { g.view().div(b.view())?.view().mul(a.view())?.view().div(b.view())? } catch { e => fail TapeError.Tensor { error: e } }
     tape_unbroadcast(mut d,q,true)?
 }
 
