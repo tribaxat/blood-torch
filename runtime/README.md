@@ -57,3 +57,13 @@ Check [worker.blood](worker.blood) for field names. An invalid request or a fail
 - BTA1 stores a vocabulary-restricted translation readout. Ordinary rank-four factors are stored separately in JSON. An external index and adapters must be preserved alongside a base when required.
 
 Floating-point atomic reductions on CUDA can give slightly different trajectories. Exact CPU continuation requires the same worker count, batch selection and optimizer settings.
+
+## In-process CUDA API
+
+For a direct Blood dependency, run the following from the BloodTorch root with the same toolkit configuration.
+
+```powershell
+pwsh -NoProfile -File gpu/library.ps1 -Run
+```
+
+This builds a standalone [consumer example](../examples/one-step/cuda.blood.txt). The generated workspace under `runs/cuda-sdk` contains a `lib` package without either CLI, a consumer manifest granting the CUDA FFI and a cuBLAS import library. Use the generated folder as a workspace member. Apps should initialize CUDA explicitly and call `GpuTrainer.open`, `update`, `download`, `restore` and `close` on the same thread. On a normal cross-entropy step, pass `false` as the distillation flag. A distillation step requires a populated target buffer. Keep the model weights and optimizer together whenever training continues. The example verifies a real 2,048-target update, downloads the weights and moments, and checks the next update both before and after restoration.

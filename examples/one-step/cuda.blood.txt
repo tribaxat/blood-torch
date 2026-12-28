@@ -1,0 +1,21 @@
+namespace cuda_example
+
+pub fn main() fails { std.Malformed, std.sys.IoError } {
+    provide { std.sys.Host, bloodtorch.Cuda } {
+        let tok = bloodtorch.Tokenizer.learn(["one two three one two three"],8)?
+        let s = bloodtorch.TrainingState.new("small",move tok,true,73)?
+        let device = bloodtorch.GpuTrainer.open(s.g,s.p,s.opt,128)?
+        let xs = Vec.new<u64>()
+        for i in 0..8192 { xs.push(i%s.g.vocab) }
+        let batch = bloodtorch.batch(xs,mut s.rng)
+        let rows = bloodtorch.zeros(16)
+        let first = device.update(batch,0.003,0.05,false,mut rows)?
+        device.download(mut s.p,mut s.opt)?
+        let second = device.update(batch,0.001,0.05,false,mut rows)?
+        device.restore(s.p,s.opt)?
+        let again = device.update(batch,0.001,0.05,false,mut rows)?
+        device.close()?
+        if second >= first || std.f32.abs(again-second) > 0.0001 { fail std.Malformed { at: 0 } }
+        std.sys.Stdio.write_out("GPU library loss $first -> $second, restored $again\n")?
+    }
+}
