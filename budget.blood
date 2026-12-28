@@ -54,11 +54,10 @@ fn memory_plan(g: GPT, rows: u64, context: u64, workers: u64, teacher: bool) -> 
     let pad = aligned_bytes(g.count())-p
     let aux = aligned_bytes(2*n+5)+aligned_bytes(n+1)+256+context*256
     let scratch = 4*pad+aux
-    // A teacher owns a separate forward-only module, presently 16 x 128.
+    // The teacher owns a forward-only module with the student batch.
     let extra: u64 = if teacher {
-        let tx = 2048*w*4
-        2*(p+pad)+aligned_bytes(4101)+aligned_bytes(2049)+256+128*256+
-            (2+24*l)*tx+l*2048*(w/32)*128*4+2048*g.vocab*4+(if g.memory { 2048*(17+128)*4 } else { 0 })
+        2*(p+pad)+aux+(2+24*l)*x+l*aligned_bytes(scores)+logits+
+            (if g.memory { 2*aligned_bytes(n*8)+aligned_bytes(n)+aligned_bytes(n*context) } else { 0 })
     } else { 0 }
     let host_teacher: u64 = if teacher { p } else { 0 }
     let staging = n*16+(2*n+5+n+1+rows)*4+context*256
@@ -73,5 +72,5 @@ fn memory_plan(g: GPT, rows: u64, context: u64, workers: u64, teacher: bool) -> 
     MemoryPlan { parameters: p, optimizer: 2*p, gradient: p, activations: acts, attention,
         logits: 2*logits, scratch, teacher: extra, host_staging: staging, cpu_peak,
         cpu_gradients: grads, cpu_activations: cpu_acts, cpu_attention: cpu_att, cpu_logits, host_teacher,
-        rows, context, groups, cuda_supported: n == 2048 && g.config_error(context,true).is_empty() }
+        rows, context, groups, cuda_supported: g.batch_error(rows,context,true).is_empty() }
 }

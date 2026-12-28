@@ -10,23 +10,23 @@ fn training_graph(mut plan: Plan, g: GPT) -> Buffers {
 
 fn training_graph_at(mut plan: Plan, g: GPT, context: u64) -> Buffers {
     let result = graph(mut plan,g,context,false)
-    let expected = memory_plan(g,2048/context,context,1,false) ?? { assert false; return result }
+    let expected = memory_plan(g,plan.targets/context,context,1,false) ?? { assert false; return result }
     assert expected.workspace() == 4*plan.slots
     result
 }
 
 fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
-    assert context == 128 || context == 256 || context == 512
+    assert context > 0 && plan.targets%context == 0 && g.batch_error(plan.targets/context,context,true).is_empty()
     assert g.vocab >= 257 && g.vocab <= 1024
     let w = g.width
     let weights = plan.reserve(g.count())
     assert weights == 0
     let dp = plan.reserve(g.count())
-    let input = plan.reserve(2*N+5)
-    let loss = plan.reserve(N+1)
+    let input = plan.reserve(2*plan.targets+5)
+    let loss = plan.reserve(plan.targets+1)
     let norm = plan.reserve(1)
     let table = plan.reserve(context*64)
-    let x = plan.reserve(N*w)
+    let x = plan.reserve(plan.targets*w)
     plan.clear(dp,g.count())
     plan.clear(loss,1)
     embedding(mut plan,w,input,x,dp,false)
@@ -39,8 +39,8 @@ fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
         let mid = dense(mut plan,heads.out,b.out,x)
         let n2 = layer_norm(mut plan,mid,w,b.n2,0,dp,0)
         let pre = dense(mut plan,n2,b.up,0)
-        let slope = plan.reserve(4*N*w)
-        let hidden = activation(mut plan,pre,slope,4*N*w)
+        let slope = plan.reserve(4*plan.targets*w)
+        let hidden = activation(mut plan,pre,slope,4*plan.targets*w)
         saved.push(Tape { x, n1, heads, mid, n2, slope, hidden })
         x = dense(mut plan,hidden,b.down,mid)
     }
@@ -49,12 +49,12 @@ fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
     let logits = dense(mut plan,last,g.head(),0)
     let cache = if g.memory { gpu_memory(mut plan,g,context,last,input,logits) } else { RecallCache {} }
     if frozen {
-        prob_kernel(mut plan,logits,N,input+N,loss,g.vocab,false,0,true)
+        prob_kernel(mut plan,logits,plan.targets,input+plan.targets,loss,g.vocab,false,0,true)
         return Buffers { target: logits, grad: dp, input, loss, norm, table, first: 0, second: 0 }
     }
-    let target = plan.reserve(N*g.vocab)
-    prob_kernel(mut plan,logits,N,input+N,loss,g.vocab,false,target,false)
-    distillation(mut plan,g.vocab,logits,target,input+N,loss)
+    let target = plan.reserve(plan.targets*g.vocab)
+    prob_kernel(mut plan,logits,plan.targets,input+plan.targets,loss,g.vocab,false,target,false)
+    distillation(mut plan,g.vocab,logits,target,input+plan.targets,loss)
     let dy = dense_back(mut plan,last,g.head(),logits,dp)
     if g.memory { gpu_memory_back(mut plan,g,context,cache,input,last,logits,dp,dy) }
     let dx = layer_norm(mut plan,x,w,final_base,dy,dp,0)
@@ -63,7 +63,7 @@ fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
         let b = g.block(i)
         let t = saved[i].clone()
         let dh = dense_back(mut plan,t.hidden,b.down,dx,dp)
-        times_in_place(mut plan,dh,t.slope,4*N*w)
+        times_in_place(mut plan,dh,t.slope,4*plan.targets*w)
         let dn2 = dense_back(mut plan,t.n2,b.up,dh,dp)
         dx = layer_norm(mut plan,t.mid,w,b.n2,dn2,dp,dx)
         let da = dense_back(mut plan,t.heads.out,b.out,dx,dp)
@@ -72,7 +72,7 @@ fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
         dx = layer_norm(mut plan,t.x,w,b.n1,dn1,dp,dx)
     }
     embedding(mut plan,w,input,dx,dp,true)
-    let moments = optimize(mut plan,g.count(),dp,input+2*N,norm)
+    let moments = optimize(mut plan,g.count(),dp,input+2*plan.targets,norm)
     Buffers { target, grad: dp, input, loss, norm, table, first: moments.0, second: moments.1 }
 }
 
@@ -91,13 +91,15 @@ fn rotation_table(context: u64) -> Vec<f32> {
 }
 
 fn input_row(b: Batch, step: u64) -> Vec<f32> {
-    let row = zeros(2*N+2)
-    for i in 0..N {
+    let targets = b.x.len()
+    assert b.y.len() == targets
+    let row = zeros(2*targets+2)
+    for i in 0..targets {
         row[i] = b.x[i].to_f32()
-        row[N+i] = b.y[i].to_f32()
+        row[targets+i] = b.y[i].to_f32()
     }
-    row[2*N] = 1.0/(1.0-std.f32.pow(0.9,step.to_f32()))
-    row[2*N+1] = 1.0/(1.0-std.f32.pow(0.95,step.to_f32()))
+    row[2*targets] = 1.0/(1.0-std.f32.pow(0.9,step.to_f32()))
+    row[2*targets+1] = 1.0/(1.0-std.f32.pow(0.95,step.to_f32()))
     row
 }
 

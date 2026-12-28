@@ -53,6 +53,21 @@ The opening object requires an array of UTF-8 strings named `docs`. For inferenc
 
 Check [worker.blood](worker.blood) for field names. A rejected context change or live restore returns an error without replacing the active job. Other invalid requests and failed writes can terminate the worker. A controller must reject incomplete replies and failed exits. The protocol contains private model data and is intended for a local pipe, never a public endpoint.
 
+## Batch geometry
+
+On the development branch set `rows` independently of `context` in the opening request, `plan`, or `context`. The opening reply reports both rows and targets. No more than 65,536 targets fit one supported batch. Check memory first. Changing the context without specifying rows restores the default of 2,048 targets. A query or request at the current context retains the active row count.
+
+```json
+{"docs":["A small model."],"size":"1x32","context":128,"rows":3}
+{"op":"plan","context":256,"rows":3}
+{"op":"context","context":256,"rows":3}
+quit
+```
+
+Each step draws one offset per row or accepts exactly that many `offsets`. Alternatively send a flat `windows` array of rows × (context + 1) token IDs, one shifted target per position. Empty or malformed packets return an error before the optimizer moves. Replies retain the `rows` array of row losses and include `targets` and `context`. The arithmetic mean covers all targets. The causal mask and rotary positions restart at each row. Score includes the final partial window, weighted by actual tokens. Generation, reading and scoring use the active context. Teacher replay and the student use the same batch geometry. Request versioned resume files for non-default rows.
+
+In Blood use `TrainingState.advance_at` or `GpuTrainer.open_batch` for explicit rows and context. The original methods retain their defaults. Run `./verify/batches.ps1` and repeat with `-Gpu` to check reconfiguration, rejected packets, teacher updates and exact CPU replay. See the [variable-batch GPU checks](../benchmarks/batches/README.md).
+
 ## Files and recovery
 
 - BT01 retains the original 257-token inference layout. BT02 adds a memory flag, merge count and ordered merge pairs before the weights. Neither format stores input documents.

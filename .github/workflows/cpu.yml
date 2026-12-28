@@ -34,6 +34,8 @@ jobs:
         run: ./verify/snapshots.ps1
       - name: Check memory accounting and refusal recovery
         run: ./verify/memory.ps1
+      - name: Check batch geometry, scoring and context rebuild
+        run: ./verify/batches.ps1
       - name: Validate archived baseline and reject broken evidence
         run: ./verify/test-baseline.ps1
       - name: Exercise the pushed revision outside the workspace

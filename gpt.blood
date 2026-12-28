@@ -36,6 +36,17 @@ fn GPT.validate(g: GPT, context: u64, cuda: bool) -> u64 fails { std.Malformed }
     g.count()
 }
 
+fn default_rows(context: u64) -> u64 {
+    if context == 0 { 0 } else { 2048/context }
+}
+
+fn GPT.batch_error(g: GPT, rows: u64, context: u64, cuda: bool) -> str {
+    let problem = g.config_error(context,cuda)
+    if !problem.is_empty() { return problem }
+    if rows == 0 || rows > 65536/context { return "rows must be positive and rows times context must not exceed 65536" }
+    ""
+}
+
 fn GPT.legacy(g: GPT) -> bool {
     (g.layers == 2 || g.layers == 4 || g.layers == 6) && g.width == g.layers*32 && g.shape_error().is_empty()
 }

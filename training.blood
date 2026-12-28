@@ -52,11 +52,17 @@ fn TrainingState.configured(g: GPT, move tok: Tokenizer, seed: u64) -> TrainingS
 
 fn TrainingState.advance(mut state: TrainingState, ids: [u64], rate: f32, workers: u64) -> f32
     needs { std.tasks.Tasks } fails { std.Malformed } {
-    if ids.len() <= 129 || !std.f32.is_finite(rate) || rate <= 0.0 || rate > 0.1 {
+    state.advance_at(ids,rate,workers,16,128)?
+}
+
+fn TrainingState.advance_at(mut state: TrainingState, ids: [u64], rate: f32, workers: u64, rows: u64, context: u64) -> f32
+    needs { std.tasks.Tasks } fails { std.Malformed } {
+    if !state.g.batch_error(rows,context,false).is_empty() || workers == 0 || workers > 8 ||
+        ids.len() <= context+1 || !std.f32.is_finite(rate) || rate <= 0.0 || rate > 0.1 {
         fail std.Malformed { at: 0 }
     }
-    let b = batch(ids,mut state.rng)
-    let grad = parallel_gradient(state.g,state.p,b.x,b.y,128,workers)
+    let b = batch_at(ids,mut state.rng,rows,context)
+    let grad = parallel_gradient(state.g,state.p,b.x,b.y,context,workers)
     if !std.f32.is_finite(grad.loss) { fail std.Malformed { at: state.opt.step } }
     let _ = state.opt.update(mut state.p,grad.values,rate)
     grad.loss

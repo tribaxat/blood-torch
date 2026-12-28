@@ -1,5 +1,25 @@
 namespace bloodtorch
 
+test "batch geometry controls every draw and the gradient denominator" {
+    let ids = Vec.new<u64>()
+    for i in 0..1024 { ids.push(i%257) }
+    let rng = Random { state: 42 }
+    let b = batch_at(ids,mut rng,3,128)
+    assert b.x.len() == 384 && b.y.len() == 384
+    for i in 0..384 { assert b.y[i] == (b.x[i]+1)%257 }
+    let g = model("1x32")?
+    let p = g.init(42)
+    let a = gradient(g,p,b.x,b.y,128)
+    let mean: f32 = 0.0
+    for r in 0..3 {
+        mean = mean+objective(g,p,b.x[(128*r)..(128*r+128)],b.y[(128*r)..(128*r+128)],128)/3.0
+    }
+    assert std.f32.abs(mean-a.loss) < 0.00001
+    assert !g.batch_error(std.u64.MAX,128,true).is_empty()
+    assert !g.batch_error(1,4096,true).is_empty()
+    assert memory_plan(g,1,4096,1,false)?.context == 4096
+}
+
 priv fn accepts_snapshot(bytes: [u8], resume: bool) -> bool {
     try {
         let _ = restore_training(bytes,1,resume)?

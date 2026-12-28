@@ -14,16 +14,17 @@ fn fixture(g: GPT, p: [f32], inputs: Vec<Vec<f32>>, path: str)
 
 fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
     if args.len() < 2 {
-        std.sys.Stdio.write_out("bloodtorch-gpu check SIZE [VOCAB CONTEXT] | train SIZE STEPS NEW.bt [SEED] | bench SIZE NEW.bt NEW.bin\n")?
+        std.sys.Stdio.write_out("bloodtorch-gpu check SIZE [VOCAB CONTEXT] | check-batch SIZE ROWS CONTEXT [MEMORY_VOCAB] | train SIZE STEPS NEW.bt [SEED] | bench SIZE NEW.bt NEW.bin\n")?
         return
     }
-    let test_only = args[0] == "check" && (args.len() == 2 || args.len() == 4)
+    let custom = args[0] == "check-batch" && (args.len() == 4 || args.len() == 5)
+    let test_only = custom || (args[0] == "check" && (args.len() == 2 || args.len() == 4))
     let bench = args[0] == "bench" && args.len() == 4
     let training = args[0] == "train" && (args.len() == 4 || args.len() == 5)
     if !test_only && !bench && !training { fail std.Malformed { at: 0 } }
     let g = model(args[1])?
     let context: u64 = 128
-    if test_only && args.len() == 4 {
+    if test_only && !custom && args.len() == 4 {
         let vocab = std.num.parse_u64(args[2]) ?? 0
         context = std.num.parse_u64(args[3]) ?? 0
         if vocab < 257 || vocab > 1024 || (context != 128 && context != 256 && context != 512) {
@@ -31,13 +32,26 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
         }
         g = GPT { vocab, memory: true, ..g }
     }
-    let _ = g.validate(context,true)?
+    let rows = default_rows(context)
+    if custom {
+        rows = std.num.parse_u64(args[2]) ?? 0
+        context = std.num.parse_u64(args[3]) ?? 0
+        if args.len() == 5 {
+            g = GPT { vocab: std.num.parse_u64(args[4]) ?? 0, memory: true, ..g }
+        }
+    }
+    let problem = g.batch_error(rows,context,true)
+    if !problem.is_empty() {
+        std.sys.Stdio.eprintln(problem)
+        fail std.Malformed { at: 2 }
+    }
+    let targets = rows*context
     if !test_only && !g.legacy() {
         std.sys.Stdio.eprintln("Legacy files require a preset shape. Use check for custom shapes.")
         fail std.Malformed { at: 1 }
     }
     let steps: u64 = if test_only { 1 } else if bench { 525 } else { std.num.parse_u64(args[2]) ?? 0 }
-    let seed: u64 = if args.len() == 5 { std.num.parse_u64(args[4]) ?? 0 } else { 42 }
+    let seed: u64 = if training && args.len() == 5 { std.num.parse_u64(args[4]) ?? 0 } else { 42 }
     if steps == 0 || steps > 1000000 || seed == 0 || seed >= 2147483647 { fail std.Malformed { at: 2 } }
     let path = if test_only { "" } else if bench { args[2].clone() } else { args[3].clone() }
     if (!test_only && std.sys.Fs.exists(path)?) || (bench && (path == args[3] || std.sys.Fs.exists(args[3])?)) {
@@ -45,25 +59,25 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
         fail std.Malformed { at: 2 }
     }
     let name = device_name()?
-    std.sys.Stdio.write_out("BloodTorch device=$name size=${args[1]} parameters=${g.count()} batch=${2048/context} context=$context vocab=${g.vocab} memory=${g.memory} fp32 seed=$seed\n")?
+    std.sys.Stdio.write_out("BloodTorch device=$name size=${args[1]} parameters=${g.count()} batch=$rows context=$context vocab=${g.vocab} memory=${g.memory} fp32 seed=$seed\n")?
     let seen = Map.new<str,bool>()
     let valid = corpus(mut seen,38179,32)
     let train = corpus(mut seen,51037,2048)
     let p = g.init(seed)
     if g.memory { p[g.memory_offset()+16*g.width] = 0.03 }
     let rng = Random { state: seed }
-    let plan = Plan { commands: Vec.new<Command>() }
+    let plan = Plan { targets, commands: Vec.new<Command>() }
     let buf = training_graph_at(mut plan,g,context)
     std.sys.Stdio.write_out("workspace_bytes=${plan.slots*4} generated_kernels=${plan.kernels}\n")?
     let d = prepare(plan)?
     d.put(0,p)?
     d.put(buf.table,rotation_table(context))?
-    d.put(buf.input+2*N+2,[0.003,-0.05])?
+    d.put(buf.input+2*targets+2,[0.003,-0.05])?
     let v = zeros(1)
     if test_only {
-        let b = batch(train,mut rng)
+        let b = batch_at(train,mut rng,rows,context)
         if g.memory {
-            for i in 0..N {
+            for i in 0..targets {
                 b.x[i] = i%g.vocab
                 b.y[i] = (i+1)%g.vocab
             }
@@ -108,7 +122,7 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
     let file = std.sys.Fs.read_regular_bounded_nofollow(path,12+4*g.count())?
     let saved = decode(file.view_of())?
     if max_diff(saved.p,p) != 0.0 { fail std.Malformed { at: 0 } }
-    std.sys.Stdio.write_out("training_ms=$elapsed updates=$steps tokens=${steps*N} validation=$score checkpoint=$path\n")?
+    std.sys.Stdio.write_out("training_ms=$elapsed updates=$steps tokens=${steps*targets} validation=$score checkpoint=$path\n")?
 }
 
 pub fn main() fails { std.Malformed, std.sys.IoError } {

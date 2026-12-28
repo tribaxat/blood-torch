@@ -5,8 +5,8 @@ struct Backend { trainer: GpuTrainer, teacher: Option<Teacher> = .None }
 
 fn cuda_backend() -> bool { true }
 
-fn open_backend(s: TrainingState, context: u64, workers: u64) -> Backend needs { TrainingHost } fails { std.Malformed } {
-    Backend { trainer: GpuTrainer.open(s.g,s.p,s.opt,context)? }
+fn open_backend(s: TrainingState, context: u64, rows: u64, workers: u64) -> Backend needs { TrainingHost } fails { std.Malformed } {
+    Backend { trainer: GpuTrainer.open_batch(s.g,s.p,s.opt,rows,context)? }
 }
 
 fn backend_name() -> str needs { TrainingHost } fails { std.Malformed } { device_name()? }
@@ -32,10 +32,10 @@ fn Backend.close(engine: Backend) needs { TrainingHost } fails { std.Malformed }
 }
 
 fn kl_step(mut j: Job, rate: f32) -> f32 needs { TrainingHost } fails { std.Malformed } {
-    if j.backend.teacher is .None { j.backend.teacher = .Some(Teacher.open(j.state.g,j.teacher)?) }
-    let b = lab_batch(j.rehearsal,mut j.mt)
+    if j.backend.teacher is .None { j.backend.teacher = .Some(Teacher.open_batch(j.state.g,j.teacher,j.rows,j.context)?) }
+    let b = lab_batch(j.rehearsal,mut j.mt,j.rows,j.context)
     if j.backend.teacher is .Some(t) { t.target(j.backend.trainer,b)? }
-    let rows = zeros(16)
+    let rows = zeros(j.rows)
     let loss = j.backend.trainer.update(b,rate,0.1,true,mut rows)?
     j.state.opt.step = j.backend.trainer.step
     loss

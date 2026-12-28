@@ -16,15 +16,15 @@ fn pack(mut plan: Plan, context: u64, w: u64, packed: u64, separate: u64, table:
     let s = op.read(table+(context*32),t)
     if back { s = op.emit("f","neg.f32",s) }
     for j in 0..3 {
-        let v = if back { op.read(separate+j*N*w,"%i") } else { op.read(packed+j*w,i) }
+        let v = if back { op.read(separate+j*plan.targets*w,"%i") } else { op.read(packed+j*w,i) }
         if j < 2 {
             let peer = op.emit("f","shfl.sync.bfly.b32","$v, 1, 31, 0xffffffff")
             let a = op.mul(v,c)
             v = op.mad(peer,s,a)
         }
-        if back { op.store(packed+j*w,i,v) } else { op.store(separate+j*N*w,"%i",v) }
+        if back { op.store(packed+j*w,i,v) } else { op.store(separate+j*plan.targets*w,"%i",v) }
     }
-    op.finish(mut plan,N*w)
+    op.finish(mut plan,plan.targets*w)
 }
 
 fn permute_heads(mut plan: Plan, context: u64, w: u64, src: u64, dst: u64, back: bool) {
@@ -43,7 +43,7 @@ fn permute_heads(mut plan: Plan, context: u64, w: u64, src: u64, dst: u64, back:
         let v = op.read(src,"%i")
         op.store(dst,i,v)
     }
-    op.finish(mut plan,N*w)
+    op.finish(mut plan,plan.targets*w)
 }
 
 // Each warp reduces one complete row of scores or vocabulary logits.
@@ -57,7 +57,7 @@ fn prob_kernel(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64, wi
     let op = Kernel {}
     let ce = targets != 0
     if target_data != 0 {
-        let flag = op.read(targets+N+4,"0")
+        let flag = op.read(targets+plan.targets+4,"0")
         op.line("setp.ne.f32 %skip, $flag, 0.0")
         op.line("@%skip ret")
     }
@@ -103,7 +103,7 @@ fn prob_kernel(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64, wi
         let log2 = op.emit("f","lg2.approx.f32",den)
         let diff = op.minus(top,correct)
         let nll = op.mad(log2,"0.69314718056",diff)
-        let mean = op.mul(nll,"0.00048828125")
+        let mean = op.mul(nll,op.emit("f","div.rn.f32","1.0, ${plan.targets}.0"))
         let pos = op.address(loss+1,"%row")
         op.line("setp.eq.u32 %skip, %lane, 0")
         op.line("@%skip st.global.f32 $pos, $nll")
@@ -126,7 +126,7 @@ fn prob_kernel(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64, wi
             let hit = op.emit("p","setp.eq.u32","${columns[j]}, $target")
             let delta = op.emit("f","selp.f32","1.0, 0.0, $hit")
             let g = op.minus(p,delta)
-            p = op.mul(g,"0.00048828125")
+            p = op.mul(g,op.emit("f","div.rn.f32","1.0, ${plan.targets}.0"))
         }
         op.store(data,positions[j],p)
     }
@@ -159,8 +159,8 @@ fn softmax_back(mut plan: Plan, context: u64, probs: u64, delta: u64, rows: u64)
 struct Heads { q: u64, probs: u64, out: u64 }
 
 fn attend(mut plan: Plan, context: u64, packed: u64, w: u64, table: u64) -> Heads {
-    let b = (N/context)*(w/32)
-    let n = N*w
+    let b = (plan.targets/context)*(w/32)
+    let n = plan.targets*w
     let q = plan.reserve(3*n)
     let scores = plan.reserve(b*context*context)
     let y = plan.reserve(n)
@@ -174,8 +174,8 @@ fn attend(mut plan: Plan, context: u64, packed: u64, w: u64, table: u64) -> Head
 }
 
 fn attend_back(mut plan: Plan, context: u64, a: Heads, w: u64, table: u64, dy: u64) -> u64 {
-    let b = (N/context)*(w/32)
-    let n = N*w
+    let b = (plan.targets/context)*(w/32)
+    let n = plan.targets*w
     let dout = plan.reserve(n)
     let ds = plan.reserve(b*context*context)
     let dq = plan.reserve(3*n)

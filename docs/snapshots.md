@@ -26,24 +26,25 @@ All numeric values are little-endian. The [header reader](../model_io.blood) che
 | ---: | --- | --- |
 | 0 | 4 ASCII bytes | BT03 for inference, BTR3 for continuation |
 | 4, 8 | u32 each | Layers and width |
-| 12 | u32 | Bit 0 enables memory, bit 1 records a moving average in BTR3. All other bits must be zero. |
+| 12 | u32 | Bit 0 enables memory, bit 1 records a moving average in BTR3. Bit 2 adds an explicit row count. All other bits must be zero. |
 | 16 | u32 | Merge count M, at most 8,192. Vocabulary is 257 + M. |
 | 20 | u32 | Dtype 1 means FP32 weights and moments |
 | 24, 28 | u32 each | Head width 32 and rotary mode 1 with layer norm epsilon 1e-5 |
 | 32, 36 | u32 each | Training context and worker count for restart |
 | 40 | u64 | Tied parameter count P, checked against the resolved shape |
-| 48 | M pairs of u32 | Left and right IDs, in merge order |
-| 48 + 8M | P floats | Weights in [library order](library.md#bt01-file-format), followed within P by 17×width memory weights if enabled |
+| 48 | optional u32 | Rows when bit 2 is set. Otherwise use 2,048 divided by context. Header length H is 52 or 48 bytes respectively. |
+| H | M pairs of u32 | Left and right IDs, in merge order |
+| H + 8M | P floats | Weights in [library order](library.md#bt01-file-format), followed within P by 17×width memory weights if enabled |
 
 BT03 ends there and uses averaged weights when present. BTR3 stores the live weights, then the optimizer step and Park–Miller RNG state as two u64 values, then P first moments, P nonnegative second moments and optionally P averaged weights. Vectors must be finite. Resume uses the worker's AdamW settings and the caller's next rate. Loading a resume file for inference uses its average if present and resets the optimizer.
 
 BT01 is the original 12-byte byte-model header and weights. BT02, BTR1 and BTR2 use the first 20 bytes of the layout with their own magic and only the memory bit. The two BTR variants include counters and moments. BTR2 always includes the average. Legacy context and worker count remain caller-owned. Only preset geometries use legacy headers. The frozen BTP1 and adapter readers have independent formats and limits.
 
-In the CPU API, `checkpoint(state,resume)` uses legacy encodings when possible and otherwise records the default 128 positions and eight workers. `restore_training` accepts either family. The worker checks context and group count on versioned continuation, plus depth, width, memory and the complete ordered merge list before replacing a running state. A refused live restore returns an error and preserves the active state.
+In the CPU API, `checkpoint(state,resume)` uses legacy encodings when possible and otherwise records the default 128 positions and eight workers. `restore_training` accepts either family. The worker checks rows, context and group count on versioned continuation, plus depth, width, memory and the complete ordered merge list before replacing a running state. A refused live restore returns an error and preserves the active state.
 
 ## Limits and recovery
 
-The worker defaults to 521,000,000 bytes per file. Set `snapshot_budget_bytes` in the opening request for a larger model, on both writer and reader. The hard maximum of 2,400,065,600 bytes accommodates 150 million parameters, four vectors, 8,192 merges, a 48-byte header and two counters. The separate [training budget](memory.md) applies to tensors. Allow headroom for the mapped file and old and incoming states during a live restore.
+The worker defaults to 521,000,000 bytes per file. Set `snapshot_budget_bytes` in the opening request for a larger model, on both writer and reader. The hard maximum of 2,400,065,604 bytes accommodates 150 million parameters, four vectors, 8,192 merges, a 52-byte header and two counters. The separate [training budget](memory.md) applies to tensors. Allow headroom for the mapped file and old and incoming states during a live restore.
 
 The reader checks a regular, non-symlink file descriptor and its size before mapping. The worker streams vectors in 64 KiB chunks to an exclusive sibling file, flushes and closes it, then creates the final hard link without replacing existing files. Use a local volume with hard links such as NTFS. A crash can leave an unreferenced temporary file. Keep the previous verified snapshot until the new one reloads and replays. No power-loss guarantee or authenticity check is implied. The CPU byte CLI bounds input at 600,000,048 bytes and serializes its one weight vector in memory.
 

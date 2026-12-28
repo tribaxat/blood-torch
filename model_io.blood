@@ -16,7 +16,7 @@ fn model(size: str) -> GPT fails { std.Malformed } {
 @derive(Copy)
 struct Snapshot {
     g: GPT, resume: bool, averaged: bool, versioned: bool,
-    context: u64 = 128, workers: u64 = 8
+    context: u64 = 128, workers: u64 = 8, rows: u64 = 0
 }
 
 fn Snapshot.byte_only(s: Snapshot) -> bool {
@@ -24,7 +24,7 @@ fn Snapshot.byte_only(s: Snapshot) -> bool {
 }
 
 fn Snapshot.length(s: Snapshot) -> u64 {
-    let header: u64 = if s.versioned { 48 } else if s.byte_only() { 12 } else { 20 }
+    let header: u64 = if s.versioned { if s.rows == 0 { 48u64 } else { 52u64 } } else if s.byte_only() { 12 } else { 20 }
     let vectors: u64 = if !s.resume { 1 } else if s.averaged { 4 } else { 3 }
     header+8*(s.g.vocab-257)+4*vectors*s.g.count()+(if s.resume { 16 } else { 0 })
 }
@@ -43,6 +43,10 @@ fn Snapshot.header(s: Snapshot, mut b: std.bytes.Bytes) {
     if !s.versioned && s.byte_only() { return }
     let flags: u32 = if g.memory { 1 } else { 0 }
     if s.versioned && s.averaged { flags = flags+2 }
+    if s.rows != 0 {
+        assert s.versioned && g.batch_error(s.rows,s.context,false).is_empty()
+        flags = flags+4
+    }
     b.push_u32_le(flags)
     b.push_u32_le((g.vocab-257).to_u32())
     if s.versioned {
@@ -52,6 +56,7 @@ fn Snapshot.header(s: Snapshot, mut b: std.bytes.Bytes) {
         b.push_u32_le(s.context.to_u32())
         b.push_u32_le(s.workers.to_u32())
         b.push_u64_le(g.count())
+        if s.rows != 0 { b.push_u32_le(s.rows.to_u32()) }
     }
 }
 
@@ -64,11 +69,11 @@ fn snapshot_header(mut r: std.bytes.Reader) -> Snapshot fails { std.Malformed } 
     if !old && !versioned && !resume && magic != 0x32305442 { fail std.Malformed { at: 0 } }
     let layers = (r.u32_le() ?? 0).to_u64()
     let width = (r.u32_le() ?? 0).to_u64()
-    let flags: u32 = if old { 0 } else { r.u32_le() ?? 4 }
+    let flags: u32 = if old { 0 } else { r.u32_le() ?? 8 }
     let n: u64 = if old { 0 } else { (r.u32_le() ?? 8193).to_u64() }
-    if n > 8192 || flags > 3 || (flags > 1 && (!versioned || !resume)) { fail std.Malformed { at: 12 } }
+    if n > 8192 || flags > 7 || (!versioned && flags > 1) || (!resume && flags%4 > 1) { fail std.Malformed { at: 12 } }
     let g = GPT { layers,width,vocab: 257+n,memory: flags%2 == 1 }
-    let s = Snapshot { g, resume, averaged: magic == 0x32525442 || flags > 1, versioned }
+    let s = Snapshot { g, resume, averaged: magic == 0x32525442 || flags%4 > 1, versioned }
     if versioned {
         let dtype = r.u32_le() ?? 0
         let hd = r.u32_le() ?? 0
@@ -76,6 +81,10 @@ fn snapshot_header(mut r: std.bytes.Reader) -> Snapshot fails { std.Malformed } 
         s.context = (r.u32_le() ?? 0).to_u64()
         s.workers = (r.u32_le() ?? 0).to_u64()
         let count = r.u64_le() ?? 0
+        if flags >= 4 {
+            s.rows = (r.u32_le() ?? 0).to_u64()
+            if !g.batch_error(s.rows,s.context,false).is_empty() { fail std.Malformed { at: 48 } }
+        }
         if dtype != 1 || hd != 32 || position != 1 || s.workers == 0 || s.workers > 8 ||
             count != g.validate(s.context,false)? { fail std.Malformed { at: 20 } }
     } else if !g.legacy() { fail std.Malformed { at: 4 } }

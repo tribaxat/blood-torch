@@ -117,19 +117,19 @@ fn fit(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost } fails { s
     let chunk = req.u64_or("chunk",50)?
     let peak = req.field("rate")?.as_f64()?.to_f32()
     if steps == 0 || steps > 1000000 || chunk == 0 || chunk > 1000 || !(peak > 0.0 && peak <= 0.1) ||
-        j.ids.len() <= 129 || j.context != 128 { fail std.Malformed { at: 0 } }
+        j.ids.len() <= j.context+1 { fail std.Malformed { at: 0 } }
     let first = j.state.opt.step
     let mut_loss: f32 = 0.0
-    let rows = zeros(16)
+    let rows = zeros(j.rows)
     for i in first..std.num.min(first+chunk,steps) {
         let scale: f32 = if i < 20 { (i+1).to_f32()/20.0 } else {
             0.1+0.45*(1.0+std.f32.cos(std.f32.PI*(i-20).to_f32()/(steps-20).to_f32()))
         }
         let rate = scale*peak
-        if j.rehearsal.len() > 129 && (i%5 == 1 || i%5 == 3) {
+        if j.rehearsal.len() > j.context+1 && (i%5 == 1 || i%5 == 3) {
             mut_loss = kl_step(mut j,rate)?
         } else {
-            let b = lab_batch(j.ids,mut j.mt)
+            let b = lab_batch(j.ids,mut j.mt,j.rows,j.context)
             mut_loss = j.backend.learn(mut j.state,b,rate,0.1,mut rows)?
         }
     }
@@ -167,12 +167,12 @@ fn Mt.next(mut mt: Mt) -> u64 {
     (v ^ (v >> 18)).to_u64()
 }
 
-fn lab_batch(ids: [u64], mut rng: Mt) -> Batch {
-    let x = Vec.with_capacity<u64>(2048)
-    let y = Vec.with_capacity<u64>(2048)
-    for _ in 0..16 {
-        let pos = rng.next()%(ids.len()-129)
-        for i in pos..(pos+128) {
+fn lab_batch(ids: [u64], mut rng: Mt, rows: u64, context: u64) -> Batch {
+    let x = Vec.with_capacity<u64>(rows*context)
+    let y = Vec.with_capacity<u64>(rows*context)
+    for _ in 0..rows {
+        let pos = rng.next()%(ids.len()-context-1)
+        for i in pos..(pos+context) {
             x.push(ids[i])
             y.push(ids[i+1])
         }

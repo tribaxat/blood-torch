@@ -2,19 +2,25 @@ namespace bloodtorch
 
 // A long-lived graph on the current device. The caller owns its lifetime
 // and the host checkpoint. Download only at a control or scoring boundary.
-struct GpuTrainer { d: Device, buffers: Buffers, g: GPT, context: u64, step: u64 }
+struct GpuTrainer { d: Device, buffers: Buffers, g: GPT, context: u64, targets: u64, step: u64 }
 
 fn GpuTrainer.open(g: GPT, p: [f32], opt: AdamW, context: u64) -> GpuTrainer
     needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
-    let count = g.validate(context,true)?
+    GpuTrainer.open_batch(g,p,opt,default_rows(context),context)?
+}
+
+fn GpuTrainer.open_batch(g: GPT, p: [f32], opt: AdamW, rows: u64, context: u64) -> GpuTrainer
+    needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    if !g.batch_error(rows,context,true).is_empty() { fail std.Malformed { at: rows } }
+    let count = g.count()
     if p.len() != count || opt.first.len() != count || opt.second.len() != count {
         fail std.Malformed { at: 0 }
     }
     let _ = device_name()?
-    let plan = Plan { commands: Vec.new<Command>() }
+    let plan = Plan { targets: rows*context, commands: Vec.new<Command>() }
     let buffers = training_graph_at(mut plan,g,context)
     let d = prepare(plan)?
-    let trainer = GpuTrainer { d, buffers, g, context, step: opt.step }
+    let trainer = GpuTrainer { d, buffers, g, context, targets: rows*context, step: opt.step }
     d.put(buffers.table,rotation_table(context))?
     trainer.restore(p,opt)?
     trainer
@@ -42,9 +48,9 @@ fn GpuTrainer.download(s: GpuTrainer, mut p: [f32], mut opt: AdamW) needs { Cuda
 
 fn GpuTrainer.update(mut s: GpuTrainer, batch_data: Batch, rate: f32, decay: f32, distill: bool, mut rows: [f32]) -> f32
     needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
-    if batch_data.x.len() != N || batch_data.y.len() != N || rows.len()*s.context != N ||
+    if batch_data.x.len() != s.targets || batch_data.y.len() != s.targets || rows.len()*s.context != s.targets ||
         !std.f32.is_finite(rate) || rate <= 0.0 || rate > 0.1 { fail std.Malformed { at: 0 } }
-    for j in 0..N {
+    for j in 0..s.targets {
         if batch_data.x[j] >= s.g.vocab || batch_data.y[j] >= s.g.vocab { fail std.Malformed { at: j } }
     }
     let packet = input_row(batch_data,s.step+1)
@@ -53,7 +59,7 @@ fn GpuTrainer.update(mut s: GpuTrainer, batch_data: Batch, rate: f32, decay: f32
     packet.push(if distill { 1.0 } else { 0.0 })
     s.d.put(s.buffers.input,packet)?
     s.d.step()?
-    let losses = zeros(N+1)
+    let losses = zeros(s.targets+1)
     s.d.get(s.buffers.loss,mut losses)?
     if !std.f32.is_finite(losses[0]) { fail std.Malformed { at: s.step } }
     for i in 0..rows.len() {

@@ -1,0 +1,15 @@
+BloodTorch device=NVIDIA GeForce RTX 3090 size=1x32 parameters=20992 batch=1 context=128 vocab=257 memory=false fp32 seed=42
+workspace_bytes=1486080 generated_kernels=28
+cpu_loss=5.5460887 gpu_loss=5.546089 cpu_norm=2.6212797 gpu_norm=2.6212792 max_grad_diff=2.3841858e-7 max_weight_diff=7.4482523e-7
+BloodTorch device=NVIDIA GeForce RTX 3090 size=small parameters=116544 batch=3 context=128 vocab=257 memory=false fp32 seed=42
+workspace_bytes=12522752 generated_kernels=48
+cpu_loss=5.565261 gpu_loss=5.565258 cpu_norm=4.106699 gpu_norm=4.106699 max_grad_diff=2.9802322e-7 max_weight_diff=2.236152e-5
+BloodTorch device=NVIDIA GeForce RTX 3090 size=small parameters=150336 batch=3 context=256 vocab=768 memory=true fp32 seed=42
+workspace_bytes=32273152 generated_kernels=54
+cpu_loss=6.659444 gpu_loss=6.6594453 cpu_norm=0.64047885 gpu_norm=0.64047796 max_grad_diff=7.846393e-8 max_weight_diff=9.5038675e-5
+BloodTorch device=NVIDIA GeForce RTX 3090 size=small parameters=166720 batch=2 context=512 vocab=1024 memory=true fp32 seed=42
+workspace_bytes=55117568 generated_kernels=54
+cpu_loss=6.9389887 gpu_loss=6.9389877 cpu_norm=0.5640324 gpu_norm=0.56403184 max_grad_diff=6.7055225e-8 max_weight_diff=2.1908898e-5
+BloodTorch device=NVIDIA GeForce RTX 3090 size=small parameters=116544 batch=17 context=128 vocab=257 memory=false fp32 seed=42
+workspace_bytes=62103808 generated_kernels=48
+cpu_loss=5.5582323 gpu_loss=5.558226 cpu_norm=3.918046 gpu_norm=3.9180448 max_grad_diff=4.7683716e-7 max_weight_diff=4.9378723e-6

@@ -44,8 +44,12 @@ priv struct Top { text: str, p: f32 }
 priv struct Scan { tokens: Vec<str>, looks: Vec<f32>, forming: Vec<Guess>, top: Vec<Top>, p: f32, knockouts: Vec<Knockout> }
 
 fn xray(s: TrainingState, index: [u64], prompt: str) -> str fails { std.Malformed } {
+    xray_at(s,index,128,prompt)?
+}
+
+fn xray_at(s: TrainingState, index: [u64], context: u64, prompt: str) -> str fails { std.Malformed } {
     let all_ids = s.tok.documents([prompt.clone()])
-    let n = std.num.min(all_ids.len(),128)
+    let n = std.num.min(all_ids.len(),context)
     let ids = all_ids[(all_ids.len()-n)..all_ids.len()]
     let tokens = Vec.new<str>()
     for id in ids { tokens.push(token_name(s.tok,id)) }

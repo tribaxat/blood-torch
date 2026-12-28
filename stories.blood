@@ -69,11 +69,16 @@ fn corpus(mut seen: Map<str,bool>, seed: u64, count: u64) -> Vec<u64> {
 struct Batch { x: Vec<u64>, y: Vec<u64> }
 
 fn batch(ids: [u64], mut rng: Random) -> Batch {
-    let x = Vec.with_capacity<u64>(2048)
-    let y = Vec.with_capacity<u64>(2048)
-    for _ in 0..16 {
-        let start = rng.draw(ids.len()-129)
-        for i in start..(start+128) {
+    batch_at(ids,mut rng,16,128)
+}
+
+fn batch_at(ids: [u64], mut rng: Random, rows: u64, context: u64) -> Batch {
+    assert context > 0 && context <= 512 && rows > 0 && rows <= 65536/context && ids.len() > context+1
+    let x = Vec.with_capacity<u64>(rows*context)
+    let y = Vec.with_capacity<u64>(rows*context)
+    for _ in 0..rows {
+        let start = rng.draw(ids.len()-context-1)
+        for i in start..(start+context) {
             x.push(ids[i])
             y.push(ids[i+1])
         }

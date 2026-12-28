@@ -23,14 +23,14 @@ fn gpu_memory(mut plan: Plan, g: GPT, ctx: u64, h: u64, ids: u64, logits: u64) -
     let q = dense(mut plan,h,Dense { inputs: g.width, outputs: 8, offset: base, bias: false },0)
     let k = dense(mut plan,h,Dense { inputs: g.width, outputs: 8, offset: base+8*g.width, bias: false },0)
     let gain = dense(mut plan,h,Dense { inputs: g.width, outputs: 1, offset: base+16*g.width, bias: false },0)
-    let a = plan.reserve(N*ctx)
-    plan.mm(Matmul { a: q,b: k,c: a,m: ctx,n: ctx,k: 8,tb: true,batch: N/ctx,scale: 0.35355339059 })
-    probabilities(mut plan,a,N,0,0,ctx,true)
+    let a = plan.reserve(plan.targets*ctx)
+    plan.mm(Matmul { a: q,b: k,c: a,m: ctx,n: ctx,k: 8,tb: true,batch: plan.targets/ctx,scale: 0.35355339059 })
+    probabilities(mut plan,a,plan.targets,0,0,ctx,true)
     let activation_op = Kernel {}
     let v = activation_op.read(gain,"%i")
     let t = activation_op.emit("f","tanh.approx.f32",v)
     activation_op.store(gain,"%i",t)
-    activation_op.finish(mut plan,N)
+    activation_op.finish(mut plan,plan.targets)
     let op = Kernel {}
     let dest = vote_index(mut op,ctx,ids,g.vocab)
     let row = op.idx("div.u32","%i",ctx)
@@ -39,15 +39,15 @@ fn gpu_memory(mut plan: Plan, g: GPT, ctx: u64, h: u64, ids: u64, logits: u64) -
     let amount = op.mul(factor,prob)
     let delta = op.mul(amount,"8.0")
     op.sum_into(logits,dest,delta)
-    op.finish(mut plan,N*ctx)
+    op.finish(mut plan,plan.targets*ctx)
     RecallCache { q,k,gain,probs: a }
 }
 
 fn gpu_memory_back(mut plan: Plan, g: GPT, ctx: u64, c: RecallCache, ids: u64, h: u64, dy: u64, dp: u64, dh: u64) {
-    let dg = plan.reserve(N)
-    let ds = plan.reserve(N*ctx)
-    plan.clear(dg,N)
-    plan.clear(ds,N*ctx)
+    let dg = plan.reserve(plan.targets)
+    let ds = plan.reserve(plan.targets*ctx)
+    plan.clear(dg,plan.targets)
+    plan.clear(ds,plan.targets*ctx)
     let op = Kernel {}
     let src = vote_index(mut op,ctx,ids,g.vocab)
     let row = op.idx("div.u32","%i",ctx)
@@ -62,12 +62,12 @@ fn gpu_memory_back(mut plan: Plan, g: GPT, ctx: u64, c: RecallCache, ids: u64, h
     let weighted = op.mul(scaled,prob)
     let delta = op.mul(weighted,deriv)
     op.sum_into(dg,row,delta)
-    op.finish(mut plan,N*ctx)
-    softmax_back(mut plan,ctx,c.probs,ds,N)
-    let dq = plan.reserve(N*8)
-    let dk = plan.reserve(N*8)
-    plan.mm(Matmul { a: ds,b: c.k,c: dq,m: ctx,n: 8,k: ctx,batch: N/ctx,scale: 0.35355339059 })
-    plan.mm(Matmul { a: ds,b: c.q,c: dk,m: ctx,n: 8,k: ctx,batch: N/ctx,scale: 0.35355339059,ta: true })
+    op.finish(mut plan,plan.targets*ctx)
+    softmax_back(mut plan,ctx,c.probs,ds,plan.targets)
+    let dq = plan.reserve(plan.targets*8)
+    let dk = plan.reserve(plan.targets*8)
+    plan.mm(Matmul { a: ds,b: c.k,c: dq,m: ctx,n: 8,k: ctx,batch: plan.targets/ctx,scale: 0.35355339059 })
+    plan.mm(Matmul { a: ds,b: c.q,c: dk,m: ctx,n: 8,k: ctx,batch: plan.targets/ctx,scale: 0.35355339059,ta: true })
     let base = g.memory_offset()
     let hq = dense_back(mut plan,h,Dense { inputs: g.width, outputs: 8, offset: base, bias: false },dq,dp)
     let hk = dense_back(mut plan,h,Dense { inputs: g.width, outputs: 8, offset: base+8*g.width, bias: false },dk,dp)
@@ -79,5 +79,5 @@ fn gpu_memory_back(mut plan: Plan, g: GPT, ctx: u64, c: RecallCache, ids: u64, h
         sum = out.plus(sum,val)
     }
     out.store(dh,"%i",sum)
-    out.finish(mut plan,N*g.width)
+    out.finish(mut plan,plan.targets*g.width)
 }

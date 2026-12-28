@@ -1,10 +1,9 @@
 namespace bloodtorch
 
-// N = 16 batches x 128 positions. Projections have row-major [out,in] weights.
-const N: u64 = 2048
+// Projections have row-major [out,in] weights. One token per matrix row.
 fn dense(mut plan: Plan, x: u64, d: Dense, residual: u64) -> u64 {
-    let y = plan.reserve(N*d.outputs)
-    plan.mm(Matmul { a: x, b: d.offset, c: y, m: N, n: d.outputs, k: d.inputs, tb: true })
+    let y = plan.reserve(plan.targets*d.outputs)
+    plan.mm(Matmul { a: x, b: d.offset, c: y, m: plan.targets, n: d.outputs, k: d.inputs, tb: true })
     if d.bias {
         let op = Kernel {}
         let j = op.idx("rem.u32","%i",d.outputs)
@@ -16,21 +15,21 @@ fn dense(mut plan: Plan, x: u64, d: Dense, residual: u64) -> u64 {
             value = op.plus(value,skip)
         }
         op.store(y,"%i",value)
-        op.finish(mut plan,N*d.outputs)
+        op.finish(mut plan,plan.targets*d.outputs)
     }
     y
 }
 
 fn dense_back(mut plan: Plan, x: u64, d: Dense, dy: u64, dp: u64) -> u64 {
-    let dx = plan.reserve(N*d.inputs)
-    plan.mm(Matmul { a: dy, b: d.offset, c: dx, m: N, n: d.inputs, k: d.outputs })
-    plan.mm(Matmul { a: dy, b: x, c: dp+d.offset, m: d.outputs, n: d.inputs, k: N, ta: true })
+    let dx = plan.reserve(plan.targets*d.inputs)
+    plan.mm(Matmul { a: dy, b: d.offset, c: dx, m: plan.targets, n: d.inputs, k: d.outputs })
+    plan.mm(Matmul { a: dy, b: x, c: dp+d.offset, m: d.outputs, n: d.inputs, k: plan.targets, ta: true })
     if d.bias {
         let op = Kernel {}
         let j = op.idx("rem.u32","%i",d.outputs)
         let g = op.read(dy,"%i")
         op.sum_into(dp+d.offset+d.inputs*d.outputs,j,g)
-        op.finish(mut plan,N*d.outputs)
+        op.finish(mut plan,plan.targets*d.outputs)
     }
     dx
 }
@@ -49,13 +48,13 @@ fn embedding(mut plan: Plan, w: u64, ids: u64, x: u64, dp: u64, backward: bool) 
         let a = op.read(0,pos)
         op.store(x,"%i",a)
     }
-    op.finish(mut plan,N*w)
+    op.finish(mut plan,plan.targets*w)
 }
 
 // One warp normalizes one token. Recompute the small row statistics for
 // backward to avoid writing the standardized activations to global memory.
 fn layer_norm(mut plan: Plan, x: u64, w: u64, base: u64, dy: u64, dp: u64, skip: u64) -> u64 {
-    let dst = plan.reserve(N*w)
+    let dst = plan.reserve(plan.targets*w)
     let op = Kernel {}
     let i = op.emit("r","mad.lo.u32","%row, $w, %lane")
     let sum = "0.0"
@@ -117,7 +116,7 @@ fn layer_norm(mut plan: Plan, x: u64, w: u64, base: u64, dy: u64, dp: u64, skip:
             op.store(dst+j*32,i,value)
         }
     }
-    op.finish(mut plan,N*32)
+    op.finish(mut plan,plan.targets*32)
     dst
 }
 

@@ -4,7 +4,7 @@ namespace bloodtorch
 struct Answer { prompt: str, answer: str }
 struct TeachingBatch { x: Vec<u64>, y: Vec<u64>, weights: Vec<f32>, time: u64, count: u64 }
 
-fn teaching_batch(tok: Tokenizer, rows: [Answer]) -> TeachingBatch fails { std.Malformed } {
+fn teaching_batch(tok: Tokenizer, context: u64, rows: [Answer]) -> TeachingBatch fails { std.Malformed } {
     if rows.is_empty() || rows.len() > 8 { fail std.Malformed { at: 0 } }
     let sequences = Vec.new<Vec<u64>>()
     let begins = Vec.new<u64>()
@@ -13,8 +13,8 @@ fn teaching_batch(tok: Tokenizer, rows: [Answer]) -> TeachingBatch fails { std.M
     for row in rows {
         let prompt = tok.documents([row.prompt.clone()])
         let answer = tok.encode(" ${row.answer}.")
-        if answer.len() > 128 { fail std.Malformed { at: answer.len() } }
-        let n = std.num.min(prompt.len(),129-answer.len())
+        if answer.len() > context { fail std.Malformed { at: answer.len() } }
+        let n = std.num.min(prompt.len(),context+1-answer.len())
         let data = prompt.slice(prompt.len()-n,prompt.len())
         for id in answer { data.push(id) }
         time = std.num.max(time,data.len()-1)
@@ -35,8 +35,8 @@ fn teaching_batch(tok: Tokenizer, rows: [Answer]) -> TeachingBatch fails { std.M
     TeachingBatch { x,y,weights,time,count }
 }
 
-fn quiz(s: TrainingState, index: [u64], rows: [Answer]) -> str fails { std.Malformed } {
-    let b = teaching_batch(s.tok,rows)?
+fn quiz(s: TrainingState, index: [u64], context: u64, rows: [Answer]) -> str fails { std.Malformed } {
+    let b = teaching_batch(s.tok,context,rows)?
     let pred = s.g.forward(s.p,b.x,b.time)
     readout(s,index,b.x,b.time,mut pred)
     let correct = Vec.filled<bool>(rows.len(),true)
@@ -67,7 +67,7 @@ fn folded(g: GPT, base: [f32], factors: [f32]) -> Vec<f32> {
     out
 }
 
-fn train_projection(s: TrainingState, batches: [Vec<Answer>], seed: u64) -> Vec<f32> fails { std.Malformed } {
+fn train_projection(s: TrainingState, context: u64, batches: [Vec<Answer>], seed: u64) -> Vec<f32> fails { std.Malformed } {
     if batches.len() != 8 || seed == 0 || seed >= 2147483647 { fail std.Malformed { at: 0 } }
     let g = s.g
     let w = g.width
@@ -78,7 +78,7 @@ fn train_projection(s: TrainingState, batches: [Vec<Answer>], seed: u64) -> Vec<
     let opt = AdamW.new(factors.len())
     for rows in batches {
         if rows.len() != 8 { fail std.Malformed { at: rows.len() } }
-        let b = teaching_batch(s.tok,rows)?
+        let b = teaching_batch(s.tok,context,rows)?
         let p = folded(g,s.p,factors)
         let pred = g.forward(p,b.x,b.time)
         let loss = weighted_loss(mut pred.logits,b.y,b.weights,g.vocab)
