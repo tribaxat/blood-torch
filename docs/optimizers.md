@@ -1,6 +1,6 @@
 # Optimizers and learning-rate schedules
 
-This API is unreleased. An `Optimizer` updates the entries of a [`ParamSet`](parameters.md) from the gradients that the [tape](autograd.md) left in it. It adds no tape operation.
+This API is new in 0.5.0. An `Optimizer` updates the entries of a [`ParamSet`](parameters.md) from the gradients that the [tape](autograd.md) left in it. It adds no tape operation.
 
 ```blood
 let ps = bloodtorch.ParamSet.new()

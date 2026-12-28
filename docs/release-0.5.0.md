@@ -30,7 +30,7 @@ Everything below is opt-in. The [changelog](../CHANGELOG.md#050--unreleased) lis
 
 ## What did not change
 
-A comparison of the v0.4.0 tag with this tree shows no change to the GPT, tokenizer, training, optimizer, checkpoint or model file code, the worker, the command line or their tests. The only edited build or workspace files are listed above.
+A comparison of the v0.4.0 tag with this tree shows no change to the GPT, tokenizer, training, optimizer, checkpoint or model file code, the worker, the command line or their tests. The only edited build, CI and workspace files are those listed above, the CI workflow (`.github/workflows/cpu.yml`, four more checks: tensor, optimizers, classifier, custom layer) and `verify/consumer.ps1` (it also builds and runs the tensor example).
 
 - The command line, the worker protocol and the preset and configurable shapes.
 - BT01, BT02, BT03, BTR1, BTR2 and BTR3 layouts, magic bytes and size checks.
@@ -118,7 +118,6 @@ The v0.4.0 README commands also run unchanged: `config 1x32`, `plan 1x32 16 128 
 - The recheck is CPU only. CUDA files written by v0.4.0 were not loaded here. The documented CUDA tolerance of 0.0001 absolute loss is unchanged and was not rechecked. Run `./verify/snapshots.ps1 -Gpu` on a CUDA host.
 - One machine, one Windows x64 platform, one run. CPU results are exact for the same worker count. A different CPU count or build flags are not covered.
 - The install commands for v0.5.0 cannot be run before the tag exists. `./verify/consumer.ps1 -Revision <sha>` tests a pushed revision.
-- The tensor, tape and CUDA tensor pages still describe themselves as unreleased until the tag exists. They need their first paragraph updated at release.
 - The CUDA tape supports a few operators. Operators, dtypes and performance are described in the individual guides, not repeated here.
 - The recheck covers files, not training quality. It adds no speed claim.
 

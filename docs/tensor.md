@@ -1,6 +1,6 @@
 # CPU tensors
 
-This API is unreleased. It is on `main` after v0.4.0 and is not part of the v0.4.0 tag. The GPT library, workers and file formats do not use it.
+This API is new in 0.5.0 and is not part of the v0.4.0 tag. The GPT library, workers and file formats do not use it.
 
 ```blood
 let a = bloodtorch.Tensor.zeros([2,3])?

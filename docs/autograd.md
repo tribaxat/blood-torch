@@ -1,6 +1,6 @@
 # Reverse-mode tape
 
-This API is unreleased and is not used by the GPT library, the workers or any file format. It builds on [CPU tensors](tensor.md) and the [operators](operators.md). Broadcasting arithmetic, reductions, batched matmul and the five view operations below exist, to fix the semantics that later operators reuse.
+This API is new in 0.5.0 and is not used by the GPT library, the workers or any file format. It builds on [CPU tensors](tensor.md) and the [operators](operators.md). Broadcasting arithmetic, reductions, batched matmul and the five view operations below exist, to fix the semantics that later operators reuse.
 
 ```blood
 let ps = bloodtorch.ParamSet.new()
