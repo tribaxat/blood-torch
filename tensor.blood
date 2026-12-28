@@ -27,7 +27,14 @@ enum TensorError {
     Oversized,
     Length { expected: u64, actual: u64 },
     UnsupportedDType { dtype: DType },
-    UnavailableDevice { device: TensorDevice }
+    UnavailableDevice { device: TensorDevice },
+    Axis { axis: u64, rank: u64 },
+    Permutation,
+    Range { axis: u64, start: u64, end: u64, len: u64 },
+    Reshape { from: u64, to: u64 },
+    NotContiguous,
+    Broadcast { axis: u64 },
+    Overlap
 }
 
 // Strides and offsets count elements. A fixed array keeps validation free

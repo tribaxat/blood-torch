@@ -1,0 +1,176 @@
+namespace bloodtorch
+
+// Views, slicing and broadcasting. See docs/tensor.md. Every operation here
+// is checked before it builds a view, so a refusal leaves the storage alone.
+
+// Elements of the shape, 0 if any axis is empty. Like Layout.new, it ignores
+// zero axes in the size check, so the product cannot wrap.
+priv fn extent(dims: [u64; 8], rank: u64) -> u64 fails { TensorError } {
+    let limit = MAX_TENSOR_BYTES/DType.F32.bytes()
+    let span: u64 = 1
+    let empty = false
+    for i in 0..rank {
+        if dims[i] == 0 { empty = true } else {
+            if dims[i] > limit/span { fail TensorError.Oversized }
+            span = span*dims[i]
+        }
+    }
+    if empty { 0 } else { span }
+}
+
+// True when the elements sit in row-major order without gaps. Axes of
+// length 1 are ignored, whatever their stride.
+fn Layout.is_contiguous(l: Layout) -> bool {
+    if l.count == 0 { return true }
+    let want: u64 = 1
+    for k in 0..l.rank {
+        let i = l.rank-1-k
+        if l.dims[i] != 1 {
+            if l.steps[i] != want { return false }
+            want = want*l.dims[i]
+        }
+    }
+    true
+}
+
+// True when two indices can name one storage position. Only a broadcast axis
+// (stride 0, length above 1) does that to a layout built by this module.
+fn Layout.overlaps(l: Layout) -> bool {
+    for i in 0..l.rank { if l.dims[i] > 1 && l.steps[i] == 0 { return true } }
+    false
+}
+
+// Same elements, new shape. Refused unless the layout is contiguous.
+fn Layout.reshaped(l: Layout, shape: [u64]) -> Layout fails { TensorError } {
+    let n = Layout.new(shape,.F32)?
+    if n.count != l.count { fail TensorError.Reshape { from: l.count, to: n.count } }
+    if !l.is_contiguous() { fail TensorError.NotContiguous }
+    Layout { offset: l.offset, ..n }
+}
+
+// Output axis i is input axis axes[i].
+fn Layout.permuted(l: Layout, axes: [u64]) -> Layout fails { TensorError } {
+    if axes.len() != l.rank { fail TensorError.Permutation }
+    let seen: u64 = 0
+    for a in axes {
+        if a >= l.rank { fail TensorError.Axis { axis: a, rank: l.rank } }
+        if (seen >> a) & 1 == 1 { fail TensorError.Permutation }
+        seen = seen | (1 << a)
+    }
+    let dims = l.dims
+    let steps = l.steps
+    for i in 0..l.rank {
+        dims[i] = l.dims[axes[i]]
+        steps[i] = l.steps[axes[i]]
+    }
+    Layout { dims, steps, ..l }
+}
+
+// Indices start..end of one axis, with end at most the axis length.
+fn Layout.sliced(l: Layout, axis: u64, start: u64, end: u64) -> Layout fails { TensorError } {
+    if axis >= l.rank { fail TensorError.Axis { axis, rank: l.rank } }
+    if start > end || end > l.dims[axis] { fail TensorError.Range { axis, start, end, len: l.dims[axis] } }
+    let dims = l.dims
+    dims[axis] = end-start
+    // Less than or equal to the old extent, so it cannot be oversized.
+    let count = extent(dims,l.rank)?
+    Layout { dims, offset: l.offset+start*l.steps[axis], count, ..l }
+}
+
+// NumPy rules: align from the last axis, a length of 1 or a missing leading
+// axis stretches to the target length with stride 0.
+fn Layout.broadcast(l: Layout, shape: [u64]) -> Layout fails { TensorError } {
+    if shape.len() > MAX_RANK { fail TensorError.Rank { rank: shape.len() } }
+    if shape.len() < l.rank { fail TensorError.Broadcast { axis: 0 } }
+    let lead = shape.len()-l.rank
+    let dims: [u64; 8] = [1,1,1,1,1,1,1,1]
+    let steps: [u64; 8] = [1,1,1,1,1,1,1,1]
+    for i in 0..shape.len() {
+        dims[i] = shape[i]
+        if i < lead { steps[i] = 0 } else {
+            let from = l.dims[i-lead]
+            if from == shape[i] { steps[i] = l.steps[i-lead] } else {
+                if from != 1 { fail TensorError.Broadcast { axis: i } }
+                steps[i] = 0
+            }
+        }
+    }
+    let count = extent(dims,shape.len())?
+    Layout { rank: shape.len(), dims, steps, count, ..l }
+}
+
+// Read-only views come from Tensor.view in tensor.blood. These return a view
+// of the same storage and never allocate.
+fn TensorView.storage(v: TensorView) -> [f32] { v.data }
+fn TensorView.reshape(v: TensorView, shape: [u64]) -> TensorView fails { TensorError } {
+    TensorView { data: v.data, layout: v.layout.reshaped(shape)? }
+}
+fn TensorView.permute(v: TensorView, axes: [u64]) -> TensorView fails { TensorError } {
+    TensorView { data: v.data, layout: v.layout.permuted(axes)? }
+}
+fn TensorView.transpose(v: TensorView, a: u64, b: u64) -> TensorView fails { TensorError } {
+    let axes: [u64; 8] = [0,1,2,3,4,5,6,7]
+    if a >= v.layout.rank { fail TensorError.Axis { axis: a, rank: v.layout.rank } }
+    if b >= v.layout.rank { fail TensorError.Axis { axis: b, rank: v.layout.rank } }
+    axes[a] = b
+    axes[b] = a
+    v.permute(axes[0..v.layout.rank])?
+}
+fn TensorView.slice(v: TensorView, axis: u64, start: u64, end: u64) -> TensorView fails { TensorError } {
+    TensorView { data: v.data, layout: v.layout.sliced(axis,start,end)? }
+}
+fn TensorView.broadcast(v: TensorView, shape: [u64]) -> TensorView fails { TensorError } {
+    TensorView { data: v.data, layout: v.layout.broadcast(shape)? }
+}
+
+// Copies the elements into new contiguous storage, whatever the layout.
+fn TensorView.to_tensor(v: TensorView) -> Tensor fails { TensorError } {
+    let out = Tensor.zeros(v.layout.shape())?
+    let index: [u64; 8] = [0,0,0,0,0,0,0,0]
+    let at = out.data.view_of_mut()
+    for n in 0..out.layout.count {
+        at[n] = v.data[v.layout.position(index[0..v.layout.rank])]
+        // Odometer step over the row-major index.
+        let k = v.layout.rank
+        while k > 0 {
+            k = k-1
+            index[k] = index[k]+1
+            if index[k] < v.layout.dims[k] { break }
+            index[k] = 0
+        }
+    }
+    out
+}
+
+// Writable alias. It never overlaps itself, so a write changes one element.
+// The owner is blocked for reading and writing until its last use.
+struct TensorViewMut { priv data: [f32], priv layout: Layout }
+
+fn Tensor.view_mut(mut t: Tensor) -> TensorViewMut {
+    let layout = t.layout
+    TensorViewMut { data: t.values_mut(), layout }
+}
+fn TensorViewMut.layout(v: TensorViewMut) -> Layout { v.layout }
+fn TensorViewMut.at(v: TensorViewMut, index: [u64]) -> f32 { v.data[v.layout.position(index)] }
+fn TensorViewMut.set(mut v: TensorViewMut, index: [u64], value: f32) { v.data[v.layout.position(index)] = value }
+
+// Each derived view takes over the writable slice. A refusal also consumes
+// it, which ends the borrow and writes nothing.
+fn TensorViewMut.reshape(move v: TensorViewMut, shape: [u64]) -> TensorViewMut fails { TensorError } {
+    let layout = v.layout.reshaped(shape)?
+    TensorViewMut { data: v.data, layout }
+}
+fn TensorViewMut.permute(move v: TensorViewMut, axes: [u64]) -> TensorViewMut fails { TensorError } {
+    let layout = v.layout.permuted(axes)?
+    TensorViewMut { data: v.data, layout }
+}
+fn TensorViewMut.slice(move v: TensorViewMut, axis: u64, start: u64, end: u64) -> TensorViewMut fails { TensorError } {
+    let layout = v.layout.sliced(axis,start,end)?
+    TensorViewMut { data: v.data, layout }
+}
+// Stretching an axis would make two indices share one element: refused.
+fn TensorViewMut.broadcast(move v: TensorViewMut, shape: [u64]) -> TensorViewMut fails { TensorError } {
+    let layout = v.layout.broadcast(shape)?
+    if layout.overlaps() { fail TensorError.Overlap }
+    TensorViewMut { data: v.data, layout }
+}

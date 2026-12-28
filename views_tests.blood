@@ -1,0 +1,245 @@
+namespace bloodtorch
+
+// Element i of the result is i, so any misplaced element shows.
+priv fn ramp(shape: [u64]) -> Tensor fails { TensorError } {
+    let n = Layout.new(shape,.F32)?.len()
+    let data = Vec.new<f32>()
+    for i in 0..n { data.push(i.to_f32()) }
+    Tensor.from_vec(move data,shape)?
+}
+
+// Advances a row-major index. False after the last one.
+priv fn bump(mut index: Vec<u64>, shape: [u64]) -> bool {
+    let k = shape.len()
+    while k > 0 {
+        k = k-1
+        index[k] = index[k]+1
+        if index[k] < shape[k] { return true }
+        index[k] = 0
+    }
+    false
+}
+
+// Row-major position in a contiguous tensor of this shape.
+priv fn flat(index: [u64], shape: [u64]) -> u64 {
+    let at: u64 = 0
+    for i in 0..shape.len() { at = at*shape[i]+index[i] }
+    at
+}
+
+priv fn reshape_err(v: TensorView, shape: [u64]) -> Option<TensorError> {
+    try { let _ = v.reshape(shape)?; Option.None } catch { e => .Some(e) }
+}
+priv fn permute_err(v: TensorView, axes: [u64]) -> Option<TensorError> {
+    try { let _ = v.permute(axes)?; Option.None } catch { e => .Some(e) }
+}
+priv fn transpose_err(v: TensorView, a: u64, b: u64) -> Option<TensorError> {
+    try { let _ = v.transpose(a,b)?; Option.None } catch { e => .Some(e) }
+}
+priv fn slice_err(v: TensorView, axis: u64, start: u64, end: u64) -> Option<TensorError> {
+    try { let _ = v.slice(axis,start,end)?; Option.None } catch { e => .Some(e) }
+}
+priv fn broadcast_err(v: TensorView, shape: [u64]) -> Option<TensorError> {
+    try { let _ = v.broadcast(shape)?; Option.None } catch { e => .Some(e) }
+}
+
+test "transpose and slices of a transpose match a plain loop" {
+    let t = ramp([2,3,4])?
+    let v = t.view().permute([2,0,1])?
+    assert v.layout().shape()[0] == 4 && v.layout().shape()[1] == 2 && v.layout().shape()[2] == 3
+    assert v.layout().strides()[0] == 1 && v.layout().strides()[1] == 12 && v.layout().strides()[2] == 4
+    assert !v.layout().is_contiguous() && t.view().layout().is_contiguous()
+    for a in 0..2 { for b in 0..3 { for c in 0..4 {
+        assert v.at([c,a,b]) == (a*12+b*4+c).to_f32()
+    } } }
+    // Rows 1..3 of the first axis and columns 1..3 of the last, of the transpose.
+    let s = v.slice(0,1,3)?.slice(2,1,3)?
+    assert s.layout().shape()[0] == 2 && s.layout().shape()[1] == 2 && s.layout().shape()[2] == 2
+    assert s.layout().offset() == 1+4 && s.layout().strides()[0] == 1 && s.layout().strides()[2] == 4
+    for i in 0..2 { for a in 0..2 { for b in 0..2 {
+        assert s.at([i,a,b]) == (a*12+(b+1)*4+(i+1)).to_f32()
+    } } }
+    // transpose is a permutation that swaps two axes.
+    let w = t.view().transpose(0,2)?
+    assert w.at([3,1,0]) == t.at([0,1,3])
+    // The materialized copy is contiguous, equal and independent.
+    let c = s.to_tensor()?
+    assert c.layout().is_contiguous() && c.layout().offset() == 0
+    let n: u64 = 0
+    for i in 0..2 { for a in 0..2 { for b in 0..2 {
+        assert c.values()[n] == (a*12+(b+1)*4+(i+1)).to_f32()
+        n = n+1
+    } } }
+    t.set([0,1,1],-1.0)
+    assert t.at([0,1,1]) == -1.0 && c.values()[0] == 5.0 && c.values()[1] == 9.0
+}
+
+test "reshape is a view when contiguous and refused otherwise" {
+    let t = ramp([2,3,4])?
+    let r = t.view().reshape([6,4])?
+    assert r.layout().strides()[0] == 4 && r.at([5,3]) == 23.0
+    assert t.view().reshape([24])?.at([17]) == 17.0
+    assert t.view().reshape([2,1,3,4,1])?.layout().len() == 24
+    assert t.view().reshape([4,6])?.at([1,1]) == 7.0
+    // A row slice of the first axis stays contiguous and keeps its offset.
+    let rows = t.view().slice(0,1,2)?.reshape([12])?
+    assert rows.layout().offset() == 12 && rows.at([0]) == 12.0 && rows.at([11]) == 23.0
+    // A column slice has gaps, a transpose has the wrong order.
+    let gap = t.view().slice(2,0,2)?
+    assert reshape_err(gap, [12]) == Option.Some(TensorError.NotContiguous)
+    let tr = t.view().permute([1,0,2])?
+    assert reshape_err(tr, [24]) == Option.Some(TensorError.NotContiguous)
+    // Axes of length 1 can move without a copy.
+    let col = ramp([1,3])?
+    assert col.view().permute([1,0])?.reshape([3])?.at([2]) == 2.0
+    // The explicit way: materialize, then reshape.
+    let m = tr.to_tensor()?
+    let flat6 = m.view().reshape([6,4])?
+    for b in 0..3 { for a in 0..2 { for c in 0..4 {
+        assert flat6.at([b*2+a,c]) == (a*12+b*4+c).to_f32()
+    } } }
+    assert reshape_err(t.view(), [5,5]) == Option.Some(TensorError.Reshape { from: 24, to: 25 })
+    assert reshape_err(t.view(), [1,1,1,1,1,1,1,1,24]) == Option.Some(TensorError.Rank { rank: 9 })
+    assert reshape_err(t.view(), [std.u64.MAX]) == Option.Some(TensorError.Oversized)
+}
+
+test "broadcast gives stride zero and matches a plain loop" {
+    let col = ramp([3,1])?
+    let b = col.view().broadcast([2,3,4])?
+    assert b.layout().strides()[0] == 0 && b.layout().strides()[1] == 1 && b.layout().strides()[2] == 0
+    assert b.layout().len() == 24 && b.layout().overlaps() && !col.view().layout().overlaps()
+    for a in 0..2 { for r in 0..3 { for c in 0..4 { assert b.at([a,r,c]) == r.to_f32() } } }
+    let one = Tensor.from_vec(Vec.filled<f32>(1,7.0),[])?
+    let s = one.view().broadcast([2,3])?
+    assert s.layout().strides()[0] == 0 && s.layout().strides()[1] == 0 && s.at([1,2]) == 7.0
+    // An equal shape changes nothing, also for a transposed view.
+    let t = ramp([2,3])?
+    let same = t.view().permute([1,0])?.broadcast([3,2])?
+    assert same.layout().strides()[0] == 1 && same.layout().strides()[1] == 3 && !same.layout().overlaps()
+    // Broadcast to an empty axis is empty and not an overlap.
+    let e = col.view().broadcast([0,3,5])?
+    assert e.layout().len() == 0 && e.layout().shape()[0] == 0
+    // Materializing a broadcast gives independent storage of the full size.
+    let m = b.to_tensor()?
+    assert m.layout().is_contiguous() && m.values().len() == 24 && m.at([1,2,3]) == 2.0
+    assert broadcast_err(col.view(), [2,2]) == Option.Some(TensorError.Broadcast { axis: 0 })
+    assert broadcast_err(t.view(), [3]) == Option.Some(TensorError.Broadcast { axis: 0 })
+    assert broadcast_err(t.view(), [3,3,3]) == Option.Some(TensorError.Broadcast { axis: 1 })
+    assert broadcast_err(col.view(), [1,1,1,1,1,1,1,1,3,1]) == Option.Some(TensorError.Rank { rank: 10 })
+    let huge = broadcast_err(one.view(), [4294967296,4294967296])
+    assert huge == Option.Some(TensorError.Oversized)
+}
+
+test "rank zero, empty axes and rank eight" {
+    let s = ramp([])?
+    assert s.view().permute([])?.at([]) == 0.0 && s.view().reshape([1,1])?.at([0,0]) == 0.0
+    assert s.view().to_tensor()?.layout().rank() == 0
+    assert reshape_err(s.view(), [2]) == Option.Some(TensorError.Reshape { from: 1, to: 2 })
+    assert slice_err(s.view(), 0,0,0) == Option.Some(TensorError.Axis { axis: 0, rank: 0 })
+    let e = Tensor.zeros([2,0,3])?
+    let p = e.view().permute([2,1,0])?
+    assert p.layout().shape()[0] == 3 && p.layout().shape()[1] == 0 && p.layout().len() == 0
+    assert p.to_tensor()?.values().len() == 0
+    assert e.view().reshape([0,6])?.layout().len() == 0
+    assert reshape_err(e.view(), [6]) == Option.Some(TensorError.Reshape { from: 0, to: 6 })
+    assert e.view().slice(2,3,3)?.layout().len() == 0 && e.view().slice(0,0,2)?.layout().len() == 0
+    // Rank 8 with the axes reversed, against a loop over all 32 elements.
+    let shape: [u64] = [2,2,1,2,1,2,1,2]
+    let t = ramp(shape)?
+    let rev: [u64] = [7,6,5,4,3,2,1,0]
+    let v = t.view().permute(rev)?
+    let back: [u64] = [2,1,2,1,2,1,2,2]
+    let index = Vec.filled<u64>(8,0)
+    let more = true
+    let seen: u64 = 0
+    while more {
+        let source = [index[7],index[6],index[5],index[4],index[3],index[2],index[1],index[0]]
+        assert v.at(index.view_of()) == flat(source,shape).to_f32()
+        seen = seen+1
+        more = bump(mut index,back)
+    }
+    assert seen == 32
+    let wide = Tensor.from_vec(Vec.filled<f32>(2,1.0),[2])?.view().broadcast([2,1,2,1,2,1,2,2])?
+    assert wide.layout().rank() == 8 && wide.layout().len() == 32 && wide.at([1,0,1,0,1,0,1,1]) == 1.0
+}
+
+test "writes through a view land in the owner and never overlap" {
+    let t = ramp([2,3,4])?
+    let w = t.view_mut().permute([2,0,1])?.slice(0,1,3)?
+    w.set([0,1,2],-5.0)
+    w.set([1,0,0],-6.0)
+    assert w.at([0,1,2]) == -5.0
+    // The first write is axis 2 index 1, axis 0 index 1, axis 1 index 2.
+    assert t.at([1,2,1]) == -5.0 && t.at([0,0,2]) == -6.0
+    let n: u64 = 0
+    for i in 0..24 { if t.values()[i] < 0.0 { n = n+1 } }
+    assert n == 2
+    // Writes through a reshape of a contiguous tensor.
+    let r = t.view_mut().reshape([6,4])?
+    r.set([5,3],99.0)
+    assert t.at([1,2,3]) == 99.0
+}
+
+test "writes through broadcast views are refused and storage survives" {
+    let t = ramp([3])?
+    let before = std.perf.heap_allocs()
+    let stretched: Option<TensorError> = try { let _ = t.view_mut().broadcast([2,3])?; Option.None } catch { e => .Some(e) }
+    let deep: Option<TensorError> = try { let _ = t.view_mut().permute([0])?.slice(0,0,3)?.broadcast([4,3])?; Option.None } catch { e => .Some(e) }
+    assert std.perf.heap_allocs() == before
+    assert stretched == Option.Some(TensorError.Overlap) && deep == Option.Some(TensorError.Overlap)
+    assert t.values()[0] == 0.0 && t.values()[1] == 1.0 && t.values()[2] == 2.0
+    // Adding length-1 axes does not make two indices share an element.
+    let w = t.view_mut().broadcast([1,3])?
+    w.set([0,2],8.0)
+    assert t.at([2]) == 8.0
+    // A size-1 axis stretched to 1 or an empty target is no overlap either.
+    let e = Tensor.zeros([1])?
+    assert e.view_mut().broadcast([0])?.layout().len() == 0
+}
+
+test "rejected operations change nothing and allocate nothing" {
+    let t = ramp([2,3])?
+    let before = std.perf.heap_allocs()
+    let v = t.view()
+    let range = slice_err(v, 1,2,4)
+    let order = slice_err(v, 1,2,1)
+    let axis = slice_err(v, 2,0,0)
+    let wrap = slice_err(v, 0,0,std.u64.MAX)
+    let past = slice_err(v, 0,3,3)
+    let len = permute_err(v, [0])
+    let twice = permute_err(v, [1,1])
+    let oob = permute_err(v, [0,2])
+    let swap = transpose_err(v, 0,2)
+    let bad = reshape_err(v, [4])
+    let bc = broadcast_err(v, [3,3])
+    assert std.perf.heap_allocs() == before
+    assert range == Option.Some(TensorError.Range { axis: 1, start: 2, end: 4, len: 3 })
+    assert order == Option.Some(TensorError.Range { axis: 1, start: 2, end: 1, len: 3 })
+    assert axis == Option.Some(TensorError.Axis { axis: 2, rank: 2 })
+    assert wrap == Option.Some(TensorError.Range { axis: 0, start: 0, end: std.u64.MAX, len: 2 })
+    assert past == Option.Some(TensorError.Range { axis: 0, start: 3, end: 3, len: 2 })
+    assert len == Option.Some(TensorError.Permutation) && twice == Option.Some(TensorError.Permutation)
+    assert oob == Option.Some(TensorError.Axis { axis: 2, rank: 2 }) && swap == Option.Some(TensorError.Axis { axis: 2, rank: 2 })
+    assert bad == Option.Some(TensorError.Reshape { from: 6, to: 4 }) && bc == Option.Some(TensorError.Broadcast { axis: 0 })
+    // A slice that ends exactly at the length is fine, and so is an empty one.
+    assert v.slice(1,3,3)?.layout().len() == 0 && v.slice(1,0,3)?.layout().len() == 6
+    for i in 0..6 { assert t.values()[i] == i.to_f32() }
+    assert t.layout().len() == 6 && t.layout().strides()[0] == 3
+    // Control: the counter sees a materialization.
+    let c = v.permute([1,0])?.to_tensor()?
+    assert std.perf.heap_allocs() > before && c.at([2,1]) == 5.0
+}
+
+test "views share storage and a materialized copy does not" {
+    let t = ramp([2,3])?
+    let before = std.perf.heap_allocs()
+    let v = t.view().permute([1,0])?.slice(0,1,3)?.broadcast([2,2,2])?
+    assert std.perf.heap_allocs() == before && v.storage().len() == 6
+    let c = v.to_tensor()?
+    assert std.perf.heap_allocs() > before
+    t.set([0,1],42.0)
+    let w = t.view().permute([1,0])?
+    assert w.at([1,0]) == 42.0 && c.at([0,0,0]) == 1.0
+    // The storage slice and position give an operator everything it needs.
+    assert w.storage()[w.layout().position([1,0])] == 42.0
+}

@@ -35,13 +35,39 @@ bloodtorch.Tensor.release(move a)
 - `t.view()` and `t.values()` borrow the storage for reading. `t.values_mut()` borrows it for writing.
 - While a view is still used, the compiler rejects writes to its owner and its release. After the last use of the view the owner is writable again. There is no reference counting and no copy on write.
 
+## Views, slicing and broadcasting
+
+Operations on a `TensorView` return another view of the same storage. They allocate nothing and copy nothing, and the owner is blocked for writing until the last use of the last view. Only `to_tensor` copies.
+
+```blood
+let t = bloodtorch.Tensor.zeros([2,3])?
+let w = t.view_mut().permute([1,0])?   // writable, shape [3,2]
+w.set([2,1],1.0)                       // t.at([1,2]) is now 1.0
+```
+
+| Operation | Result | Refused when |
+| --- | --- | --- |
+| `v.reshape(shape)` | View. | The layout is not contiguous (`NotContiguous`), or the element count differs (`Reshape`). |
+| `v.permute(axes)`, `v.transpose(a, b)` | View. Output axis `i` is input axis `axes[i]`. Only strides change. | Wrong length or a repeated axis (`Permutation`), an axis not below the rank (`Axis`). |
+| `v.slice(axis, start, end)` | View of indices `start..end`. Changes one length and the offset. | An axis not below the rank (`Axis`), `start > end` or `end` above the length (`Range`). An empty slice at the end is valid. |
+| `v.broadcast(shape)` | View. NumPy rules: align from the last axis, a missing or length-1 axis stretches with stride 0. | An axis that is neither equal nor 1 (`Broadcast`), more than 8 axes (`Rank`), more than 4 GiB of elements (`Oversized`). |
+| `v.to_tensor()` | Always a copy: new contiguous storage at offset 0, independent of the source. | Only as `Tensor.zeros`. |
+
+Reshape of a noncontiguous view is refused, never copied silently. Call `to_tensor()` first, then reshape the new tensor's view. Axes of length 1 are ignored by the contiguity test, so `[1, 3]` transposed to `[3, 1]` still reshapes.
+
+`Tensor.view_mut` returns a `TensorViewMut` with `at`, `set`, `layout`, `reshape`, `permute` and `slice`. It takes its slice from `Tensor.values_mut`, so every write goes through the owner's normal write path. Each derived writable view consumes the one before. While one is live, the compiler rejects any use of the owner, also reads. A writable view never overlaps itself: `TensorViewMut.broadcast` fails with `Overlap` when it would stretch an axis, and there is no way to write through a read-only view. A broadcast view of a tensor is read-only.
+
+Every error is a `TensorError` returned before a view is built, so a refusal changes and allocates nothing. For reshape the order is shape and rank, then element count, then contiguity.
+
+For an operator, `v.layout()` gives `shape()`, `strides()`, `offset()`, `len()`, `is_contiguous()` and `overlaps()`, `v.storage()` the whole storage slice, and `layout.position(index)` the storage position of an element. An element is `storage[offset + sum(index[i] * strides[i])]`. The layout cannot be built or changed outside this package. Strides of broadcast axes are 0, so an operator that writes must write to a fresh `Tensor`, not to a broadcast view.
+
 ## Devices
 
 `TensorDevice` names the CPU and a numbered CUDA device. This package allocates on the CPU only. A CUDA request fails, also on a machine with a GPU, and never falls back to the CPU silently. The CUDA trainer keeps its own buffers.
 
 ## Refusals
 
-`Tensor.allocate`, `zeros`, `from_vec` and `to` fail with a `TensorError` before they allocate storage. The dtype is checked first, then the device, the shape and the data length.
+`Tensor.allocate`, `zeros`, `from_vec`, `to` and the view operations fail with a `TensorError` before they allocate storage. The dtype is checked first, then the device, the shape and the data length.
 
 | Error | Cause |
 | --- | --- |
@@ -50,6 +76,9 @@ bloodtorch.Tensor.release(move a)
 | `Rank` | More than 8 axes |
 | `Oversized` | More than 4 GiB |
 | `Length` | The data does not match the shape |
+| `Axis`, `Permutation`, `Range` | A view operation with a bad axis, permutation or slice range |
+| `Reshape`, `NotContiguous` | A reshape with another element count, or of a noncontiguous view |
+| `Broadcast`, `Overlap` | Incompatible broadcast shapes, or a writable view that would overlap itself |
 
 A valid request can still exceed the free memory of the machine. That is not a `TensorError`, and the behavior of the Blood allocator in that case has not been tested. Later versions can add error cases, so end a `catch` with a general arm.
 
@@ -60,4 +89,4 @@ pwsh -NoProfile -File build.ps1
 pwsh -NoProfile -File verify/tensor.ps1
 ```
 
-The second command builds the example in a new directory with Python absent from the search path. It also confirms that the compiler rejects a write under a live view, a release under a live view, use after release, direct field changes and construction from raw fields. A wrong index must end the program with exit code 101.
+The second command builds the example in a new directory with Python absent from the search path. It also confirms that the compiler rejects a write or read of the owner under a live read-only or writable view, a release under a live view, use after release, a write through a read-only view, direct field changes and construction of a tensor, view or layout from raw fields. A wrong index must end the program with exit code 101.

@@ -22,6 +22,24 @@ $cases = [ordered]@{
     'replace private storage' = 'sealed_field_write', 't.data = Vec.new<f32>()'
     'construct from raw fields' = 'privacy_violation', 'let u = bloodtorch.Tensor { data: Vec.new<f32>(), layout: t.layout() }
         assert u.at([0]) == 0.0'
+    'write under a live derived view' = 'live_view', 'let v = t.view().slice(0,1,3)?.permute([0])?
+        t.set([0],1.0)
+        assert v.at([0]) == 0.0'
+    'write under a live writable view' = 'live_view', 'let w = t.view_mut().slice(0,0,2)?
+        t.set([0],1.0)
+        w.set([0],2.0)'
+    'read under a live writable view' = 'live_view', 'let w = t.view_mut()
+        let x = t.at([0])
+        w.set([0],x)'
+    'release under a live writable view' = 'live_view', 'let w = t.view_mut().reshape([2,2])?
+        bloodtorch.Tensor.release(move t)
+        assert w.at([0,0]) == 0.0'
+    'write through a read-only view' = 'dot_call', 'let v = t.view().broadcast([2,4])?
+        v.set([0,0],1.0)'
+    'construct a view from raw fields' = 'privacy_violation', 'let w = bloodtorch.TensorViewMut { data: t.values_mut(), layout: t.layout() }
+        assert w.at([0]) == 0.0'
+    'construct a layout from raw fields' = 'privacy_violation', 'let l = bloodtorch.Layout { rank: 1, dims: [4,1,1,1,1,1,1,1], steps: [0,1,1,1,1,1,1,1], offset: 0, count: 4 }
+        assert l.len() == 4'
 }
 Push-Location $dir
 try {
