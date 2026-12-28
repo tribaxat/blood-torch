@@ -137,7 +137,13 @@ test "one head non-preset trains and size validation precedes arithmetic" {
     let frozen = GPT { absolute_head: 32, ..g }
     assert !huge.shape_error().is_empty() && !frozen.shape_error().is_empty()
     assert !g.config_error(4096,false).is_empty()
-    assert wide.config_error(512,false).is_empty() && !wide.config_error(512,true).is_empty()
+    assert wide.config_error(512,false).is_empty() && wide.config_error(512,true).is_empty()
+    let largest = GPT { vocab: 32768, ..g }
+    assert largest.batch_error(64,128,true).is_empty()
+    assert !largest.batch_error(65,128,true).is_empty()
+    assert !largest.batch_error(65,128,false).is_empty()
+    let over = GPT { vocab: 32769, ..g }
+    assert !over.config_error(512,true).is_empty() && !over.config_error(512,false).is_empty()
 }
 
 test "BPE honors weighted frequency, first occurrence, spaces and Unicode bytes" {
@@ -150,6 +156,115 @@ test "BPE honors weighted frequency, first occurrence, spaces and Unicode bytes"
     assert b.len() == 11 && b[0] == 265 && b[7] == 266
     for doc in docs { assert t.text(t.encode(doc))? == doc }
     assert t.documents(["","ab"])[1] == 256
+}
+
+priv fn accepts_merges(pairs: [Merge]) -> bool {
+    try {
+        let _ = Tokenizer.restore(pairs)?
+        true
+    } catch { std.Malformed { .. } => false, }
+}
+
+test "indexed BPE follows the reference on ties, overlaps, Unicode and document boundaries" {
+    let docs = ["","aaaaa aaa abcdef abcd", "aabbbb café ☕ café", "Ča Ča 你好 你好", "aaaaa aaa abcdef abcd"]
+    let reference = Tokenizer.learn(docs,767)?
+    let t = Tokenizer.learn(docs,MAX_MERGES)?
+    assert t.same_as(reference) && t.same_as(Tokenizer.learn(docs,MAX_MERGES)?)
+    for doc in docs { assert t.text(t.encode(doc))? == doc }
+    let stream = t.documents(docs)
+    assert stream[0] == 256 && stream[1] == 256
+    let markers: u64 = 0
+    for id in stream { if id == 256 { markers = markers+1 } }
+    assert markers == docs.len()
+    let bad = try {
+        let _ = t.text([t.vocab()])?
+        true
+    } catch { std.Malformed { .. } => false, }
+    assert !bad
+    let external = Tokenizer.from_pairs(t.merges,true)?
+    assert !t.same_as(external)
+    let accepted = try {
+        let _ = TrainingState.new("1x32",move external,false,42)?
+        true
+    } catch { std.Malformed { .. } => false, }
+    assert !accepted
+    let pair = Merge { left: 97, right: 97 }
+    assert !accepts_merges([pair,pair])
+    assert !accepts_merges([Merge { left: 256, right: 97 }])
+    assert !accepts_merges([Merge { left: 97, right: 257 }])
+    let doubling = Vec.new<Merge>()
+    doubling.push(pair)
+    for i in 257..278 { doubling.push(Merge { left: i, right: i }) }
+    assert !accepts_merges(doubling)
+    let pairs = Vec.new<Merge>()
+    for i in 0..MAX_MERGES { pairs.push(Merge { left: i/256, right: i%256 }) }
+    let wide = Tokenizer.restore(pairs)?
+    assert wide.vocab() == 32768 && wide.pieces[32767].len() == 2
+    pairs.push(Merge { left: 255, right: 255 })
+    assert !accepts_merges(pairs)
+}
+
+test "wide cross entropy and sampling agree with a shifted two-level distribution" {
+    for n in [1025u64,4096,8192,32768] {
+        let row = Vec.filled<f32>(n,100000000.0)
+        row[n-1] = 100000008.0
+        let sample = row.clone()
+        let z = 1.0+(n-1).to_f64()*std.f64.exp(-8.0)
+        let loss = cross_entropy(mut row,[n-1],n)
+        assert std.f32.abs(loss-std.f64.ln(z).to_f32()) < 0.000001
+        assert std.f32.abs(row[n-1]-(1.0/z-1.0).to_f32()) < 0.000001
+        for i in 0..(n-1) {
+            assert std.f32.abs(row[i]-(std.f64.exp(-8.0)/z).to_f32()) < 0.000000001
+        }
+        let rng = Random { state: 42 }
+        assert draw_token(mut sample,0,n,0.0,mut rng) == n-1
+        let reference = rng
+        for _ in 0..16 {
+            let u = reference.uniform().to_f64()
+            let expected: u64 = 0
+            while expected < n-1 && u*z > (expected+1).to_f64()*std.f64.exp(-8.0) { expected = expected+1 }
+            let logits = sample.clone()
+            assert draw_token(mut logits,0,n,1.0,mut rng) == expected
+        }
+    }
+}
+
+test "rank four and recall readouts accept the last vocabulary ID" {
+    let g = GPT { layers: 1, width: 32, vocab: 32768 }
+    let ids = [256u64,32767,65,32767]
+    let targets = [32767u64,65,32767,66]
+    let h = Vec.filled<f32>(4*g.width,1.0)
+    for recall in [false,true] {
+        let a = Adapter.new(g,recall,42)
+        let logits = zeros(4*g.vocab)
+        a.apply(ids,4,h,mut logits)
+        let loss = weighted_loss(mut logits,targets,[0.25,0.25,0.25,0.25],g.vocab)
+        assert std.f32.abs(loss-std.f32.ln(32768.0)) < 0.000001
+        let grad = a.backward(ids,4,h,logits)
+        assert std.f32.abs(grad[4*(g.width+32767)]) > 0.00001
+        if recall { assert std.f32.abs(grad[grad.len()-1]) > 0.00001 }
+    }
+}
+
+test "last vocabulary row receives both input and output gradients" {
+    let g = GPT { layers: 1, width: 32, vocab: 4097 }
+    let p = g.init(42)
+    let x = [256u64,4096,65,4096]
+    let y = [4096u64,65,4096,66]
+    let grad = gradient(g,p,x,y,4)
+    let at = 4096*g.width
+    let k = at
+    for j in at..(at+g.width) {
+        if std.f32.abs(grad.values[j]) > std.f32.abs(grad.values[k]) { k = j }
+    }
+    let w = p[k]
+    p[k] = w+0.001
+    let hi = objective(g,p,x,y,4)
+    p[k] = w-0.001
+    let lo = objective(g,p,x,y,4)
+    let estimate = (hi-lo)/0.002
+    assert std.f32.abs(grad.values[k]) > 0.01
+    assert std.f32.abs(estimate-grad.values[k]) < 0.0006+0.01*std.f32.abs(grad.values[k])
 }
 
 test "memory starts silent, uses only earlier keys and learns repeated targets" {

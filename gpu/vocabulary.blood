@@ -1,0 +1,81 @@
+namespace bloodtorch
+
+// One warp per row, three strided passes. The number of PTX registers and
+// instructions is independent of the vocabulary. Each lane only accesses
+// its own columns. Even partial tails reconverge before warp reductions.
+priv fn Kernel.columns(mut k: Kernel, label: str, start: str) -> (str,str) {
+    let column = k.emit("r","mov.u32","%lane")
+    k.body.push("L_$label:\n")
+    let at = k.emit("r","add.u32","$start, $column")
+    (column,at)
+}
+
+priv fn Kernel.advance(mut k: Kernel, label: str, column: str, width: u64) {
+    k.line("add.u32 $column, $column, 32")
+    k.line("setp.lt.u32 %skip, $column, $width")
+    k.line("@%skip bra L_$label")
+}
+
+fn wide_ce(mut plan: Plan, data: u64, targets: u64, loss: u64, width: u64, teacher: u64, frozen: bool) {
+    let k = Kernel {}
+    let start = k.idx("mul.lo.u32","%row",width)
+    let peak = k.emit("f","mov.f32","0fFF800000")
+    let a = k.columns("peak",start)
+    let value = k.read(data,a.1)
+    k.line("max.f32 $peak, $peak, $value")
+    k.advance("peak",a.0,width)
+    let top = k.warp(peak,"max.f32")
+    let sum = k.emit("f","mov.f32","0.0")
+    let b = k.columns("denom",start)
+    let e = k.exp(k.minus(k.read(data,b.1),top))
+    k.line("add.f32 $sum, $sum, $e")
+    k.advance("denom",b.0,width)
+    let den = k.sum(sum)
+    let inv = k.emit("f","rcp.rn.f32",den)
+    if frozen {
+        let c = k.columns("prob",start)
+        let p = k.mul(k.exp(k.minus(k.read(data,c.1),top)),inv)
+        k.store(data,c.1,p)
+        k.advance("prob",c.0,width)
+        k.finish(mut plan,plan.targets*32)
+        return
+    }
+    let scale = if plan.accumulating { k.read(targets+plan.targets+7,"%row") } else {
+        k.emit("f","div.rn.f32","1.0, ${plan.targets}.0")
+    }
+    let flag = k.read(targets+plan.targets+4,"0")
+    let distill = k.emit("p","setp.ne.f32","$flag, 0.0")
+    let y = k.emit("r","cvt.rzi.u32.f32",k.read(targets,"%row"))
+    let gold = k.read(data,k.emit("r","add.u32","$start, $y"))
+    let log2 = k.emit("f","lg2.approx.f32",den)
+    let nll = k.mad(log2,"0.69314718056",k.minus(top,gold))
+    // Read the target logit before any lane overwrites its column.
+    k.line("bar.warp.sync 0xffffffff")
+    k.line("@$distill bra L_kl")
+    let c = k.columns("grad",start)
+    let p = k.mul(k.exp(k.minus(k.read(data,c.1),top)),inv)
+    let hit = k.emit("p","setp.eq.u32","${c.0}, $y")
+    let delta = k.emit("f","selp.f32","1.0, 0.0, $hit")
+    k.store(data,c.1,k.mul(k.minus(p,delta),scale))
+    k.advance("grad",c.0,width)
+    k.line("bra L_report")
+    k.body.push("L_kl:\n")
+    let bits = k.emit("f","mov.f32","0.0")
+    let d = k.columns("replay",start)
+    let student = k.mul(k.exp(k.minus(k.read(data,d.1),top)),inv)
+    let q = k.read(teacher,d.1)
+    let lp = k.emit("f","lg2.approx.f32",k.emit("f","max.f32","$student, 1.0e-30"))
+    let lq = k.emit("f","lg2.approx.f32",k.emit("f","max.f32","$q, 1.0e-30"))
+    let gap = k.minus(lq,lp)
+    k.line("fma.rn.f32 $bits, $q, $gap, $bits")
+    k.store(data,d.1,k.mul(k.minus(student,q),scale))
+    k.advance("replay",d.0,width)
+    let total = k.sum(bits)
+    k.line("mul.f32 $nll, $total, 0.69314718056")
+    k.body.push("L_report:\n")
+    k.line("setp.ne.u32 %skip, %lane, 0")
+    k.line("@%skip ret")
+    k.store(loss+1,"%row",nll)
+    k.sum_into(loss,"0",k.mul(nll,scale))
+    k.finish(mut plan,plan.targets*32)
+}

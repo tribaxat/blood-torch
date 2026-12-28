@@ -18,7 +18,6 @@ fn training_graph_at(mut plan: Plan, g: GPT, context: u64) -> Buffers {
 
 fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
     assert context > 0 && plan.targets%context == 0 && g.batch_error(plan.targets/context,context,true).is_empty()
-    assert g.vocab >= 257 && g.vocab <= 1024
     let w = g.width
     let weights = plan.reserve(g.count())
     assert weights == 0
@@ -56,7 +55,7 @@ fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
     }
     let target = plan.reserve(plan.targets*g.vocab)
     prob_kernel(mut plan,logits,plan.targets,input+plan.targets,loss,g.vocab,false,target,false)
-    distillation(mut plan,g.vocab,logits,target,input+plan.targets,loss)
+    if g.vocab <= 1024 { distillation(mut plan,g.vocab,logits,target,input+plan.targets,loss) }
     let dy = dense_back(mut plan,last,g.head(),logits,dp)
     if g.memory { gpu_memory_back(mut plan,g,context,cache,input,last,logits,dp,dy) }
     let dx = layer_norm(mut plan,x,w,final_base,dy,dp,0)

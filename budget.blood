@@ -75,7 +75,8 @@ fn memory_plan(g: GPT, rows: u64, context: u64, workers: u64, teacher: bool) -> 
     // layer, keeping all groups' gradients and the reduction destination.
     let cpu_acts = 4*n*((16*w+2)*l+16*w+1+(if g.memory { 34 } else { 0 }))+groups*context*128
     let cpu_att = 4*(scores*(l+1)+(if g.memory { 2*n*context } else { 0 }))
-    let cpu_logits = n*g.vocab*4
+    // During replay both the student and teacher predictions are live.
+    let cpu_logits = n*g.vocab*4*(if teacher { 2 } else { 1 })
     let cpu_peak = 3*p+grads+cpu_acts+cpu_att+cpu_logits+host_teacher+n*16
     MemoryPlan { parameters: p, optimizer: 2*p, gradient: p, activations: acts, attention,
         logits: 2*logits, scratch, teacher: extra, host_staging: staging, cpu_peak,

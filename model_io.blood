@@ -70,8 +70,8 @@ fn snapshot_header(mut r: std.bytes.Reader) -> Snapshot fails { std.Malformed } 
     let layers = (r.u32_le() ?? 0).to_u64()
     let width = (r.u32_le() ?? 0).to_u64()
     let flags: u32 = if old { 0 } else { r.u32_le() ?? 8 }
-    let n: u64 = if old { 0 } else { (r.u32_le() ?? 8193).to_u64() }
-    if n > 8192 || flags > 7 || (!versioned && flags > 1) || (!resume && flags%4 > 1) { fail std.Malformed { at: 12 } }
+    let n: u64 = if old { 0 } else { (r.u32_le() ?? 0xffffffff).to_u64() }
+    if n > MAX_MERGES || flags > 7 || (!versioned && flags > 1) || (!resume && flags%4 > 1) { fail std.Malformed { at: 12 } }
     let g = GPT { layers,width,vocab: 257+n,memory: flags%2 == 1 }
     let s = Snapshot { g, resume, averaged: magic == 0x32525442 || flags%4 > 1, versioned }
     if versioned {
@@ -133,6 +133,40 @@ fn evaluate(g: GPT, p: [f32], ids: [u64]) -> f32 {
     (total/rows.to_f64()).to_f32()
 }
 
+// Select from the whole output row. In wide rows use FP64 cumulative
+// mass and subtract the peak before temperature scaling.
+fn draw_token(mut logits: [f32], start: u64, vocab: u64, temperature: f32, mut rng: Random) -> u64 {
+    assert vocab > 0 && start+vocab <= logits.len() && temperature >= 0.0
+    let id: u64 = 0
+    if temperature == 0.0 || vocab > 1024 {
+        for j in 1..vocab {
+            if logits[start+j] > logits[start+id] { id = j }
+        }
+        if temperature == 0.0 { return id }
+        let peak = logits[start+id]
+        let total: f64 = 0.0
+        for j in start..(start+vocab) {
+            logits[j] = std.f32.exp((logits[j]-peak)/temperature)
+            total = total+logits[j].to_f64()
+        }
+        let threshold = rng.uniform().to_f64()*total
+        let mass: f64 = 0.0
+        for j in 0..vocab {
+            mass = mass+logits[start+j].to_f64()
+            if mass >= threshold { return j }
+        }
+        return vocab-1
+    }
+    for j in start..(start+vocab) { logits[j] = logits[j]/temperature }
+    let _ = softmax(mut logits,start,vocab)
+    let prob = rng.uniform()
+    while id+1 < vocab && prob > logits[start+id] {
+        prob = prob-logits[start+id]
+        id = id+1
+    }
+    id
+}
+
 fn sample(g: GPT, p: [f32], seed: u64) -> str {
     let rng = Random { state: seed }
     let ids = Vec.new<u64>()
@@ -142,15 +176,7 @@ fn sample(g: GPT, p: [f32], seed: u64) -> str {
         let n = if i < 128 { i+1 } else { 128 }
         let pred = g.forward(p,ids[(i+1-n)..(i+1)],n)
         let start = (n-1)*g.vocab
-        for j in start..pred.logits.len() { pred.logits[j] = pred.logits[j]/0.8 }
-        let _ = softmax(mut pred.logits,start,g.vocab)
-        let target = rng.uniform()
-        let tok: u64 = 0
-        loop {
-            if target <= pred.logits[start+tok] || tok == 256 { break }
-            target = target-pred.logits[start+tok]
-            tok = tok+1
-        }
+        let tok = draw_token(mut pred.logits,start,g.vocab,0.8,mut rng)
         if tok == 256 { break }
         ids.push(tok)
         text.push_byte(if tok >= 32 && tok <= 126 { tok.to_u8() } else { 63 })
