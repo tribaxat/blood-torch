@@ -10,6 +10,7 @@
 - [#30](https://github.com/tribaxat/blood-torch/issues/30) added [stable parameter names](docs/parameters.md) and [SGD and AdamW optimizers](docs/optimizers.md) with clipping, decay, frozen entries and a step-based schedule. Their state is saved in a new versioned byte format. A refused update changes nothing.
 - [#29](https://github.com/tribaxat/blood-torch/issues/29) added [layers and losses](docs/layers.md): linear, embedding and layer normalization layers with named parameters, ReLU, GELU and cross-entropy on integer labels. `ParamSet.load_from` refuses a set with other names or shapes and changes nothing.
 - [#31](https://github.com/tribaxat/blood-torch/issues/31) added a [classifier example](docs/classifier.md) in its own package that trains, saves and reloads through the public API, and a versioned [byte format for named parameters](docs/parameters.md#saving-and-loading). All five declared seeds met the held-out criterion that was fixed before training.
+- [#32](https://github.com/tribaxat/blood-torch/issues/32) composed the byte GPT from the tape, layers, `ParamSet` and `Optimizer` ([guide](docs/composable-gpt.md)). It matches the specialized trainer in logits, loss, gradients, moments and weights, under bounds fixed before the first comparison. Two tape operations were added, `softmax` and `rotary`. One update takes [1.40 to 1.60 times](benchmarks/composable-gpt/README.md) as long as with the specialized trainer.
 
 ## [0.4.0](https://github.com/tribaxat/blood-torch/tree/v0.4.0) — 2026-12-28
 

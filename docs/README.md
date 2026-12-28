@@ -12,6 +12,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Autograd](autograd.md) | Record operations and compute gradients (unreleased) |
 | [Parameters](parameters.md) | Name, find and share trainable tensors (unreleased) |
 | [Layers](layers.md) | Build a model from layers and compute its loss (unreleased) |
+| [Composable GPT](composable-gpt.md) | Build the GPT from public layers or compare it with the specialized trainer (unreleased) |
 | [Classifier](classifier.md) | Train, save and reload a non-GPT model from its own package (unreleased) |
 | [Optimizers](optimizers.md) | Update named parameters, schedule the rate and save the state (unreleased) |
 | [Worker guide](../runtime/README.md) | Control training through JSON lines |
