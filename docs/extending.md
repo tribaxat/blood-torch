@@ -2,7 +2,7 @@
 
 This page is unreleased work for issue 34. It shows how to add a layer and its backward rule from a package outside the library, without editing the library or the specialized trainer, and which operators a convolutional classifier and a policy network would still need. Everything under "Supported" is built and tested. Everything under "Proposals" is not.
 
-Tested at revision `REVISION` (library, example and checks). The commands are in [Check](#check). They run on the CPU, need no GPU and use no Python.
+Tested at revision `7ae6e82`, with this file edited afterwards to name it (library, example and checks). The commands are in [Check](#check). They run on the CPU, need no GPU and use no Python.
 
 ## What you can add
 
