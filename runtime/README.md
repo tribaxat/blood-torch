@@ -70,6 +70,10 @@ Each step draws one offset per row or accepts exactly that many `offsets`. Alter
 
 In Blood use `TrainingState.advance_at` or `GpuTrainer.open_batch` for explicit rows and context. The original methods retain their defaults. Run `./verify/batches.ps1` and repeat with `-Gpu` to check reconfiguration, rejected packets, teacher updates and exact CPU replay. See the [variable-batch GPU checks](../benchmarks/batches/README.md).
 
+## Inference on CUDA
+
+Use [cached prefill and decode](../docs/decode.md) or add `"cuda":true` to eligible score and greedy generation requests. Check the returned backend for selection. The default host path transfers only weights for inference.
+
 ## Files and recovery
 
 - BT01 retains the original 257-token inference layout. BT02 adds a memory flag, merge count and ordered merge pairs before the weights. Neither format stores input documents.
