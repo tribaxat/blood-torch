@@ -55,7 +55,7 @@ Check [worker.blood](worker.blood) for field names. A rejected context change or
 
 ## Batch geometry
 
-On the development branch set `rows` independently of `context` in the opening request, `plan`, or `context`. The opening reply reports both rows and targets. No more than 65,536 targets fit one supported batch. Check memory first. Changing the context without specifying rows restores the default of 2,048 targets. A query or request at the current context retains the active row count.
+On the development branch set `rows` independently of `context` in the opening request, `plan`, or `context`. The opening reply reports both rows and targets. No more than 65,536 targets fit one supported batch. Check memory first. Changing the context without specifying rows selects `max(1, floor(2048 / context))` rows. Plain rotary models accept multiples of 32 from 128 through 4,096. A 4,096-position step uses one continuous sequence by default. With `memory` enabled choose 128, 256 or 512. See [attention](../docs/attention.md) for scratch sizes and checks. A query or request at the current context retains the active row count.
 
 ```json
 {"docs":["A small model."],"size":"1x32","context":128,"rows":3}

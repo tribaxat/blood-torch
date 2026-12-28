@@ -6,10 +6,14 @@ namespace bloodtorch
 struct Matmul {
     a: u64, b: u64, c: u64, m: u64, n: u64, k: u64
     ta: bool = false, tb: bool = false, batch: u64 = 1
-    scale: f32 = 1.0
+    scale: f32 = 1.0, add: bool = false
+    // A query tile is contiguous within each head, but heads remain a full sequence apart.
+    stride_a: u64 = 0, stride_b: u64 = 0, stride_c: u64 = 0
 }
 enum Command { Clear { at: u64, n: u64 }, Product(Matmul), Launch { id: u64, threads: u64 } }
 struct Plan {
+    softmax_base: u64 = 0, derivative_base: u64 = 0,
+    tile: u64 = 0, tile_grad: u64 = 0, force_tiled: bool = false, force_square: bool = false,
     accumulating: bool = false, targets: u64 = 2048, slots: u64 = 0, source: str = "", commands: Vec<Command>, kernels: u64 = 0
 }
 
@@ -46,11 +50,14 @@ fn Device.multiply(d: Device, op: Matmul) -> i32 needs { Cuda } {
     let tb: i32 = if op.tb { 1 } else { 0 }
     let lda = if op.ta { m } else { k }
     let ldb = if op.tb { k } else { n }
-    let beta: f32 = 0.0
+    let beta: f32 = if op.add { 1.0 } else { 0.0 }
     if op.batch == 1 {
         return Cuda.gemm(d.blas,tb,ta,n,m,k,[op.scale],b,ldb,a,lda,[beta],c,n)
     }
-    Cuda.batched(d.blas,tb,ta,n,m,k,[op.scale],b,ldb,(n*k).to_i64(),a,lda,(m*k).to_i64(),[beta],c,n,(m*n).to_i64(),op.batch.to_i32())
+    let sa = if op.stride_a == 0 { (m*k).to_i64() } else { op.stride_a.to_i64() }
+    let sb = if op.stride_b == 0 { (n*k).to_i64() } else { op.stride_b.to_i64() }
+    let sc = if op.stride_c == 0 { (m*n).to_i64() } else { op.stride_c.to_i64() }
+    Cuda.batched(d.blas,tb,ta,n,m,k,[op.scale],b,ldb,sb,a,lda,sa,[beta],c,n,sc,op.batch.to_i32())
 }
 
 fn prepare(plan: Plan) -> Device needs { Cuda, std.sys.Stdio } fails { std.Malformed } {

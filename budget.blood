@@ -41,16 +41,22 @@ fn MemoryPlan.json(m: MemoryPlan) -> str {
 
 fn aligned_bytes(n: u64) -> u64 { (n+63)/64*256 }
 
-// Project the full-square graph for future contexts and vocabularies too.
+// Shared between all layers. A full probability matrix is only kept on
+// the reference path, which also needs a separate derivative per layer.
+fn query_tile() -> u64 { 128 }
 // Limit every operand first. Largest product is < 2^52 bytes, including
 // all layers. PTX indices within individual buffers must also fit u32.
 fn memory_plan(g: GPT, rows: u64, context: u64, workers: u64, teacher: bool) -> MemoryPlan fails { std.Malformed } {
+    attention_plan(g,rows,context,workers,teacher,tiled_attention(context))?
+}
+
+fn attention_plan(g: GPT, rows: u64, context: u64, workers: u64, teacher: bool, tiled: bool) -> MemoryPlan fails { std.Malformed } {
     if !g.planning_error().is_empty() || rows == 0 || rows > 65536 || context == 0 || context > 4096 ||
         workers == 0 || workers > 8 || rows > 65536/context { fail std.Malformed { at: 0 } }
     let n = rows*context
     let w = g.width
     let l = g.layers
-    let scores = n*(w/32)*context
+    let scores = n*(w/32)*(if tiled { std.num.min(context,query_tile()) } else { context })
     if scores > 4294967295 || n*g.vocab > 4294967295 { fail std.Malformed { at: n } }
     let p = g.count()*4
     let x = aligned_bytes(n*w)
@@ -58,13 +64,14 @@ fn memory_plan(g: GPT, rows: u64, context: u64, workers: u64, teacher: bool) -> 
     // Per block 24 hidden-width buffers forward and 16 backward, plus
     // probabilities and their derivative. Include the final classifier.
     let acts = (4+40*l)*x+(if g.memory { 4*aligned_bytes(n*8)+2*aligned_bytes(n)+3*x } else { 0 })
-    let attention = 2*l*aligned_bytes(scores)+(if g.memory { 2*aligned_bytes(n*context) } else { 0 })
+    let att_forward = (if tiled { 1u64 } else { l })*aligned_bytes(scores)
+    let attention = 2*att_forward+(if g.memory { 2*aligned_bytes(n*context) } else { 0 })
     let pad = aligned_bytes(g.count())-p
     let aux = aligned_bytes(2*n+5)+aligned_bytes(n+1)+256+context*256
     let scratch = 4*pad+aux
     // The teacher owns a forward-only module with the student batch.
     let extra: u64 = if teacher {
-        2*(p+pad)+aux+(2+24*l)*x+l*aligned_bytes(scores)+logits+
+        2*(p+pad)+aux+(2+24*l)*x+att_forward+logits+
             (if g.memory { 2*aligned_bytes(n*8)+aligned_bytes(n)+aligned_bytes(n*context) } else { 0 })
     } else { 0 }
     let host_teacher: u64 = if teacher { p } else { 0 }
@@ -74,7 +81,8 @@ fn memory_plan(g: GPT, rows: u64, context: u64, workers: u64, teacher: bool) -> 
     // Upper estimate for simultaneous forward caches plus one backward
     // layer, keeping all groups' gradients and the reduction destination.
     let cpu_acts = 4*n*((16*w+2)*l+16*w+1+(if g.memory { 34 } else { 0 }))+groups*context*128
-    let cpu_att = 4*(scores*(l+1)+(if g.memory { 2*n*context } else { 0 }))
+    let cpu_scores = if context > 512 { groups*context*((w/32)*l+1) } else { n*(w/32)*context*(l+1) }
+    let cpu_att = 4*(cpu_scores+(if g.memory { 2*n*context } else { 0 }))
     let cpu_logits = n*g.vocab*4
     let cpu_peak = 3*p+grads+cpu_acts+cpu_att+cpu_logits+host_teacher+n*16
     MemoryPlan { parameters: p, optimizer: 2*p, gradient: p, activations: acts, attention,

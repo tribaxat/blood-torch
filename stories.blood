@@ -73,7 +73,7 @@ fn batch(ids: [u64], mut rng: Random) -> Batch {
 }
 
 fn batch_at(ids: [u64], mut rng: Random, rows: u64, context: u64) -> Batch {
-    assert context > 0 && context <= 512 && rows > 0 && rows <= 65536/context && ids.len() > context+1
+    assert context > 0 && context <= 4096 && rows > 0 && rows <= 65536/context && ids.len() > context+1
     let x = Vec.with_capacity<u64>(rows*context)
     let y = Vec.with_capacity<u64>(rows*context)
     for _ in 0..rows {

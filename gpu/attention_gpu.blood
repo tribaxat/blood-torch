@@ -166,10 +166,15 @@ fn attend(mut plan: Plan, context: u64, packed: u64, w: u64, table: u64) -> Head
     let b = (plan.targets/context)*(w/32)
     let n = plan.targets*w
     let q = plan.reserve(3*n)
-    let scores = plan.reserve(b*context*context)
+    let scores = if plan.tile == 0 { plan.reserve(b*context*context) } else { plan.tile }
     let y = plan.reserve(n)
     let out = plan.reserve(n)
     pack(mut plan,context,w,packed,q,table,false)
+    if plan.tile != 0 {
+        tiled_heads(mut plan,context,q,w,y,0,0)
+        permute_heads(mut plan,context,w,y,out,false)
+        return Heads { q, probs: scores, out }
+    }
     plan.mm(Matmul { a: q, b: q+n, c: scores, m: context, n: context, k: 32, tb: true, batch: b, scale: 0.1767766953 })
     probabilities(mut plan,scores,b*context,0,0,context,false)
     plan.mm(Matmul { a: scores, b: q+2*n, c: y, m: context, n: 32, k: context, batch: b })
@@ -181,10 +186,15 @@ fn attend_back(mut plan: Plan, context: u64, a: Heads, w: u64, table: u64, dy: u
     let b = (plan.targets/context)*(w/32)
     let n = plan.targets*w
     let dout = plan.reserve(n)
-    let ds = plan.reserve(b*context*context)
+    let ds = if plan.tile == 0 { plan.reserve(b*context*context) } else { plan.tile_grad }
     let dq = plan.reserve(3*n)
     let packed = plan.reserve(3*n)
     permute_heads(mut plan,context,w,dy,dout,true)
+    if plan.tile != 0 {
+        tiled_heads(mut plan,context,a.q,w,0,dout,dq)
+        pack(mut plan,context,w,packed,dq,table,true)
+        return packed
+    }
     plan.mm(Matmul { a: a.probs, b: dout, c: dq+2*n, m: context, n: 32, k: context, ta: true, batch: b })
     plan.mm(Matmul { a: dout, b: a.q+2*n, c: ds, m: context, n: context, k: 32, tb: true, batch: b })
     softmax_back(mut plan,context,a.probs,ds,b*context)

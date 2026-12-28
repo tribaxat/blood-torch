@@ -1,5 +1,32 @@
 namespace bloodtorch
 
+test "recomputed heads match full masked RoPE forward and backward on ragged prefixes" {
+    let w: u64 = 64
+    let rng = Random { state: 42 }
+    for t in [1u64,31,32,33,127,128,129,513] {
+        let size = 2*t*w
+        let qkv = zeros(3*size)
+        let dy = zeros(size)
+        normal(mut qkv,0,3*size,3.0,mut rng)
+        normal(mut dy,0,size,0.1,mut rng)
+        let full = heads_forward(qkv.clone(),w,t,32,true)
+        let lean = masked_heads(qkv.clone(),w,t,32,true,true)
+        assert lean.probs.len() == 2*t && full.probs.len() == 4*t*t
+        for i in 0..size { assert full.y[i] == lean.y[i] }
+        for i in 0..(2*t) { assert full.probs[full.probs.len()-2*t+i] == lean.probs[i] }
+        let dx = attention_back(full,w,t,dy)
+        let other = attention_back(lean,w,t,dy)
+        for i in 0..dx.len() { assert dx[i] == other[i] }
+        let pivot = t/2
+        for i in (pivot*3*w)..(t*3*w) { qkv[i] = 1000.0 }
+        let changed = masked_heads(move qkv,w,t,32,true,true)
+        for i in 0..size {
+            if i < pivot*w || i >= t*w { assert changed.y[i] == full.y[i] }
+            assert std.f32.is_finite(changed.y[i])
+        }
+    }
+}
+
 test "batch geometry controls every draw and the gradient denominator" {
     let ids = Vec.new<u64>()
     for i in 0..1024 { ids.push(i%257) }
@@ -16,7 +43,10 @@ test "batch geometry controls every draw and the gradient denominator" {
     }
     assert std.f32.abs(mean-a.loss) < 0.00001
     assert !g.batch_error(std.u64.MAX,128,true).is_empty()
-    assert !g.batch_error(1,4096,true).is_empty()
+    assert g.batch_error(1,4096,true).is_empty()
+    assert !g.batch_error(1,4097,true).is_empty()
+    assert !g.batch_error(17,4096,true).is_empty()
+    assert default_rows(4096) == 1 && default_rows(1024) == 2
     assert memory_plan(g,1,4096,1,false)?.context == 4096
 }
 
@@ -80,7 +110,16 @@ test "FP32 plan matches aligned training arenas and rejects impossible sizes" {
     let r = memory_plan(recall,8,256,8,true)?
     assert r.workspace() == 81942272 && r.teacher > r.parameters
     let future = memory_plan(g,1,4096,1,false)?
-    assert !future.cuda_supported && future.attention > m.attention
+    assert future.cuda_supported && future.attention == 2*4*4096*2*128
+    assert future.cpu_attention == 4*4096*5
+    let square = attention_plan(g,1,4096,1,true,false)?
+    let tiled = memory_plan(g,1,4096,1,true)?
+    assert square.attention == 2*4*4096*4096*2*2
+    assert square.workspace()-tiled.workspace() == square.attention-tiled.attention
+    assert square.teacher-tiled.teacher == (square.attention-tiled.attention)/2
+    assert !memory_plan(recall,1,4096,1,false)?.cuda_supported
+    for length in [128u64,256,512] { assert !tiled_attention(length) }
+    for length in [160u64,544,1024,2048,4096] { assert tiled_attention(length) }
     let huge = GPT { vocab: 65536, ..g }
     for rows in [0u64,65536,std.u64.MAX] {
         let valid = try {
@@ -136,7 +175,8 @@ test "one head non-preset trains and size validation precedes arithmetic" {
     let wide = GPT { vocab: 1025, ..g }
     let frozen = GPT { absolute_head: 32, ..g }
     assert !huge.shape_error().is_empty() && !frozen.shape_error().is_empty()
-    assert !g.config_error(4096,false).is_empty()
+    assert g.config_error(4096,false).is_empty()
+    for bad in [0u64,127,129,4095,4097,std.u64.MAX] { assert !g.config_error(bad,false).is_empty() }
     assert wide.config_error(512,false).is_empty() && !wide.config_error(512,true).is_empty()
 }
 

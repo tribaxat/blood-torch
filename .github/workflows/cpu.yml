@@ -36,6 +36,8 @@ jobs:
         run: ./verify/memory.ps1
       - name: Check batch geometry, scoring and context rebuild
         run: ./verify/batches.ps1
+      - name: Check single-row attention through 4096 positions
+        run: ./verify/attention.ps1
       - name: Compare full and accumulated optimizer updates
         run: ./verify/accumulation.ps1
       - name: Validate archived baseline and reject broken evidence

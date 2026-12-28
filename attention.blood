@@ -28,26 +28,36 @@ fn rotate(mut qkv: [f32], width: u64, time: u64, inverse: bool) {
 struct Attention { qkv: Vec<f32>, probs: Vec<f32>, y: Vec<f32> }
 
 fn attention(move qkv: Vec<f32>, w: u64, time: u64) -> Attention {
-    heads_forward(move qkv,w,time,32,true)
+    masked_heads(move qkv,w,time,32,true,time > 512)
 }
 
 fn heads_forward(move qkv: Vec<f32>, w: u64, time: u64, hd: u64, rotary: bool) -> Attention {
+    masked_heads(move qkv,w,time,hd,rotary,false)
+}
+
+// Save only the last row per head for inspection on long inputs. Earlier
+// rows reuse the same storage and are recomputed during backpropagation.
+fn attention_row(qkv: [f32], w: u64, hd: u64, r: u64, t: u64, h: u64, mut probs: [f32], start: u64) {
+    let scale: f32 = 1.0/std.f32.sqrt(hd.to_f32())
+    let q = r*3*w+h*hd
+    for j in 0..=t {
+        let k = (r-t+j)*3*w+w+h*hd
+        probs[start+j] = dot(qkv,q,qkv,k,hd)*scale
+    }
+    let _ = softmax(mut probs,start,t+1)
+}
+
+fn masked_heads(move qkv: Vec<f32>, w: u64, time: u64, hd: u64, rotary: bool, recompute: bool) -> Attention {
     if rotary { rotate(mut qkv,w,time,false) }
     let rows = qkv.len()/(3*w)
     let heads = w/hd
-    let probs = zeros(rows*heads*time)
+    let probs = zeros(if recompute { heads*time } else { rows*heads*time })
     let y = zeros(rows*w)
-    let scale: f32 = 1.0/std.f32.sqrt(hd.to_f32())
     for r in 0..rows {
         let t = r%time
         for h in 0..heads {
-            let q = r*3*w + h*hd
-            let start = (r*heads+h)*time
-            for j in 0..=t {
-                let k = (r-t+j)*3*w + w + h*hd
-                probs[start+j] = dot(qkv,q,qkv,k,hd)*scale
-            }
-            let _ = softmax(mut probs,start,t+1)
+            let start = if recompute { h*time } else { (r*heads+h)*time }
+            attention_row(qkv,w,hd,r,t,h,mut probs,start)
             for j in 0..=t {
                 let v = (r-t+j)*3*w + 2*w + h*hd
                 add_scaled(mut y,r*w+h*hd,qkv,v,hd,probs[start+j])
@@ -61,6 +71,8 @@ fn attention_back(a: Attention, w: u64, time: u64, dy: [f32]) -> Vec<f32> {
     let dx = zeros(a.qkv.len())
     let scale: f32 = 1.0/std.f32.sqrt(32.0)
     let heads = w/32
+    let recompute = a.probs.len() == heads*time
+    let row = zeros(if recompute { time } else { 0 })
     for r in 0..(dy.len()/w) {
         let t = r%time
         for h in 0..heads {
@@ -68,9 +80,10 @@ fn attention_back(a: Attention, w: u64, time: u64, dy: [f32]) -> Vec<f32> {
             let o = r*w+h*32
             // sum(p_j * dp_j) equals dot(dy, weighted values).
             let mean = dot(dy,o,a.y,o,32)
+            if recompute { attention_row(a.qkv,w,32,r,t,h,mut row,0) }
             for j in 0..=t {
                 let k = (r-t+j)*3*w+w+h*32
-                let prob = a.probs[(r*heads+h)*time+j]
+                let prob = if recompute { row[j] } else { a.probs[(r*heads+h)*time+j] }
                 let ds = scale*prob*(dot(dy,o,a.qkv,k+w,32)-mean)
                 add_scaled(mut dx,k+w,dy,o,32,prob)
                 add_scaled(mut dx,q,a.qkv,k,32,ds)
