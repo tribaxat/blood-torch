@@ -19,6 +19,9 @@ $cases = [ordered]@{
         assert v.at([0]) == 0.0'
     'use after release' = 'use_after_move', 'bloodtorch.Tensor.release(move t)
         assert t.at([0]) == 0.0'
+    'use tape after release' = 'use_after_move', 'let g = bloodtorch.GradTape.new(true)
+        bloodtorch.GradTape.release(move g)
+        assert g.len() == 0'
     'replace private storage' = 'sealed_field_write', 't.data = Vec.new<f32>()'
     'construct from raw fields' = 'privacy_violation', 'let u = bloodtorch.Tensor { data: Vec.new<f32>(), layout: t.layout() }
         assert u.at([0]) == 0.0'

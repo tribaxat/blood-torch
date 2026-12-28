@@ -92,11 +92,11 @@ fn TensorSpec.layout(s: TensorSpec, shape: [u64]) -> Layout fails { TensorError 
 }
 
 // Sole owner of its storage, which is always contiguous and starts at zero.
-struct Tensor { priv data: Vec<f32>, priv layout: Layout }
+struct Tensor { priv data: Vec<f32>, priv layout: Layout, priv edits: u64 }
 
 fn Tensor.allocate(shape: [u64], spec: TensorSpec) -> Tensor fails { TensorError } {
     let layout = spec.layout(shape)?
-    Tensor { data: zeros(layout.count), layout }
+    Tensor { data: zeros(layout.count), layout, edits: 0 }
 }
 
 fn Tensor.zeros(shape: [u64]) -> Tensor fails { TensorError } { Tensor.allocate(shape,TensorSpec {})? }
@@ -105,16 +105,18 @@ fn Tensor.zeros(shape: [u64]) -> Tensor fails { TensorError } { Tensor.allocate(
 fn Tensor.from_vec(move data: Vec<f32>, shape: [u64]) -> Tensor fails { TensorError } {
     let layout = (TensorSpec {}).layout(shape)?
     if data.len() != layout.count { fail TensorError.Length { expected: layout.count, actual: data.len() } }
-    Tensor { data: move data, layout }
+    Tensor { data: move data, layout, edits: 0 }
 }
 
 fn Tensor.layout(t: Tensor) -> Layout { t.layout }
 fn Tensor.dtype(t: Tensor) -> DType { .F32 }
 fn Tensor.device(t: Tensor) -> TensorDevice { .Cpu }
 fn Tensor.values(t: Tensor) -> [f32] { t.data.view_of() }
-fn Tensor.values_mut(mut t: Tensor) -> [f32] { t.data.view_of_mut() }
+// Counts writes, so a saved input can be checked later. A clone starts at its source's count. See docs/autograd.md.
+fn Tensor.edits(t: Tensor) -> u64 { t.edits }
+fn Tensor.values_mut(mut t: Tensor) -> [f32] { t.edits = t.edits+1; t.data.view_of_mut() }
 fn Tensor.at(t: Tensor, index: [u64]) -> f32 { t.data[t.layout.position(index)] }
-fn Tensor.set(mut t: Tensor, index: [u64], value: f32) { t.data[t.layout.position(index)] = value }
+fn Tensor.set(mut t: Tensor, index: [u64], value: f32) { t.data[t.layout.position(index)] = value; t.edits = t.edits+1 }
 
 // A transfer always returns independent storage, also from CPU to CPU.
 fn Tensor.to(t: Tensor, device: TensorDevice) -> Tensor fails { TensorError } {

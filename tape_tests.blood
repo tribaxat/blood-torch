@@ -1,0 +1,321 @@
+namespace bloodtorch
+
+priv fn flat(values: [f32]) -> Tensor fails { TensorError } {
+    let d = Vec.new<f32>()
+    for x in values { d.push(x) }
+    Tensor.from_vec(move d,[values.len()])?
+}
+
+priv fn scalar(x: f32) -> Tensor fails { TensorError } { Tensor.from_vec(Vec.filled<f32>(1,x),[])? }
+
+priv fn grads_are(ps: ParamSet, id: ParamId, want: [f32]) -> bool {
+    let g = ps.grad(id).values()
+    if g.len() != want.len() { return false }
+    for i in 0..g.len() { if g[i] != want[i] { return false } }
+    true
+}
+
+test "a shared parameter sums its branches" {
+    // f = w*b + w, so df/dw = b + 1 and df/db = w.
+    let ps = ParamSet.new()
+    let w = ps.add(scalar(3.0)?)?
+    let b = ps.add(scalar(2.0)?)?
+    let t = GradTape.new(true)
+    let wv = t.param(ps,w)?
+    let bv = t.param(ps,b)?
+    let f = t.add(ps,t.mul(ps,wv,bv)?,wv)?
+    assert t.value(ps,f).at([]) == 9.0
+    t.backward(mut ps,f)?
+    assert grads_are(ps,w,[3.0]) && grads_are(ps,b,[3.0])
+    // The same parameter registered twice is two leaves into one gradient.
+    let t2 = GradTape.new(true)
+    let again = t2.param(ps,w)?
+    let k = t2.input(scalar(5.0)?)
+    let g = t2.mul(ps,again,k)?
+    ps.zero_grad()
+    t2.backward(mut ps,g)?
+    assert grads_are(ps,w,[5.0]) && grads_are(ps,b,[0.0])
+    // x*x uses one node as both operands: d(x*x)/dx = 2x.
+    let t3 = GradTape.new(true)
+    let x = t3.param(ps,w)?
+    let sq = t3.mul(ps,x,x)?
+    ps.zero_grad()
+    t3.backward(mut ps,sq)?
+    assert grads_are(ps,w,[6.0])
+}
+
+test "gradients accumulate until they are cleared explicitly" {
+    let ps = ParamSet.new()
+    let w = ps.add(scalar(3.0)?)?
+    let t = GradTape.new(true)
+    let wv = t.param(ps,w)?
+    let c = t.input(scalar(4.0)?)
+    let y = t.mul(ps,wv,c)?
+    t.backward(mut ps,y)?
+    assert grads_are(ps,w,[4.0])
+    // The graph is kept, so a second pass on it adds again.
+    t.backward(mut ps,y)?
+    assert grads_are(ps,w,[8.0])
+    assert t.value(ps,y).at([]) == 12.0
+    ps.zero_grad()
+    assert grads_are(ps,w,[0.0])
+    t.backward(mut ps,y)?
+    assert grads_are(ps,w,[4.0])
+    // A step reads the gradient and does not clear it.
+    ps.step_sgd(0.5)
+    assert grads_are(ps,w,[4.0]) && ps.value(w).at([]) == 1.0
+}
+
+test "seeds set the shape of the root gradient" {
+    let ps = ParamSet.new()
+    let a = ps.add(flat([1.0,2.0])?)?
+    let b = ps.add(flat([3.0,4.0])?)?
+    let t = GradTape.new(true)
+    let y = t.mul(ps,t.param(ps,a)?,t.param(ps,b)?)?
+    let none: Option<TapeError> = try { t.backward(mut ps,y)?; Option.None } catch { e => .Some(e) }
+    assert none == Option.Some(TapeError.NonScalarRoot { len: 2 })
+    let long = flat([1.0,1.0,1.0])?
+    let bad: Option<TapeError> = try { t.backward_with(mut ps,y,long)?; Option.None } catch { e => .Some(e) }
+    assert bad == Option.Some(TapeError.SeedShape)
+    let one_seed = scalar(1.0)?
+    let rank: Option<TapeError> = try { t.backward_with(mut ps,y,one_seed)?; Option.None } catch { e => .Some(e) }
+    assert rank == Option.Some(TapeError.SeedShape)
+    assert grads_are(ps,a,[0.0,0.0]) && grads_are(ps,b,[0.0,0.0])
+    t.backward_with(mut ps,y,flat([10.0,100.0])?)?
+    assert grads_are(ps,a,[30.0,400.0]) && grads_are(ps,b,[10.0,200.0])
+    // A one-element root of any rank takes the default seed.
+    let one = ps.add(Tensor.from_vec(Vec.filled<f32>(1,2.0),[1,1])?)?
+    let t2 = GradTape.new(true)
+    let o = t2.param(ps,one)?
+    let sq = t2.mul(ps,o,o)?
+    t2.backward(mut ps,sq)?
+    assert grads_are(ps,one,[4.0])
+}
+
+test "an optimizer updates parameters between graphs" {
+    // loss = w*w, so each step with rate 0.25 halves w.
+    let ps = ParamSet.new()
+    let w = ps.add(scalar(3.0)?)?
+    let want: [f32] = [3.0,1.5,0.75,0.375]
+    for round in 0..4 {
+        assert ps.value(w).at([]) == want[round]
+        let t = GradTape.new(true)
+        let x = t.param(ps,w)?
+        let loss = t.mul(ps,x,x)?
+        assert t.value(ps,loss).at([]) == want[round]*want[round]
+        t.backward(mut ps,loss)?
+        ps.step_sgd(0.25)
+        ps.zero_grad()
+        GradTape.release(move t)
+    }
+}
+
+test "backward refuses a changed parameter before writing any gradient" {
+    let ps = ParamSet.new()
+    let w = ps.add(scalar(3.0)?)?
+    let b = ps.add(scalar(2.0)?)?
+    let spare = ps.add(scalar(7.0)?)?
+    let t = GradTape.new(true)
+    let wv = t.param(ps,w)?
+    let bv = t.param(ps,b)?
+    let y = t.mul(ps,wv,bv)?
+    // Control: unchanged parameters pass, and a parameter outside the graph may change.
+    ps.set(spare,[],8.0)
+    t.backward(mut ps,y)?
+    assert grads_are(ps,w,[2.0]) && grads_are(ps,b,[3.0])
+    ps.zero_grad()
+    // A write through the set, the optimizer step, or the raw slice all count.
+    ps.set(b,[],5.0)
+    let e1: Option<TapeError> = try { t.backward(mut ps,y)?; Option.None } catch { e => .Some(e) }
+    assert e1 == Option.Some(TapeError.Stale { param: b })
+    assert grads_are(ps,w,[0.0]) && grads_are(ps,b,[0.0])
+    let after = ps.value(b).edits()
+    ps.step_sgd(1.0)
+    assert ps.value(b).edits() == after+1 && ps.value(w).edits() == 1
+    let e2: Option<TapeError> = try { t.backward(mut ps,y)?; Option.None } catch { e => .Some(e) }
+    assert e2 == Option.Some(TapeError.Stale { param: w }) || e2 == Option.Some(TapeError.Stale { param: b })
+    assert grads_are(ps,w,[0.0]) && grads_are(ps,b,[0.0])
+    // Writing the old value back is still reported: the count is what it is.
+    let p = ParamSet.new()
+    let q = p.add(scalar(3.0)?)?
+    let tq = GradTape.new(true)
+    let y2 = tq.mul(p,tq.param(p,q)?,tq.input(scalar(2.0)?))?
+    p.set(q,[],9.0)
+    p.set(q,[],3.0)
+    let e3: Option<TapeError> = try { tq.backward(mut p,y2)?; Option.None } catch { e => .Some(e) }
+    assert e3 == Option.Some(TapeError.Stale { param: q })
+    // A fresh graph over the changed set works.
+    let t4 = GradTape.new(true)
+    let y4 = t4.mul(ps,t4.param(ps,w)?,t4.param(ps,b)?)?
+    t4.backward(mut ps,y4)?
+}
+
+test "a replaced or cloned set is caught by its digest" {
+    let ps = ParamSet.new()
+    let w = ps.add(scalar(3.0)?)?
+    let t = GradTape.new(true)
+    let y = t.mul(ps,t.param(ps,w)?,t.input(scalar(2.0)?))?
+    // Another set, same slot, same edit count 0, different value.
+    let other = ParamSet.new()
+    let ow = other.add(scalar(4.0)?)?
+    assert other.value(ow).edits() == ps.value(w).edits()
+    let swapped: Option<TapeError> = try { t.backward(mut other,y)?; Option.None } catch { e => .Some(e) }
+    assert swapped == Option.Some(TapeError.Stale { param: w })
+    assert grads_are(other,ow,[0.0])
+    // Same edit count, different value: the count alone would accept this set.
+    let fresh = ParamSet.new()
+    let fw = fresh.add(scalar(3.0)?)?
+    fresh.set(fw,[],3.0)
+    fresh.set(fw,[],3.0)
+    assert fresh.value(fw).edits() == 2
+    let t2 = GradTape.new(true)
+    let y2 = t2.mul(fresh,t2.param(fresh,fw)?,t2.input(scalar(2.0)?))?
+    let evil = ParamSet.new()
+    let ew = evil.add(scalar(9.0)?)?
+    evil.set(ew,[],9.5)
+    evil.set(ew,[],9.0)
+    let tampered: Option<TapeError> = try { t2.backward(mut evil,y2)?; Option.None } catch { e => .Some(e) }
+    assert evil.value(ew).edits() == 2 && tampered == Option.Some(TapeError.Stale { param: ew })
+    // Control: an equal set at an equal count is the same computation.
+    let same = ParamSet.new()
+    let sw = same.add(scalar(3.0)?)?
+    same.set(sw,[],3.0)
+    same.set(sw,[],3.0)
+    t2.backward(mut same,y2)?
+    assert grads_are(same,sw,[2.0])
+    // A set of another shape is refused too.
+    let wide = ParamSet.new()
+    let ww = wide.add(flat([3.0])?)?
+    let shape: Option<TapeError> = try { t.backward(mut wide,y)?; Option.None } catch { e => .Some(e) }
+    assert shape == Option.Some(TapeError.Stale { param: ww })
+}
+
+test "inference records nothing and backward refuses it" {
+    let ps = ParamSet.new()
+    let w = ps.add(scalar(3.0)?)?
+    let t = GradTape.new(false)
+    assert !t.recording()
+    let y = t.add(ps,t.mul(ps,t.param(ps,w)?,t.input(scalar(2.0)?))?,t.input(scalar(1.0)?))?
+    assert t.value(ps,y).at([]) == 7.0 && t.ops() == 0
+    // The values are still readable after the set changes: they were not borrowed.
+    ps.set(w,[],5.0)
+    assert t.value(ps,y).at([]) == 7.0
+    let r: Option<TapeError> = try { t.backward(mut ps,y)?; Option.None } catch { e => .Some(e) }
+    assert r == Option.Some(TapeError.NotRecording)
+    assert grads_are(ps,w,[0.0])
+    // Control: the recording tape of the same graph keeps one op per node.
+    let r2 = GradTape.new(true)
+    let y2 = r2.add(ps,r2.mul(ps,r2.param(ps,w)?,r2.input(scalar(2.0)?))?,r2.input(scalar(1.0)?))?
+    assert r2.ops() == 5 && r2.len() == 5 && r2.value(ps,y2).at([]) == 11.0
+    // Recording keeps an op per node and inference none. Clear drops the values.
+    let off = GradTape.new(false)
+    let on = GradTape.new(true)
+    let _ = off.mul(ps,off.param(ps,w)?,off.input(scalar(2.0)?))?
+    let _ = on.mul(ps,on.param(ps,w)?,on.input(scalar(2.0)?))?
+    assert off.ops() == 0 && on.ops() == 3
+    for i in 0..50 {
+        let v = off.add(ps,off.param(ps,w)?,off.input(scalar(1.0)?))?
+        assert off.value(ps,v).at([]) == 6.0
+        off.clear()
+        assert off.len() == 0
+    }
+    // Positive control: without clear the same loop retains every value.
+    for i in 0..50 { let v = off.add(ps,off.param(ps,w)?,off.input(scalar(1.0)?))? }
+    assert off.len() == 150 && off.ops() == 0
+}
+
+test "refusals leave the tape and the set unchanged" {
+    let ps = ParamSet.new()
+    let a = ps.add(flat([1.0,2.0])?)?
+    let t = GradTape.new(true)
+    let av = t.param(ps,a)?
+    let c = t.input(flat([1.0,2.0,3.0])?)
+    let n = t.len()
+    let shape: Option<TapeError> = try { let _ = t.add(ps,av,c)?; Option.None } catch { e => .Some(e) }
+    assert shape == Option.Some(TapeError.Shape) && t.len() == n && t.ops() == n
+    let unknown: Option<TapeError> = try { let _ = t.mul(ps,av,Var { at: 99 })?; Option.None } catch { e => .Some(e) }
+    assert unknown == Option.Some(TapeError.UnknownVar) && t.len() == n
+    let pair = flat([1.0,1.0])?
+    let root: Option<TapeError> = try { t.backward_with(mut ps,Var { at: 99 },pair)?; Option.None } catch { e => .Some(e) }
+    assert root == Option.Some(TapeError.UnknownVar)
+    let missing: Option<TapeError> = try { let _ = t.param(ps,ParamId { at: 4 })?; Option.None } catch { e => .Some(e) }
+    assert missing == Option.Some(TapeError.UnknownParam) && t.len() == n
+    // The graph still works after the refusals.
+    t.backward_with(mut ps,av,flat([1.0,2.0])?)?
+    assert grads_are(ps,a,[1.0,2.0])
+}
+
+test "a refused backward allocates nothing and changes nothing" {
+    let ps = ParamSet.new()
+    let w = ps.add(flat([1.0,2.0])?)?
+    let t = GradTape.new(true)
+    let x = t.param(ps,w)?
+    let loss = t.mul(ps,x,x)?
+    let seed = flat([1.0,1.0])?
+    let wrong = flat([1.0])?
+    let c0 = std.perf.heap_allocs()
+    t.backward_with(mut ps,loss,seed)?
+    let ok = std.perf.heap_allocs()-c0
+    assert ok > 2 && grads_are(ps,w,[2.0,4.0])
+    ps.zero_grad()
+    let off = GradTape.new(false)
+    ps.set(w,[0],5.0)
+    let c1 = std.perf.heap_allocs()
+    let stale: Option<TapeError> = try { t.backward_with(mut ps,loss,seed)?; Option.None } catch { e => .Some(e) }
+    let c2 = std.perf.heap_allocs()
+    let shape: Option<TapeError> = try { t.backward_with(mut ps,loss,wrong)?; Option.None } catch { e => .Some(e) }
+    let none: Option<TapeError> = try { off.backward_with(mut ps,Var { at: 0 },seed)?; Option.None } catch { e => .Some(e) }
+    // The reachability marks are the only allocation before the check. No gradient buffer exists yet.
+    assert c2-c1 <= 1
+    assert std.perf.heap_allocs() == c2
+    assert stale == Option.Some(TapeError.Stale { param: w }) && shape == Option.Some(TapeError.SeedShape) && none == Option.Some(TapeError.NotRecording)
+    assert grads_are(ps,w,[0.0,0.0])
+}
+
+priv fn rss() -> u64 { std.perf.rss_bytes() ?? 0 }
+
+// The heap counters only add up, so live memory is read from the process.
+priv fn one_graph(mut ps: ParamSet, w: ParamId, k: Tensor) -> GradTape fails { TensorError, TapeError } {
+    let t = GradTape.new(true)
+    let x = t.param(ps,w)?
+    let kv = t.input(k.clone())
+    let loss = t.add(ps,t.mul(ps,x,kv)?,t.mul(ps,x,x)?)?
+    t.backward_with(mut ps,loss,k.clone())?
+    ps.zero_grad()
+    t
+}
+test "repeated graphs return their memory" {
+    let n: u64 = 131072
+    let ps = ParamSet.new()
+    let w = ps.add(Tensor.from_vec(Vec.filled<f32>(n,1.0),[n])?)?
+    let k = Tensor.from_vec(Vec.filled<f32>(n,2.0),[n])?
+    let base = rss()
+    assert base > 0
+    // Each graph is dropped before the next is built: 100 rounds would hold 500 MB if kept.
+    for i in 0..100 {
+        let t = one_graph(mut ps,w,k)?
+        GradTape.release(move t)
+    }
+    let flat_growth = rss()-std.num.min(rss(),base)
+    assert flat_growth < 33554432
+    // Positive control: the same work, kept, is seen by the same measure.
+    let keep = Vec.new<GradTape>()
+    for i in 0..40 { keep.push(move one_graph(mut ps,w,k)?) }
+    let held = rss()
+    assert keep.len() == 40 && held > base+67108864
+}
+test "the edit count follows every write path" {
+    let t = Tensor.zeros([2])?
+    assert t.edits() == 0
+    t.set([0],1.0)
+    let w = t.values_mut()
+    w[1] = 2.0
+    assert t.edits() == 2
+    // Reads and views do not count. A clone starts at the count of its source.
+    let v = t.view()
+    assert v.at([0]) == 1.0 && t.values().len() == 2 && t.edits() == 2
+    let c = t.clone()
+    assert c.edits() == 2 && Tensor.zeros([2])?.edits() == 0
+    c.set([0],5.0)
+    assert c.edits() == 3 && t.edits() == 2
+}

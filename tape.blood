@@ -1,0 +1,239 @@
+namespace bloodtorch
+
+// Reverse-mode tape. See docs/autograd.md.
+@derive(Copy, Eq, Show)
+enum TapeError {
+    Tensor { error: TensorError },
+    NotRecording,
+    UnknownVar,
+    UnknownParam,
+    Shape,
+    NonScalarRoot { len: u64 },
+    SeedShape,
+    Stale { param: ParamId }
+}
+
+priv fn tape_zeros(shape: [u64]) -> Tensor fails { TapeError } {
+    try { Tensor.zeros(shape)? } catch { e => fail TapeError.Tensor { error: e } }
+}
+
+@derive(Copy, Eq, Show)
+struct ParamId { priv at: u64 }
+
+// Trainable tensors and their gradients. The set owns both, so an optimizer
+// that borrows it mutably is the only writer between graphs.
+struct ParamSet { priv values: Vec<Tensor>, priv grads: Vec<Tensor> }
+
+fn ParamSet.new() -> ParamSet { ParamSet { values: Vec.new<Tensor>(), grads: Vec.new<Tensor>() } }
+fn ParamSet.len(s: ParamSet) -> u64 { s.values.len() }
+
+fn ParamSet.add(mut s: ParamSet, move value: Tensor) -> ParamId fails { TapeError } {
+    let grad = tape_zeros(value.layout().shape())?
+    s.values.push(move value)
+    s.grads.push(move grad)
+    ParamId { at: s.values.len()-1 }
+}
+
+fn ParamSet.value(s: ParamSet, id: ParamId) -> view Tensor { s.values[id.at] }
+fn ParamSet.grad(s: ParamSet, id: ParamId) -> view Tensor { s.grads[id.at] }
+fn ParamSet.set(mut s: ParamSet, id: ParamId, index: [u64], value: f32) { s.values[id.at].set(index,value) }
+
+// Explicit. Neither backward nor step clears gradients.
+fn ParamSet.zero_grad(mut s: ParamSet) {
+    for i in 0..s.grads.len() {
+        let g = s.grads[i].values_mut()
+        for k in 0..g.len() { g[k] = 0.0 }
+    }
+}
+
+// Plain gradient descent: value = value - rate*grad.
+fn ParamSet.step_sgd(mut s: ParamSet, rate: f32) {
+    for i in 0..s.values.len() {
+        let g = s.grads[i].values()
+        let v = s.values[i].values_mut()
+        for k in 0..v.len() { v[k] = v[k]-rate*g[k] }
+    }
+}
+
+// Handle to one node. Valid for the tape that made it until clear or release.
+@derive(Copy, Eq, Show)
+struct Var { priv at: u64 }
+
+// One node per variant. A node names its parents by Var and keeps its own
+// attributes inline. A saved tensor is another node, never a hidden copy.
+enum TapeOp {
+    Input,
+    Leaf { slot: u64, shape: Layout, edits: u64, digest: u64 },
+    Add { a: Var, b: Var },
+    Mul { a: Var, b: Var }
+}
+
+// FNV-1a over the bit patterns. It catches a replaced tensor whose edit
+// count happens to match, and a clone that was edited the same number of times.
+@overflow(wrap)
+priv fn tape_digest(v: [f32]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for x in v { h = (h ^ x.to_bits().to_u64())*1099511628211 }
+    h
+}
+
+priv fn tape_same_shape(a: Tensor, b: Tensor) -> bool { a.layout().shape() == b.layout().shape() }
+
+// Values are owned by the tape. A parameter is not copied: its leaf records
+// the slot, edit count and digest, and reads the set when needed.
+struct GradTape { priv record: bool, priv vals: Vec<Tensor>, priv ops: Vec<TapeOp> }
+
+// With record false the tape keeps values only: no ops, no stamps, no digests.
+fn GradTape.new(record: bool) -> GradTape { GradTape { record, vals: Vec.new<Tensor>(), ops: Vec.new<TapeOp>() } }
+fn GradTape.recording(t: GradTape) -> bool { t.record }
+fn GradTape.len(t: GradTape) -> u64 { t.vals.len() }
+fn GradTape.ops(t: GradTape) -> u64 { t.ops.len() }
+
+// Drops every node and keeps the mode. Earlier Vars are invalid afterwards.
+fn GradTape.clear(mut t: GradTape) { t.vals.clear(); t.ops.clear() }
+fn GradTape.release(move t: GradTape) { let _ = move t }
+
+priv fn GradTape.leaf_slot(t: GradTape, v: Var) -> Option<u64> {
+    if v.at < t.ops.len() { if t.ops[v.at] is .Leaf { slot, .. } { return .Some(slot) } }
+    .None
+}
+
+priv fn GradTape.check(t: GradTape, v: Var) fails { TapeError } {
+    if v.at >= t.vals.len() { fail TapeError.UnknownVar }
+}
+
+priv fn GradTape.operand(t: GradTape, ps: ParamSet, v: Var) -> view Tensor from { t, ps } {
+    if t.leaf_slot(v) is .Some(slot) { ps.values[slot] } else { t.vals[v.at] }
+}
+
+priv fn GradTape.push(mut t: GradTape, move value: Tensor, move op: TapeOp) -> Var {
+    t.vals.push(move value)
+    if t.record { t.ops.push(move op) }
+    Var { at: t.vals.len()-1 }
+}
+
+// A constant. It never receives a gradient.
+fn GradTape.input(mut t: GradTape, move x: Tensor) -> Var { t.push(move x,.Input) }
+
+fn GradTape.param(mut t: GradTape, ps: ParamSet, id: ParamId) -> Var fails { TapeError } {
+    if id.at >= ps.values.len() { fail TapeError.UnknownParam }
+    let p = ps.values[id.at]
+    if !t.record { return t.push(p.clone(),.Input) }
+    let op = TapeOp.Leaf { slot: id.at, shape: p.layout(), edits: p.edits(), digest: tape_digest(p.values()) }
+    t.push(tape_zeros([0])?,op)
+}
+
+priv fn GradTape.binary(mut t: GradTape, ps: ParamSet, a: Var, b: Var, mul: bool) -> Var fails { TapeError } {
+    t.check(a)?
+    t.check(b)?
+    let out = {
+        let x = t.operand(ps,a)
+        let y = t.operand(ps,b)
+        if !tape_same_shape(x,y) { fail TapeError.Shape }
+        let out = tape_zeros(x.layout().shape())?
+        let o = out.values_mut()
+        let p = x.values()
+        let q = y.values()
+        for i in 0..o.len() { o[i] = if mul { p[i]*q[i] } else { p[i]+q[i] } }
+        out
+    }
+    t.push(move out,if mul { TapeOp.Mul { a, b } } else { TapeOp.Add { a, b } })
+}
+
+fn GradTape.add(mut t: GradTape, ps: ParamSet, a: Var, b: Var) -> Var fails { TapeError } { t.binary(ps,a,b,false)? }
+fn GradTape.mul(mut t: GradTape, ps: ParamSet, a: Var, b: Var) -> Var fails { TapeError } { t.binary(ps,a,b,true)? }
+
+fn GradTape.value(t: GradTape, ps: ParamSet, v: Var) -> view Tensor from { t, ps } {
+    assert v.at < t.vals.len()
+    t.operand(ps,v)
+}
+
+priv fn Tensor.add_from(mut d: Tensor, g: Tensor) {
+    let x = d.values_mut()
+    let s = g.values()
+    for i in 0..x.len() { x[i] = x[i]+s[i] }
+}
+
+priv fn Tensor.add_product(mut d: Tensor, g: Tensor, other: Tensor) {
+    let x = d.values_mut()
+    let s = g.values()
+    let w = other.values()
+    for i in 0..x.len() { x[i] = x[i]+s[i]*w[i] }
+}
+
+// Leaves the slot empty. A node's gradient is final once it is passed on.
+priv fn tape_take(mut grads: Vec<Tensor>, i: u64) -> Tensor fails { TapeError } {
+    let empty = tape_zeros([0])?
+    try { std.Vec.replace(mut grads,i,move empty)? } catch { std.NotFound { .. } => fail TapeError.UnknownVar }
+}
+
+// The seed has the shape of the root. Nothing is written to the set until
+// every reachable parameter is verified and every gradient is computed, so a
+// refusal leaves all gradients as they were.
+fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor) fails { TapeError } {
+    if !t.record { fail TapeError.NotRecording }
+    t.check(root)?
+    if t.operand(ps,root).layout().shape() != seed.layout().shape() { fail TapeError.SeedShape }
+    let n = root.at+1
+    let live = Vec.filled<bool>(n,false)
+    live[root.at] = true
+    for k in 0..n {
+        let i = root.at-k
+        if live[i] {
+            match t.ops[i] {
+                .Add { a, b } | .Mul { a, b } => { live[a.at] = true; live[b.at] = true },
+                _ => (),
+            }
+        }
+    }
+    for i in 0..n {
+        if live[i] {
+            if t.ops[i] is .Leaf { slot, shape, edits, digest } {
+                if slot >= ps.values.len() { fail TapeError.UnknownParam }
+                let p = ps.values[slot]
+                if p.layout().shape() != shape.shape() || p.edits() != edits || tape_digest(p.values()) != digest {
+                    fail TapeError.Stale { param: ParamId { at: slot } }
+                }
+            }
+        }
+    }
+    let grads = Vec.with_capacity<Tensor>(n)
+    for i in 0..n {
+        grads.push(if live[i] { tape_zeros(t.operand(ps,Var { at: i }).layout().shape())? } else { tape_zeros([0])? })
+    }
+    grads[root.at].add_from(seed)
+    for k in 0..n {
+        let i = root.at-k
+        if live[i] {
+            match t.ops[i] {
+                .Add { a, b } => {
+                    let g = tape_take(mut grads,i)?
+                    grads[a.at].add_from(g)
+                    grads[b.at].add_from(g)
+                },
+                .Mul { a, b } => {
+                    let g = tape_take(mut grads,i)?
+                    grads[a.at].add_product(g,t.operand(ps,b))
+                    grads[b.at].add_product(g,t.operand(ps,a))
+                },
+                _ => (),
+            }
+        }
+    }
+    for i in 0..n {
+        if live[i] {
+            if t.ops[i] is .Leaf { slot, .. } { ps.grads[slot].add_from(grads[i]) }
+        }
+    }
+}
+
+// Seed of ones. Only a root with exactly one element has a default seed.
+fn GradTape.backward(t: GradTape, mut ps: ParamSet, root: Var) fails { TapeError } {
+    t.check(root)?
+    let shape = t.operand(ps,root).layout()
+    if shape.len() != 1 { fail TapeError.NonScalarRoot { len: shape.len() } }
+    let seed = tape_zeros(shape.shape())?
+    let w = seed.values_mut()
+    w[0] = 1.0
+    t.backward_with(mut ps,root,seed)?
+}
