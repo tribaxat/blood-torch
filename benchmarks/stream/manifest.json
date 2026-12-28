@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "seed": 42,
+  "tokenizer": "byte257",
+  "train": [
+    {
+      "name": "a.txt",
+      "sha256": "959ECFE94819B450EBC97069738F3A2512F41085FDA76F8B74CD9C04ED4C1CF5"
+    },
+    {
+      "name": "b.txt",
+      "sha256": "8AF2A54492837F040296AFFDDFE22C5094BA5F1E03225C229E8F60B31AF898DC"
+    },
+    {
+      "name": "c.txt",
+      "sha256": "471BE6558B665E4F6DD49F1184814D1491B0315D466BEEA768C153CC5500C836"
+    },
+    {
+      "name": "d.txt",
+      "sha256": "8D9DA25676060376F3076BB987D3EBC601DBDE77B9069B445B4F76356394D1AB"
+    }
+  ],
+  "validation": [
+    {
+      "name": "validation.txt",
+      "sha256": "0EED78E6BF75916BCC79CBE6FA9CE6CE0A66594D8AD22335FE20660529EEA7D2"
+    }
+  ]
+}

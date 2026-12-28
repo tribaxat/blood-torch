@@ -55,6 +55,8 @@ Check [worker.blood](worker.blood) for field names. A rejected context change or
 
 ## Batch geometry
 
+For effective batches larger than the worker capacity, see [gradient accumulation](../docs/accumulation.md). For bounded shuffling, tail masks and cursor recovery, use the [PowerShell streaming host](../docs/stream.md).
+
 On the development branch set `rows` independently of `context` in the opening request, `plan`, or `context`. The opening reply reports both rows and targets. No more than 65,536 targets fit one supported batch. Check memory first. Changing the context without specifying rows restores the default of 2,048 targets. A query or request at the current context retains the active row count.
 
 ```json

@@ -38,6 +38,8 @@ jobs:
         run: ./verify/batches.ps1
       - name: Compare full and accumulated optimizer updates
         run: ./verify/accumulation.ps1
+      - name: Replay a bounded UTF-8 stream
+        run: ./verify/stream.ps1
       - name: Validate archived baseline and reject broken evidence
         run: ./verify/test-baseline.ps1
       - name: Exercise the pushed revision outside the workspace

@@ -7,6 +7,8 @@
 - [#6](https://github.com/tribaxat/blood-torch/issues/6) added [FP32 memory plans](docs/memory.md), explicit tensor budgets and recoverable context refusals. Larger ladder entries are projections.
 - [#7](https://github.com/tribaxat/blood-torch/issues/7) added opt-in [BT03 and BTR3 files](docs/snapshots.md) with bounded reads and staged writes. Existing preset files remain readable and byte-compatible. Versioned saves need a volume that supports hard links.
 - [#8](https://github.com/tribaxat/blood-torch/issues/8) made worker batch rows configurable on CPU and CUDA. Evaluation, generation and teacher replay follow the active context. Defaults remain 16×128, 8×256 and 4×512. [Parity results](benchmarks/batches/README.md) cover five additional shapes.
+- [#9](https://github.com/tribaxat/blood-torch/issues/9) added opt-in [masked gradient accumulation](docs/accumulation.md) with cancellation and one optimizer step per effective batch. [Measurements](benchmarks/accumulation/README.md) include the throughput cost of splitting a batch.
+- [#10](https://github.com/tribaxat/blood-torch/issues/10) added a [bounded UTF-8 host stream](docs/stream.md) with deterministic ordering and a model-bound resume cursor.
 
 ## [0.3.1](https://github.com/tribaxat/blood-torch/compare/v0.3.0...v0.3.1) — 2026-12-28
 
