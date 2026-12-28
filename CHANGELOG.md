@@ -1,0 +1,26 @@
+# Changelog
+
+## [0.3.0](https://github.com/tribaxat/blood-torch/compare/v0.2.0...v0.3.0) — 2026-12-28
+
+### Train on your own documents
+
+- Keep a CPU or CUDA worker running and send newline-delimited JSON to train, score, sample or inspect the model. See the [working example](runtime/README.md#example).
+- Learn up to 767 BPE merges over the byte vocabulary. Enable a causal memory head and select contexts of 128, 256 or 512 tokens. Each worker update predicts 2,048 targets.
+- Fit readout adapters, use teacher targets and inspect individual attention heads. The CPU path can also read converted frozen GPT-2 weights.
+- Call CUDA training directly from a Blood program. [Build the example](runtime/README.md#in-process-cuda-api) to test an update, download the optimizer state and replay the next step.
+
+### Resume and compatibility
+
+- Save model weights, AdamW moments, optimizer step and sampler state in BTR1. BTR2 also preserves a moving average for evaluation. Keep training documents and any external scheduler state separately.
+- Existing BT01 byte checkpoints remain readable. BT02 can carry learned merges and the memory flag. Use a BTR snapshot for training continuation. [File formats and recovery](runtime/README.md#files-and-recovery)
+- The CPU CLI now accepts an optional group count after the seed, for example `bloodtorch.exe train small 1000 model.bt 42 8`. It defaults to four groups. The CPU worker defaults to eight. Keep the same group count for reproducible CPU continuation.
+
+### Performance and verification
+
+- Added parallel CPU gradient accumulation and a [reproducible worker benchmark](runtime/README.md#worker-benchmark). Eight groups reached 64,760 targets/s on a Ryzen 7 5700X, compared with 16,172 for one group. An RTX 3090 reached 2,115,169 targets/s on the same short workload.
+- Added tests for BPE, memory, adapters, gradient reduction, checkpoint restoration and moving averages. Windows CI now exercises CPU worker replay with BPE and memory.
+
+## [0.2.0](https://github.com/tribaxat/blood-torch/releases/tag/v0.2.0) — 2026-12-28
+
+- First public MIT release with a CPU library, a byte-level GPT trainer, a CUDA backend that generates PTX, a standalone example and BT01 inference checkpoints.
+- Published the [RTX 3090 comparison with PyTorch and LibTorch](GPU.md), including trial data, hardware configuration and validation losses.

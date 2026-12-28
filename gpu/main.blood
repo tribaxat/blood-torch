@@ -40,7 +40,7 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
         fail std.Malformed { at: 2 }
     }
     let name = device_name()?
-    std.sys.Stdio.write_out("BloodTorch device=$name size=${args[1]} parameters=${g.count()} batch=16 context=$context vocab=${g.vocab} memory=${g.memory} fp32 seed=$seed\n")?
+    std.sys.Stdio.write_out("BloodTorch device=$name size=${args[1]} parameters=${g.count()} batch=${2048/context} context=$context vocab=${g.vocab} memory=${g.memory} fp32 seed=$seed\n")?
     let seen = Map.new<str,bool>()
     let valid = corpus(mut seen,38179,32)
     let train = corpus(mut seen,51037,2048)

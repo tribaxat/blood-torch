@@ -67,3 +67,22 @@ pwsh -NoProfile -File gpu/library.ps1 -Run
 ```
 
 This builds a standalone [consumer example](../examples/one-step/cuda.blood.txt). The generated workspace under `runs/cuda-sdk` contains a `lib` package without either CLI, a consumer manifest granting the CUDA FFI and a cuBLAS import library. Use the generated folder as a workspace member. Apps should initialize CUDA explicitly and call `GpuTrainer.open`, `update`, `download`, `restore` and `close` on the same thread. On a normal cross-entropy step, pass `false` as the distillation flag. A distillation step requires a populated target buffer. Keep the model weights and optimizer together whenever training continues. The example verifies a real 2,048-target update, downloads the weights and moments, and checks the next update both before and after restoration.
+
+## Worker benchmark
+
+From the repository root, build both workers as shown above and run the following in PowerShell 7.4 or later. Omit `-Gpu` for CPU-only trials.
+
+```powershell
+./verify/workers.ps1 -Gpu | Export-Csv runs/workers.csv
+```
+
+| Device | Median time for 25 updates | Median targets/s | Held-out bits/byte |
+| --- | ---: | ---: | ---: |
+| Ryzen 7 5700X, one group | 3,165.903 ms | 16,172 | 3.110 |
+| Ryzen 7 5700X, four groups | 1,324.797 ms | 38,647 | 3.110 |
+| Ryzen 7 5700X, eight groups | 790.613 ms | 64,760 | 3.110 |
+| RTX 3090 | 24.206 ms | 2,115,169 | 3.110 |
+
+The [12 recorded trials](../benchmarks/rtx3090/workers-v0.3.0.csv) used the [Windows test machine](../docs/configuration.md#machine-and-software) with driver 621.14, Blood 0.0.25 and FP32. Each of three rounds rotated the execution order. The [script](../verify/workers.ps1) starts a fresh small byte model for each trial, uses seed 42, context 128, batch 16 and AdamW at 0.002. Five warmup updates precede one 25-update timing window. Each window contains 51,200 prediction targets and includes one JSON request and reply per update. Setup, evaluation and file I/O are outside the timer.
+
+The input repeats one synthetic sentence 64 times. Evaluation scores a different sentence using the same vocabulary. The CSV records both UTF-8 input hashes, each timing window, final training loss and held-out score. This checks short-run throughput and consistency on a narrow example. There is no PyTorch baseline for this worker test. The [earlier standalone comparison](../GPU.md) uses a different timing protocol.

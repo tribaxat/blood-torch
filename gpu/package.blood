@@ -1,6 +1,6 @@
 Package {
     name: "bloodtorch"
-    version: "0.3.0-dev"
+    version: "0.3.0"
     entry: "bloodtorch.main"
     ffi: Ffi {
         symbols: ["cu*"]
