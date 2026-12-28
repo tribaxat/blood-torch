@@ -154,13 +154,47 @@ test "a gradient of the wrong shape or number is a typed error that leaves the s
         let t = GradTape.new(true)
         let a = t.param(ps,w)?
         let b = t.param(ps,u)?
-        // The ordinary add before the custom node would have written into w and u.
-        let y = ct_identity(mut t,ps,t.add(ps,a,b)?,Devices.cpu_only(),if pick == 0 { ct_wrong_shape_rule } else { ct_empty_rule })?
-        let root = t.sum(ps,y,[0],false)?
+        // Backward runs the multiply first and fills buffers for u and the node, then the custom node refuses.
+        let y = ct_identity(mut t,ps,a,Devices.cpu_only(),if pick == 0 { ct_wrong_shape_rule } else { ct_empty_rule })?
+        let root = t.sum(ps,t.mul(ps,y,b)?,[0],false)?
         let got: Option<TapeError> = try { t.backward(mut ps,root)?; Option.None } catch { e => .Some(e) }
         assert got == Option.Some(if pick == 0 { TapeError.CustomShape { input: 0 } } else { TapeError.CustomCount { want: 1, got: 0 } })
         assert ct_grad(ps,w) == before_w && ct_grad(ps,u) == before_u
     }
+}
+
+// Right shape for input 0, wrong shape for input 1.
+priv fn ct_wrong_second_rule(b: CustomBack) -> Vec<Tensor> {
+    ct_one(ct_one(Vec.new<Tensor>(),Vec.filled<f32>(1,1.0),[1]),Vec.filled<f32>(3,1.0),[3])
+}
+
+test "a wrong shape is refused for an input that needs no gradient too" {
+    let ps = ParamSet.new()
+    let w = ps.add(ct_tensor([2.0])?)?
+    let t = GradTape.new(true)
+    let both = Vec.new<Var>()
+    both.push(t.param(ps,w)?); both.push(t.input(ct_tensor([7.0])?))
+    let y = t.custom(ps,both.view_of(),ct_tensor([0.0])?,Vec.new<Tensor>(),Devices.cpu_only(),ct_wrong_second_rule)?
+    let got: Option<TapeError> = try { t.backward(mut ps,y)?; Option.None } catch { e => .Some(e) }
+    assert got == Option.Some(TapeError.CustomShape { input: 1 })
+    assert ct_grad(ps,w) == [0.0]
+}
+
+test "GradTape.require reads the declaration of each recorded custom node" {
+    let ps = ParamSet.new()
+    let w = ps.add(ct_tensor([1.0,2.0])?)?
+    let t = GradTape.new(true)
+    let x = t.param(ps,w)?
+    let ok: Option<TapeError> = try { t.require(.Cuda)?; Option.None } catch { e => .Some(e) }
+    assert ok == Option.None
+    let _ = ct_square(mut t,ps,x,1.0)?
+    t.require(.Cpu)?
+    let no: Option<TapeError> = try { t.require(.Cuda)?; Option.None } catch { e => .Some(e) }
+    assert no == Option.Some(TapeError.Unsupported { device: DeviceKind.Cuda })
+    let t2 = GradTape.new(true)
+    let x2 = t2.param(ps,w)?
+    let _ = ct_identity(mut t2,ps,x2,Devices.all(),ct_empty_rule)?
+    t2.require(.Cuda)?
 }
 
 test "stale parameters, unknown variables and an undeclared CPU still refuse a custom operator" {

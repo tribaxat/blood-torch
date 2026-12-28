@@ -10,7 +10,7 @@ Tested at revision `7ae6e82`, with this file edited afterwards to name it (libra
 | --- | --- |
 | A forward function that computes the output tensor from the values of its inputs | `GradTape.custom`, which records it as a node with the inputs as parents |
 | A backward rule, a plain `fn(CustomBack) -> Vec<Tensor>` that returns one gradient per input | Accumulation into the parents' gradients, the skip of parents that need none, the shape checks, staleness and unknown-variable checks |
-| A `Devices` declaration | `Devices.has` and `Devices.require`, and the same refusal on the device side |
+| A `Devices` declaration | `Devices.has` and `Devices.require`, and `GradTape.require` for a whole tape. `CudaTape.custom` is the device-side refusal |
 
 The pieces are in [tape.blood](../tape.blood). `custom` is the one place where a package outside the library puts a node on the tape. The closed `TapeOp` enum is unchanged except for the one `Custom` variant, and the three matches in `backward_with` name it, so the compiler still rejects a forgotten variant.
 
@@ -76,9 +76,10 @@ let r = (bloodtorch.GradCheck {}).run(mut ps,{ (mut p: bloodtorch.ParamSet, g: b
 let devices = bloodtorch.Devices.cpu_only()    // or Devices.all(), or Devices { cpu: true, cuda: false }
 devices.has(.Cuda)                              // false
 devices.require(.Cuda)?                         // fails with TapeError.Unsupported { device: DeviceKind.Cuda }
+tape.require(.Cuda)?                            // the same, for every custom node recorded on `tape`
 ```
 
-`custom` refuses a declaration that leaves out the CPU with `TapeError.Unsupported { device: DeviceKind.Cpu }` and pushes nothing. On the device side, `CudaTape.custom(tape, devices)` in [gpu/tensor_cuda_tape.blood](../gpu/tensor_cuda_tape.blood) refuses before any allocation: `TapeError.Unsupported { device: Cuda }` when the declaration lacks CUDA, otherwise `CudaError.Unsupported { op: .Custom }`, because the device tape has no custom kernels. Nothing falls back to the CPU. `cuda_supported()` lists what `CudaTensor` and `CudaTape` run (add, mul, sum and rank 2 matmul), so a layer author can check before choosing a device. A layer made only of those operators needs no custom node. See [CUDA tensors](cuda-tensors.md).
+The declaration is stored on the node. `GradTape.require(device)` reads it: it refuses the first recorded custom node that did not declare the device, so ask it before moving a tape to that device. It does not check ordinary operators, and a tape that does not record has no nodes to check. `custom` refuses a declaration that leaves out the CPU with `TapeError.Unsupported { device: DeviceKind.Cpu }` and pushes nothing. The device tape cannot take a custom node at all. `CudaTape.custom(tape, devices)` in [gpu/tensor_cuda_tape.blood](../gpu/tensor_cuda_tape.blood) is the refusal a caller reaches for one, before any allocation, and it does not look at a `GradTape`: `TapeError.Unsupported { device: Cuda }` when the declaration lacks CUDA, otherwise `CudaError.Unsupported { op: .Custom }`, because the device tape has no custom kernels. Nothing falls back to the CPU. `cuda_supported()` lists what `CudaTensor` and `CudaTape` run (add, mul, sum and rank 2 matmul), so a layer author can check before choosing a device. A layer made only of those operators needs no custom node. See [CUDA tensors](cuda-tensors.md).
 
 ## Ownership rules
 
@@ -107,7 +108,8 @@ Inference works the same as for other operators: a tape made with `GradTape.new(
 | A parameter edited after recording | `TapeError.Stale { param }`, nothing written | same |
 | `backward` on an inference tape | `TapeError.NotRecording` | same |
 | A parent that needs no gradient (a constant) | Skipped. No buffer is made. Its returned tensor is dropped. | same, with a heap counter |
-| A custom node on CUDA | `TapeError.Unsupported { device: Cuda }` or `CudaError.Unsupported { op: .Custom }`, before any allocation | [verify/cuda-tensors.blood.txt](../verify/cuda-tensors.blood.txt), needs a GPU |
+| A recorded custom node, and CUDA asked for | `GradTape.require(.Cuda)` gives `TapeError.Unsupported { device: Cuda }`. Tested on the CPU. | same, and the example |
+| A custom node given to the device tape | `TapeError.Unsupported { device: Cuda }` or `CudaError.Unsupported { op: .Custom }`, before any allocation | [verify/cuda-tensors.blood.txt](../verify/cuda-tensors.blood.txt), needs a GPU |
 
 The other `TapeError` variants keep their meaning. End a `catch` with a general arm, because the enum grows.
 
@@ -119,7 +121,7 @@ The mathematical claims each have one test: the rule passes `GradCheck`, the gra
 | --- | --- |
 | `GradTape.custom(mut t, ps, inputs, move out, move saved, devices, rule)` | [tape.blood](../tape.blood) |
 | `CustomBack`, `TapeOp.Custom` | same |
-| `Devices`, `DeviceKind`, `Devices.cpu_only`, `Devices.all`, `Devices.has`, `Devices.require` | same |
+| `Devices`, `DeviceKind`, `Devices.cpu_only`, `Devices.all`, `Devices.has`, `Devices.require`, `GradTape.require` | same |
 | `TapeError.CustomCount`, `CustomShape`, `Unsupported` | same |
 | `GradCheck`, `GradReport` | [gradcheck.blood](../gradcheck.blood) |
 | `ParamSet`, `GradTape`, `Var` | [Autograd](autograd.md), [Parameters](parameters.md) |
@@ -193,7 +195,7 @@ pwsh -NoProfile -File verify/candidate.ps1   # tracked files and links, tests th
 - Positive: the gradient check passes on all 26 elements, the loss falls in 300 steps, the CPU declaration refuses CUDA with `TapeError.Unsupported`, a rule that returns a gradient of the wrong shape is refused with `CustomShape { input: 1 }` and the gradient of the scale is left as it was, and the correct rule is accepted.
 - Negative: `custom-layer.exe cuda` and `custom-layer.exe broken` each end in a typed `TapeError` failure with a nonzero exit code and no trap, and an unknown argument is refused.
 
-The script runs in a few seconds and is not part of the CI workflow. The library tests run in `build.ps1`. The device refusal on CUDA is checked by `verify/cuda-tensors.ps1`, which needs a GPU.
+The script runs in a few seconds and is not part of the CI workflow. The library tests run in `build.ps1`. `GradTape.require` is checked by the script and the library tests. `CudaTape.custom` is checked only by `verify/cuda-tensors.ps1`, which needs a GPU and a revision of that script that parses (fixed on the #33 branch).
 
 ## Limits
 

@@ -173,6 +173,13 @@ fn GradTape.custom(mut t: GradTape, ps: ParamSet, inputs: [Var], move out: Tenso
     t.push(move out,TapeOp.Custom { inputs: inputs.to_vec(), saved: move saved, devices, rule },18446744073709551615)
 }
 
+// Refuses a device that a recorded custom node did not declare. Ask it before moving a tape to that
+// device. Ordinary operators are not checked here, and a tape that does not record has no nodes.
+fn GradTape.require(t: GradTape, device: DeviceKind) fails { TapeError } {
+    for i in 0..t.ops.len() {
+        if t.ops[i] is .Custom { devices, .. } { devices.require(device)? }
+    }
+}
 fn GradTape.param(mut t: GradTape, ps: ParamSet, id: ParamId) -> Var fails { TapeError } {
     if id.at >= ps.values.len() { fail TapeError.UnknownParam }
     let p = ps.values[id.at]

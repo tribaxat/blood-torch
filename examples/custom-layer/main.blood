@@ -121,6 +121,14 @@ fn refusal_of(rule: fn(bloodtorch.CustomBack) -> Vec<bloodtorch.Tensor>) -> str 
     "${msg} gradients unchanged ${ps.grad(l.scale).values() == before.view_of()}"
 }
 
+// Records one softsign node and asks the tape whether it may go to CUDA.
+fn cuda_of_layer(m: Model, ps: bloodtorch.ParamSet) fails { bloodtorch.TensorError, bloodtorch.TapeError } {
+    let t = bloodtorch.GradTape.new(true)
+    let x = t.input(bloodtorch.Tensor.from_vec(Vec.filled<f32>(2,1.0),[2])?)
+    let _ = m.act.forward(mut t,ps,x)?
+    t.require(.Cuda)?
+}
+
 fn full(mut ps: bloodtorch.ParamSet, m: Model, d: (Vec<f32>, Vec<f32>)) needs { std.sys.Stdio } fails { bloodtorch.TensorError, bloodtorch.TapeError, std.sys.IoError, Outcome } {
     // 1. The rule agrees with finite differences on every element of every parameter.
     let r = (bloodtorch.GradCheck {}).run(mut ps,{ (mut p: bloodtorch.ParamSet, g: bool) -> f32 => run_loss(mut p,g,m,d) })
@@ -140,7 +148,7 @@ fn full(mut ps: bloodtorch.ParamSet, m: Model, d: (Vec<f32>, Vec<f32>)) needs { 
     // 3. The capability declaration: the layer works on the CPU only, and asking for CUDA is a typed refusal.
     let devices = bloodtorch.Devices.cpu_only()
     say("devices cpu ${devices.has(.Cpu)} cuda ${devices.has(.Cuda)}")?
-    let cuda = try { devices.require(.Cuda)?; "accepted" } catch { e => "${e}" }
+    let cuda = try { cuda_of_layer(m,ps)?; "accepted" } catch { bloodtorch.TapeError.Unsupported { device } => "TapeError.Unsupported { device: ${device} }", _ => "other error" }
     say("refused cuda: ${cuda}")?
     if cuda == "accepted" { fail Outcome.NotRefused { what: 1 } }
     // 4. A rule that returns a gradient of the wrong shape is refused by the tape and no gradient is written.
@@ -162,7 +170,7 @@ pub fn main() fails { bloodtorch.TensorError, bloodtorch.TapeError, bloodtorch.P
         if mode == "all" {
             full(mut ps,m,d)?
         } else if mode == "cuda" {
-            bloodtorch.Devices.cpu_only().require(.Cuda)?
+            cuda_of_layer(m,ps)?
         } else if mode == "broken" {
             let t = bloodtorch.GradTape.new(true)
             t.backward(mut ps,loss_of(m,mut t,ps,d)?)?
