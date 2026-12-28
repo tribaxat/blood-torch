@@ -1,0 +1,171 @@
+namespace custom_layer_demo
+
+// A layer made outside the library: y = a * x / (1 + |x|), with a learnable scale a.
+// It records its own operator on the tape with public functions only. See docs/extending.md.
+
+// Why a check of this example failed.
+@derive(Copy, Eq, Show)
+enum Outcome { GradCheckFailed { failures: u64 }, NotTrained, NotRefused { what: u64 } }
+
+const POINTS: u64 = 64
+const STEPS: u64 = 300
+
+// dx = g*a/(1+|x|)^2 and da = sum(g*x/(1+|x|)). A rule cannot fail: if it cannot allocate it returns
+// fewer tensors than inputs and the tape refuses the node with CustomCount.
+fn softsign_rule(b: bloodtorch.CustomBack) -> Vec<bloodtorch.Tensor> {
+    let x = b.inputs[0].values()
+    let a = b.inputs[1].values()[0]
+    let g = b.grad.values()
+    let dx = Vec.new<f32>()
+    let da: f32 = 0.0
+    for i in 0..x.len() {
+        let s = 1.0+std.f32.abs(x[i])
+        dx.push(g[i]*a/(s*s))
+        da = da+g[i]*x[i]/s
+    }
+    let out = Vec.new<bloodtorch.Tensor>()
+    try {
+        out.push(bloodtorch.Tensor.from_vec(move dx,b.inputs[0].layout().shape())?)
+        out.push(bloodtorch.Tensor.from_vec(Vec.filled<f32>(1,da),[1])?)
+    } catch { _ => () }
+    out
+}
+
+// Wrong on purpose: the gradient of a has the shape of x.
+fn broken_rule(b: bloodtorch.CustomBack) -> Vec<bloodtorch.Tensor> {
+    let out = Vec.new<bloodtorch.Tensor>()
+    try {
+        out.push(bloodtorch.Tensor.zeros(b.inputs[0].layout().shape())?)
+        out.push(bloodtorch.Tensor.zeros(b.inputs[0].layout().shape())?)
+    } catch { _ => () }
+    out
+}
+
+// broken swaps in the wrong rule, to show the refusal from a whole process.
+struct Softsign { scale: bloodtorch.ParamId, broken: bool }
+
+fn Softsign.new(mut ps: bloodtorch.ParamSet, init: f32, broken: bool) -> Softsign fails { bloodtorch.TensorError, bloodtorch.TapeError } {
+    Softsign { scale: ps.add(bloodtorch.Tensor.from_vec(Vec.filled<f32>(1,init),[1])?)?, broken }
+}
+
+// The forward value is computed here, from views of the inputs. The tape takes it with the rule.
+// Only the CPU is declared: nothing here has a kernel for the device.
+fn Softsign.forward_with(l: Softsign, mut t: bloodtorch.GradTape, ps: bloodtorch.ParamSet, x: bloodtorch.Var, rule: fn(bloodtorch.CustomBack) -> Vec<bloodtorch.Tensor>) -> bloodtorch.Var fails { bloodtorch.TensorError, bloodtorch.TapeError } {
+    let a = t.param(ps,l.scale)?
+    let y = Vec.new<f32>()
+    let s = t.value(ps,a).values()[0]
+    for v in t.value(ps,x).values() { y.push(s*v/(1.0+std.f32.abs(v))) }
+    let shape = t.value(ps,x).layout().shape().to_vec()
+    t.custom(ps,[x,a],bloodtorch.Tensor.from_vec(move y,shape)?,Vec.new<bloodtorch.Tensor>(),bloodtorch.Devices.cpu_only(),rule)?
+}
+
+fn Softsign.forward(l: Softsign, mut t: bloodtorch.GradTape, ps: bloodtorch.ParamSet, x: bloodtorch.Var) -> bloodtorch.Var fails { bloodtorch.TensorError, bloodtorch.TapeError } {
+    l.forward_with(mut t,ps,x,if l.broken { broken_rule } else { softsign_rule })?
+}
+
+// Linear(1,8), Softsign, Linear(8,1) on x in [-3,3] against sin(x), with the mean squared error.
+struct Model { fc0: bloodtorch.Linear, act: Softsign, fc1: bloodtorch.Linear }
+
+fn build(mut ps: bloodtorch.ParamSet, broken: bool) -> Model fails { bloodtorch.TensorError, bloodtorch.TapeError, bloodtorch.ParamError } {
+    let rng = bloodtorch.Random { state: 7 }
+    for _ in 0..8 { let _ = rng.draw(2) }
+    Model { fc0: bloodtorch.Linear.new(mut ps,"fc0",1,8,mut rng)?, act: Softsign.new(mut ps,0.5,broken)?, fc1: bloodtorch.Linear.new(mut ps,"fc1",8,1,mut rng)? }
+}
+
+fn data() -> (Vec<f32>, Vec<f32>) {
+    let rng = bloodtorch.Random { state: 11 }
+    for _ in 0..8 { let _ = rng.draw(2) }
+    let xs = Vec.new<f32>()
+    let ys = Vec.new<f32>()
+    for _ in 0..POINTS {
+        let x = 6.0*rng.uniform()-3.0
+        xs.push(x)
+        ys.push(std.f32.sin(x))
+    }
+    (xs, ys)
+}
+
+fn loss_of(m: Model, mut t: bloodtorch.GradTape, ps: bloodtorch.ParamSet, d: (Vec<f32>, Vec<f32>)) -> bloodtorch.Var fails { bloodtorch.TensorError, bloodtorch.TapeError } {
+    let x = t.input(bloodtorch.Tensor.from_vec(d.0.clone(),[POINTS,1])?)
+    let y = t.input(bloodtorch.Tensor.from_vec(d.1.clone(),[POINTS,1])?)
+    let z = m.fc0.forward(mut t,ps,x)?
+    let h = m.act.forward(mut t,ps,z)?
+    let o = m.fc1.forward(mut t,ps,h)?
+    let e = t.sub(ps,o,y)?
+    t.mean(ps,t.mul(ps,e,e)?,[0,1],false)?
+}
+
+// What GradCheck calls: the loss, with the gradient added when asked. A failure is NaN, which fails every element.
+fn run_loss(mut ps: bloodtorch.ParamSet, grad: bool, m: Model, d: (Vec<f32>, Vec<f32>)) -> f32 {
+    try {
+        let t = bloodtorch.GradTape.new(grad)
+        let loss = loss_of(m,mut t,ps,d)?
+        let v = t.value(ps,loss).values()[0]
+        if grad { t.backward(mut ps,loss)? }
+        v
+    } catch { _ => std.f32.NAN }
+}
+
+fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("${text}\n")? }
+
+// The error of a backward pass over one softsign node with the given rule, and whether the set was left alone.
+fn refusal_of(rule: fn(bloodtorch.CustomBack) -> Vec<bloodtorch.Tensor>) -> str fails { bloodtorch.TensorError, bloodtorch.TapeError } {
+    let ps = bloodtorch.ParamSet.new()
+    let l = Softsign.new(mut ps,0.5,false)?
+    let t = bloodtorch.GradTape.new(true)
+    let inp = t.input(bloodtorch.Tensor.from_vec(Vec.filled<f32>(4,1.0),[4])?)
+    let y = l.forward_with(mut t,ps,inp,rule)?
+    let before = ps.grad(l.scale).values().to_vec()
+    let seed = bloodtorch.Tensor.from_vec(Vec.filled<f32>(4,1.0),[4])?
+    let msg = try { t.backward_with(mut ps,y,seed)?; "accepted" } catch { e => "${e}" }
+    "${msg} gradients unchanged ${ps.grad(l.scale).values() == before.view_of()}"
+}
+
+fn full(mut ps: bloodtorch.ParamSet, m: Model, d: (Vec<f32>, Vec<f32>)) needs { std.sys.Stdio } fails { bloodtorch.TensorError, bloodtorch.TapeError, std.sys.IoError, Outcome } {
+    // 1. The rule agrees with finite differences on every element of every parameter.
+    let r = (bloodtorch.GradCheck {}).run(mut ps,{ (mut p: bloodtorch.ParamSet, g: bool) -> f32 => run_loss(mut p,g,m,d) })
+    say("gradcheck checked ${r.checked} failures ${r.failures}")?
+    if !r.ok() { fail Outcome.GradCheckFailed { failures: r.failures } }
+    // 2. A few steps of plain gradient descent on generated data.
+    let first = run_loss(mut ps,false,m,d)
+    for _ in 0..STEPS {
+        ps.zero_grad()
+        let _ = run_loss(mut ps,true,m,d)
+        ps.step_sgd(0.05)
+    }
+    ps.zero_grad()
+    let last = run_loss(mut ps,false,m,d)
+    say("loss first ${first} last ${last} scale ${ps.value(m.act.scale).at([0])}")?
+    if !(last < first*0.5) { fail Outcome.NotTrained }
+    // 3. The capability declaration: the layer works on the CPU only, and asking for CUDA is a typed refusal.
+    let devices = bloodtorch.Devices.cpu_only()
+    say("devices cpu ${devices.has(.Cpu)} cuda ${devices.has(.Cuda)}")?
+    let cuda = try { devices.require(.Cuda)?; "accepted" } catch { e => "${e}" }
+    say("refused cuda: ${cuda}")?
+    if cuda == "accepted" { fail Outcome.NotRefused { what: 1 } }
+    // 4. A rule that returns a gradient of the wrong shape is refused by the tape and no gradient is written.
+    let bad = refusal_of(broken_rule)?
+    say("refused wrong shape: ${bad}")?
+    if bad.starts_with("accepted") { fail Outcome.NotRefused { what: 2 } }
+    let good = refusal_of(softsign_rule)?
+    say("accepted right shape: ${good}")?
+}
+
+// No argument runs everything. cuda and broken each end in one typed refusal, so the process fails.
+pub fn main() fails { bloodtorch.TensorError, bloodtorch.TapeError, bloodtorch.ParamError, std.sys.IoError, Outcome } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let mode = if args.len() == 0 { "all" } else { args[0] }
+        let ps = bloodtorch.ParamSet.new()
+        let m = build(mut ps,mode == "broken")?
+        let d = data()
+        if mode == "all" {
+            full(mut ps,m,d)?
+        } else if mode == "cuda" {
+            bloodtorch.Devices.cpu_only().require(.Cuda)?
+        } else if mode == "broken" {
+            let t = bloodtorch.GradTape.new(true)
+            t.backward(mut ps,loss_of(m,mut t,ps,d)?)?
+        } else { fail Outcome.NotRefused { what: 0 } }
+    }
+}

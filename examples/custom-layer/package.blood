@@ -1,0 +1,5 @@
+Package {
+    name: "custom_layer_demo"
+    entry: "custom_layer_demo.main"
+    deps: [Dep { name: "bloodtorch", source: .Path { path: "../.." } }]
+}

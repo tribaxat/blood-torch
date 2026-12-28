@@ -78,6 +78,7 @@ A node is a `TapeOp` variant. It names its parents by `Var` and holds its own at
 | #28 views, broadcast, reductions, matmul | Layout changes, axes, two saved inputs | Done. `View { src, layout }` covers reshape, permute, transpose, slice and broadcast. `Add`, `Sub`, `Mul`, `Div` and `MatMul` name two parents, `Sum`, `Mean` and `Max` one parent and a bit mask of axes. Saved tensors are the parents and the node itself, which are already nodes. See [Arithmetic, reductions and matrix products](#arithmetic-reductions-and-matrix-products). |
 | #29 classifier | Relu, softmax cross-entropy with integer labels | `Relu { x }` reads the value of `x`. `CrossEntropy { logits, labels: Vec<u64>, probs }` owns the labels and refers to the probabilities as a node. `TapeOp` does not derive `Copy`, so owned payloads are allowed. |
 | #32 GPT | Layer norm, GELU, attention softmax, embedding gather, dropout | Statistics and masks are extra nodes. `Embedding { table, ids: Vec<u64> }` scatters into the table's gradient. A parameter used twice, as in tied embeddings, already sums. |
+| #34 operators from other packages | A node whose rule lives outside the library | `Custom { inputs, saved, devices, rule }`. The rule is a stored function and returns one gradient per input. The library checks the shapes and adds them. See [Extending](extending.md). |
 
 What stays open for those issues, none of which changes the existing variants or the `Var`, `ParamSet` or `GradTape` API:
 

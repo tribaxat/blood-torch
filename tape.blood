@@ -11,7 +11,26 @@ enum TapeError {
     SeedShape,
     Stale { param: ParamId },
     // A label or embedding id that is not below the class or row count. `at` is its position.
-    BadIndex { at: u64, value: u64 }
+    BadIndex { at: u64, value: u64 },
+    // A custom backward rule returned `got` gradients for `want` inputs, or one of the wrong shape (`input` is its position).
+    CustomCount { want: u64, got: u64 },
+    CustomShape { input: u64 },
+    // The operator did not declare the device, or the device has no kernel for it.
+    Unsupported { device: DeviceKind }
+}
+
+// Where an operator or layer can run. Declare it with Devices and ask it before choosing a device.
+@derive(Copy, Eq, Show)
+enum DeviceKind { Cpu, Cuda }
+
+@derive(Copy, Eq, Show)
+struct Devices { cpu: bool, cuda: bool }
+fn Devices.cpu_only() -> Devices { Devices { cpu: true, cuda: false } }
+fn Devices.all() -> Devices { Devices { cpu: true, cuda: true } }
+fn Devices.has(d: Devices, device: DeviceKind) -> bool { match device { .Cpu => d.cpu, .Cuda => d.cuda } }
+// Typed refusal for a device that was not declared.
+fn Devices.require(d: Devices, device: DeviceKind) fails { TapeError } {
+    if !d.has(device) { fail TapeError.Unsupported { device } }
 }
 
 priv fn tape_zeros(shape: [u64]) -> Tensor fails { TapeError } {
@@ -82,8 +101,14 @@ enum TapeOp {
     CrossEntropy { logits: Var, labels: Vec<u64> },
     View { src: Var, layout: Layout },
     Softmax { x: Var },
-    Rotary { x: Var, head: u64 }
+    Rotary { x: Var, head: u64 },
+    // A node made outside the library. See docs/extending.md. Its inputs are parents like any other.
+    Custom { inputs: Vec<Var>, saved: Vec<Tensor>, devices: Devices, rule: fn(CustomBack) -> Vec<Tensor> }
 }
+
+// What a backward rule reads. The rule owns none of it and returns one new gradient per input.
+// `wants[k]` is false when input k needs no gradient: return zeros of its shape and skip the work.
+struct CustomBack { grad: view Tensor, inputs: Vec<view Tensor>, out: view Tensor, saved: view Vec<Tensor>, wants: Vec<bool> }
 
 // FNV-1a over the bit patterns. It catches a replaced tensor whose edit
 // count happens to match, and a clone that was edited the same number of times.
@@ -138,6 +163,15 @@ priv fn tape_push(mut t: GradTape, move value: Tensor, move op: TapeOp) -> Var {
 
 // A constant. It never receives a gradient.
 fn GradTape.input(mut t: GradTape, move x: Tensor) -> Var { t.push(move x,.Input,18446744073709551615) }
+
+// Records an operator made outside the library. The caller computed `out` from the values of `inputs`;
+// the tape takes it and `saved` and calls `rule` in backward. `devices` must include the CPU.
+// A refusal pushes nothing and consumes `out` and `saved`.
+fn GradTape.custom(mut t: GradTape, ps: ParamSet, inputs: [Var], move out: Tensor, move saved: Vec<Tensor>, devices: Devices, rule: fn(CustomBack) -> Vec<Tensor>) -> Var fails { TapeError } {
+    devices.require(.Cpu)?
+    for v in inputs { t.check(ps,v)? }
+    t.push(move out,TapeOp.Custom { inputs: inputs.to_vec(), saved: move saved, devices, rule },18446744073709551615)
+}
 
 fn GradTape.param(mut t: GradTape, ps: ParamSet, id: ParamId) -> Var fails { TapeError } {
     if id.at >= ps.values.len() { fail TapeError.UnknownParam }
@@ -197,6 +231,7 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
                 .Embedding { table, .. } => live[table.at] = true,
                 .CrossEntropy { logits, .. } => live[logits.at] = true,
                 .View { src, .. } => live[src.at] = true,
+                .Custom { inputs, .. } => { for k in 0..inputs.len() { live[inputs[k].at] = true } },
                 .Input | .Leaf { .. } => (),
             }
         }
@@ -228,6 +263,11 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
                 .Embedding { table, .. } => need[table.at],
                 .CrossEntropy { logits, .. } => need[logits.at],
                 .View { src, .. } => need[src.at],
+                .Custom { inputs, .. } => {
+                    let any = false
+                    for k in 0..inputs.len() { if need[inputs[k].at] { any = true } }
+                    any
+                },
                 .Input => false,
             }
         }
@@ -327,6 +367,22 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
                     let g = tape_take(mut grads,i)?
                     tape_need(mut grads,t,ps,x.at)?
                     attn_back_rotary(mut grads[x.at],g,head)
+                },
+                .Custom { inputs, saved, rule, .. } => {
+                    let g = tape_take(mut grads,i)?
+                    let wants = Vec.new<bool>()
+                    let views = Vec.new<view Tensor>()
+                    for k in 0..inputs.len() { wants.push(need[inputs[k].at]); views.push(t.operand(ps,inputs[k])) }
+                    let back = CustomBack { grad: g, inputs: views, out: t.operand(ps,Var { at: i }), saved, wants }
+                    let r = rule(back)
+                    // Every returned gradient is checked before one is added, so a refusal leaves the buffers unused.
+                    if r.len() != inputs.len() { fail TapeError.CustomCount { want: inputs.len(), got: r.len() } }
+                    for k in 0..inputs.len() {
+                        if r[k].layout().shape() != t.operand(ps,inputs[k]).layout().shape() { fail TapeError.CustomShape { input: k } }
+                    }
+                    for k in 0..inputs.len() {
+                        if need[inputs[k].at] { tape_need(mut grads,t,ps,inputs[k].at)?; grads[inputs[k].at].add_from(r[k]) }
+                    }
                 },
                 .Input | .Leaf { .. } => (),
             }

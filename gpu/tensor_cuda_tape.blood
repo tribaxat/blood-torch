@@ -283,3 +283,11 @@ fn CudaTape.backward(mut c: CudaContext, t: CudaTape, mut ps: ParamSet, root: Va
     w[0] = 1.0
     CudaTape.backward_with(mut c,t,mut ps,root,seed)?
 }
+
+// A custom operator has no kernel on the device, so it is refused whatever it declared, before any
+// allocation and without touching the tape. Nothing falls back to the CPU. The devices argument
+// only picks the reason: a declaration without CUDA is the layer's own refusal.
+fn CudaTape.custom(t: CudaTape, devices: Devices) fails { CudaError, TapeError } {
+    devices.require(.Cuda)?
+    fail CudaError.Unsupported { op: .Custom }
+}

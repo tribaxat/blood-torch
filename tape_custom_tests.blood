@@ -1,0 +1,222 @@
+namespace bloodtorch
+
+// Operators recorded from outside the library with GradTape.custom. See docs/extending.md.
+
+priv fn ct_tensor(values: [f32]) -> Tensor fails { TensorError } {
+    let d = Vec.new<f32>()
+    for x in values { d.push(x) }
+    Tensor.from_vec(move d,[values.len()])?
+}
+
+priv fn ct_one(move back: Vec<Tensor>, move d: Vec<f32>, shape: [u64]) -> Vec<Tensor> {
+    let out = back
+    try { out.push(Tensor.from_vec(move d,shape)?) } catch { _ => () }
+    out
+}
+
+// y = k*x*x with k in saved[0]. dx = 2*k*x*g.
+priv fn ct_square_rule(b: CustomBack) -> Vec<Tensor> {
+    let x = b.inputs[0].values()
+    let g = b.grad.values()
+    let k = b.saved[0].values()[0]
+    let d = Vec.new<f32>()
+    for i in 0..x.len() { d.push(2.0*k*x[i]*g[i]) }
+    ct_one(Vec.new<Tensor>(),move d,b.inputs[0].layout().shape())
+}
+
+priv fn ct_square(mut t: GradTape, ps: ParamSet, x: Var, k: f32) -> Var fails { TapeError, TensorError } {
+    let d = Vec.new<f32>()
+    for v in t.value(ps,x).values() { d.push(k*v*v) }
+    let shape = t.value(ps,x).layout().shape().to_vec()
+    let saved = Vec.new<Tensor>()
+    saved.push(ct_tensor([k])?)
+    t.custom(ps,[x],Tensor.from_vec(move d,shape)?,move saved,Devices.cpu_only(),ct_square_rule)?
+}
+
+// y = a*b, da = g*b, db = g*a.
+priv fn ct_product_rule(b: CustomBack) -> Vec<Tensor> {
+    let a = b.inputs[0].values()
+    let c = b.inputs[1].values()
+    let g = b.grad.values()
+    let da = Vec.new<f32>()
+    let db = Vec.new<f32>()
+    for i in 0..a.len() { da.push(g[i]*c[i]); db.push(g[i]*a[i]) }
+    let shape = b.inputs[0].layout().shape()
+    ct_one(ct_one(Vec.new<Tensor>(),move da,shape),move db,shape)
+}
+
+priv fn ct_product(mut t: GradTape, ps: ParamSet, a: Var, b: Var) -> Var fails { TapeError, TensorError } {
+    let d = Vec.new<f32>()
+    let x = t.value(ps,a).values()
+    let y = t.value(ps,b).values()
+    for i in 0..x.len() { d.push(x[i]*y[i]) }
+    let shape = t.value(ps,a).layout().shape().to_vec()
+    t.custom(ps,[a,b],Tensor.from_vec(move d,shape)?,Vec.new<Tensor>(),Devices.cpu_only(),ct_product_rule)?
+}
+
+// Reads the flags: the gradient of input 0 is 1 when input 1 is not wanted and 11 when it is.
+priv fn ct_flags_rule(b: CustomBack) -> Vec<Tensor> {
+    let n = b.inputs[0].values().len()
+    let first = ct_one(Vec.new<Tensor>(),Vec.filled<f32>(n,if b.wants[1] { 11.0 } else { 1.0 }),b.inputs[0].layout().shape())
+    ct_one(move first,Vec.filled<f32>(n,5.0),b.inputs[1].layout().shape())
+}
+
+// Wrong on purpose: one gradient of the wrong shape, or none at all.
+priv fn ct_wrong_shape_rule(b: CustomBack) -> Vec<Tensor> { ct_one(Vec.new<Tensor>(),Vec.filled<f32>(3,1.0),[3]) }
+priv fn ct_empty_rule(b: CustomBack) -> Vec<Tensor> { Vec.new<Tensor>() }
+
+priv fn ct_identity(mut t: GradTape, ps: ParamSet, x: Var, devices: Devices, rule: fn(CustomBack) -> Vec<Tensor>) -> Var fails { TapeError } {
+    let copy = t.value(ps,x).to_owned()
+    t.custom(ps,[x],move copy,Vec.new<Tensor>(),devices,rule)?
+}
+
+priv fn ct_run(mut ps: ParamSet, grad: bool) -> f32 fails { TapeError, TensorError } {
+    let t = GradTape.new(grad)
+    let w = t.param(ps,ParamId { at: 0 })?
+    let c = t.input(ct_tensor([0.5,-1.0,2.0])?)
+    let s = ct_square(mut t,ps,w,0.7)?
+    let p = ct_product(mut t,ps,s,c)?
+    let loss = t.sum(ps,p,[0],false)?
+    let v = t.value(ps,loss).values()[0]
+    if grad { t.backward(mut ps,loss)? }
+    v
+}
+
+priv fn ct_grad(ps: ParamSet, id: ParamId) -> Vec<f32> { ps.grad(id).values().to_vec() }
+
+test "a custom operator passes GradCheck" {
+    let ps = ParamSet.new()
+    let _ = ps.add(ct_tensor([0.3,-0.8,1.4])?)?
+    let r = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => ct_run(mut p,g) ?? std.f32.NAN })
+    assert r.ok() && r.checked == 3
+}
+
+test "a custom gradient adds to the gradient of an ordinary operator on the same input" {
+    // loss = sum(0.5*w*w) + sum(3*w), so d/dw = w + 3.
+    let ps = ParamSet.new()
+    let w = ps.add(ct_tensor([1.0,2.0])?)?
+    let t = GradTape.new(true)
+    let x = t.param(ps,w)?
+    let sq = ct_square(mut t,ps,x,0.5)?
+    let lin = t.mul(ps,x,t.input(ct_tensor([3.0,3.0])?))?
+    let loss = t.sum(ps,t.add(ps,sq,lin)?,[0],false)?
+    t.backward(mut ps,loss)?
+    assert ct_grad(ps,w) == [4.0,5.0]
+}
+
+test "a custom operator that uses one input twice sums both gradients" {
+    // y = w*w through the two-input rule, so dy/dw = 2w.
+    let ps = ParamSet.new()
+    let w = ps.add(ct_tensor([1.5,-2.0])?)?
+    let t = GradTape.new(true)
+    let x = t.param(ps,w)?
+    let y = ct_product(mut t,ps,x,x)?
+    t.backward(mut ps,t.sum(ps,y,[0],false)?)?
+    assert ct_grad(ps,w) == [3.0,-4.0]
+}
+
+test "a parent that needs no gradient is skipped and the rule sees it in wants" {
+    let ps = ParamSet.new()
+    let w = ps.add(ct_tensor([2.0])?)?
+    let t = GradTape.new(true)
+    let x = t.param(ps,w)?
+    let c = t.input(ct_tensor([7.0])?)
+    let both = Vec.new<Var>()
+    both.push(x); both.push(c)
+    let y = t.custom(ps,both.view_of(),ct_tensor([0.0])?,Vec.new<Tensor>(),Devices.cpu_only(),ct_flags_rule)?
+    t.backward(mut ps,y)?
+    // wants[1] is false, so the rule wrote 1 and the constant's 5 went nowhere.
+    assert ct_grad(ps,w) == [1.0]
+    // With both parents wanted the same rule writes 11 into the first.
+    let ps2 = ParamSet.new()
+    let a = ps2.add(ct_tensor([2.0])?)?
+    let b = ps2.add(ct_tensor([3.0])?)?
+    let t2 = GradTape.new(true)
+    let both2 = Vec.new<Var>()
+    both2.push(t2.param(ps2,a)?); both2.push(t2.param(ps2,b)?)
+    let y2 = t2.custom(ps2,both2.view_of(),ct_tensor([0.0])?,Vec.new<Tensor>(),Devices.cpu_only(),ct_flags_rule)?
+    t2.backward(mut ps2,y2)?
+    assert ct_grad(ps2,a) == [11.0] && ct_grad(ps2,b) == [5.0]
+}
+
+test "a gradient of the wrong shape or number is a typed error that leaves the set unchanged" {
+    let ps = ParamSet.new()
+    let w = ps.add(ct_tensor([1.0,2.0])?)?
+    let u = ps.add(ct_tensor([4.0,5.0])?)?
+    // Give both parameters a nonzero gradient first.
+    let t0 = GradTape.new(true)
+    let s0 = t0.add(ps,t0.param(ps,w)?,t0.param(ps,u)?)?
+    t0.backward(mut ps,t0.sum(ps,s0,[0],false)?)?
+    let before_w = ct_grad(ps,w)
+    let before_u = ct_grad(ps,u)
+    assert before_w == [1.0,1.0] && before_u == [1.0,1.0]
+    for pick in 0..2 {
+        let t = GradTape.new(true)
+        let a = t.param(ps,w)?
+        let b = t.param(ps,u)?
+        // The ordinary add before the custom node would have written into w and u.
+        let y = ct_identity(mut t,ps,t.add(ps,a,b)?,Devices.cpu_only(),if pick == 0 { ct_wrong_shape_rule } else { ct_empty_rule })?
+        let root = t.sum(ps,y,[0],false)?
+        let got: Option<TapeError> = try { t.backward(mut ps,root)?; Option.None } catch { e => .Some(e) }
+        assert got == Option.Some(if pick == 0 { TapeError.CustomShape { input: 0 } } else { TapeError.CustomCount { want: 1, got: 0 } })
+        assert ct_grad(ps,w) == before_w && ct_grad(ps,u) == before_u
+    }
+}
+
+test "stale parameters, unknown variables and an undeclared CPU still refuse a custom operator" {
+    let ps = ParamSet.new()
+    let w = ps.add(ct_tensor([1.0,2.0])?)?
+    let t = GradTape.new(true)
+    let x = t.param(ps,w)?
+    let y = ct_square(mut t,ps,x,1.0)?
+    let root = t.sum(ps,y,[0],false)?
+    ps.set(w,[0],9.0)
+    let stale: Option<TapeError> = try { t.backward(mut ps,root)?; Option.None } catch { e => .Some(e) }
+    assert stale == Option.Some(TapeError.Stale { param: w })
+    assert ct_grad(ps,w) == [0.0,0.0]
+    let n = t.len()
+    let z = ct_tensor([0.0])?
+    let unknown: Option<TapeError> = try { let _ = t.custom(ps,[Var { at: 99 }],z,Vec.new<Tensor>(),Devices.cpu_only(),ct_empty_rule)?; Option.None } catch { e => .Some(e) }
+    assert unknown == Option.Some(TapeError.UnknownVar) && t.len() == n
+    let no_cpu = Devices { cpu: false, cuda: true }
+    let refused: Option<TapeError> = try { let _ = ct_identity(mut t,ps,root,no_cpu,ct_empty_rule)?; Option.None } catch { e => .Some(e) }
+    assert refused == Option.Some(TapeError.Unsupported { device: DeviceKind.Cpu }) && t.len() == n
+}
+
+test "an inference tape computes a custom operator and records nothing" {
+    let ps = ParamSet.new()
+    let w = ps.add(ct_tensor([1.0,2.0])?)?
+    let t = GradTape.new(false)
+    let y = ct_square(mut t,ps,t.param(ps,w)?,2.0)?
+    assert t.value(ps,y).values() == [2.0,8.0] && t.ops() == 0
+    let got: Option<TapeError> = try { t.backward(mut ps,y)?; Option.None } catch { e => .Some(e) }
+    assert got == Option.Some(TapeError.NotRecording)
+}
+
+test "a device declaration answers has and refuses an undeclared device" {
+    let cpu = Devices.cpu_only()
+    assert cpu.has(.Cpu) && !cpu.has(.Cuda) && Devices.all().has(.Cuda)
+    let refused: Option<TapeError> = try { cpu.require(.Cuda)?; Option.None } catch { e => .Some(e) }
+    assert refused == Option.Some(TapeError.Unsupported { device: DeviceKind.Cuda })
+    let allowed: Option<TapeError> = try { Devices.all().require(.Cuda)?; Option.None } catch { e => .Some(e) }
+    assert allowed == Option.None
+}
+
+priv fn ct_big_rule(b: CustomBack) -> Vec<Tensor> {
+    let first = ct_one(Vec.new<Tensor>(),Vec.filled<f32>(1,1.0),[1])
+    ct_one(move first,Vec.filled<f32>(65536,0.0),[65536])
+}
+
+test "a constant parent gets no gradient buffer" {
+    let ps = ParamSet.new()
+    let w = ps.add(ct_tensor([2.0])?)?
+    let t = GradTape.new(true)
+    let both = Vec.new<Var>()
+    both.push(t.param(ps,w)?); both.push(t.input(Tensor.zeros([65536])?))
+    let y = t.custom(ps,both.view_of(),ct_tensor([0.0])?,Vec.new<Tensor>(),Devices.cpu_only(),ct_big_rule)?
+    // The rule returns 262144 bytes for the constant. A buffer for it would be 262144 more.
+    let b0 = std.perf.heap_bytes()
+    t.backward(mut ps,y)?
+    let used = std.perf.heap_bytes()-b0
+    assert ct_grad(ps,w) == [1.0] && used < 400000 && used >= 262144
+}

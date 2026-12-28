@@ -106,6 +106,7 @@ Each leaves `live()` unchanged. Except for the two allocation rows, each is refu
 | A device that does not exist | `CudaError.NoDevice { index, status }` from `CudaContext.open` |
 | Allocation refused by the driver or by `CudaContext.limit` | `CudaError.OutOfMemory { bytes, status }`. Status 0 means the limit. |
 | Any other driver or cuBLAS status | `CudaError.Driver { call, status }`. The result is freed first. |
+| A custom operator (`GradTape.custom`), which has no kernel. See [Extending](extending.md#4-which-devices-it-runs-on) | `CudaTape.custom(tape, devices)`: `TapeError.Unsupported { device: Cuda }` when the declaration lacks CUDA, otherwise `CudaError.Unsupported { op: .Custom }`. `cuda_supported()` lists the supported ops. |
 | A tape call with an unsupported op, a `Var` out of range, an unknown parameter | `CudaError.Unsupported { op }`, `TapeError.UnknownVar`, `TapeError.UnknownParam`. Nothing is pushed. |
 | `backward` with a bad seed, a stale parameter, a root with more than one element, or a tape of another context | `SeedShape`, `Stale { param }`, `NonScalarRoot { len }`, `CudaError.ForeignTensor`. No device work and no gradient is written. |
 

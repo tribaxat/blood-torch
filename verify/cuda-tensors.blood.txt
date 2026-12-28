@@ -935,6 +935,11 @@ fn tape_refusals(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch
     let r5 = try { let _ = bloodtorch.CudaTape.reduce(mut c,mut tape2,big,[5],false,.Sum)?; false } catch { bloodtorch.TensorError.Axis { axis, rank } => axis == 5 && rank == 2, _ => false }
     let r6 = try { let _ = bloodtorch.CudaTape.matmul(mut c,mut tape2,big,big)?; false } catch { bloodtorch.TensorError.Length { expected, actual } => expected == 3 && actual == 2, _ => false }
     note(mut t,"a refused forward operation pushes nothing, allocates nothing and launches nothing",r1 && r3 && r4 && r5 && r6 && tape2.len() == n && c.live() == before && hits(c) == h,"none")?
+    // A custom operator has no kernel: refused whatever it declared, nothing pushed, nothing allocated.
+    let c1 = try { bloodtorch.CudaTape.custom(tape2,bloodtorch.Devices.all())?; false } catch { bloodtorch.CudaError.Unsupported { op } => op == .Custom, _ => false }
+    let c2 = try { bloodtorch.CudaTape.custom(tape2,bloodtorch.Devices.cpu_only())?; false } catch { bloodtorch.TapeError.Unsupported { device } => device == .Cuda, _ => false }
+    let listed = bloodtorch.cuda_supported()
+    note(mut t,"a custom operator is refused with CudaError.Unsupported, or TapeError.Unsupported when it declared CPU only, and cuda_supported lists add, mul, sum and matmul",c1 && c2 && listed.len() == 4 && tape2.len() == n && c.live() == before,"none")?
     // A tape of another context.
     let live4 = c.live()
     let other_c = bloodtorch.CudaContext.open(0)?
