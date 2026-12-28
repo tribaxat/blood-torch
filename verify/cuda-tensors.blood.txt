@@ -1,0 +1,380 @@
+namespace cuda_tensors
+
+// Compares the CUDA tensor subset with the CPU operators. See docs/cuda-tensors.md.
+// Add, Mul and Sum must match the CPU bit for bit (NaNs compare equal). Matmul
+// may differ by twice the worst-case rounding bound of an FP32 dot product of
+// length k: 2 * k*u/(1-k*u) * sum(|a|*|b|), u = 2^-24. Both sides sum k products
+// in FP32 in a different order, and each is within that bound of the exact value.
+
+struct Tally { n: u64 = 0, bad: u64 = 0 }
+
+fn note(mut t: Tally, name: str, ok: bool, via: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    t.n = t.n+1
+    if !ok { t.bad = t.bad+1 }
+    let word = if ok { "pass" } else { "FAIL" }
+    std.sys.Stdio.write_out("case $name $word dispatch=$via\n")?
+}
+
+fn data(shape: [u64], seed: u64) -> bloodtorch.Tensor fails { bloodtorch.TensorError } {
+    let t = bloodtorch.Tensor.zeros(shape)?
+    let v = t.values_mut()
+    let s = seed
+    for i in 0..v.len() {
+        s = (s*1103515245+12345)%2147483648
+        v[i] = (s%8191).to_f32()/4096.0-1.0
+    }
+    t
+}
+
+fn same(a: bloodtorch.Tensor, b: bloodtorch.Tensor) -> bool {
+    let x = a.layout().shape()
+    let y = b.layout().shape()
+    if x.len() != y.len() { return false }
+    for i in 0..x.len() { if x[i] != y[i] { return false } }
+    let p = a.values()
+    let q = b.values()
+    if p.len() != q.len() { return false }
+    for i in 0..p.len() {
+        if p[i].to_bits() != q[i].to_bits() && !(std.f32.is_nan(p[i]) && std.f32.is_nan(q[i])) { return false }
+    }
+    true
+}
+
+
+fn bin(mut t: Tally, mut c: bloodtorch.CudaContext, name: str, a: bloodtorch.TensorView, b: bloodtorch.TensorView)
+    needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TensorError, std.sys.IoError } {
+    let ca = bloodtorch.CudaTensor.upload(mut c,a)?
+    let cb = bloodtorch.CudaTensor.upload(mut c,b)?
+    let cpu_add = a.add(b)?
+    let cpu_mul = a.mul(b)?
+    let d1 = bloodtorch.CudaTensor.binary(mut c,ca,cb,.Add)?
+    let h1 = bloodtorch.CudaTensor.download(c,d1)?
+    note(mut t,"add $name",same(cpu_add,h1),"add_f32")?
+    let d2 = bloodtorch.CudaTensor.binary(mut c,ca,cb,.Mul)?
+    let h2 = bloodtorch.CudaTensor.download(c,d2)?
+    note(mut t,"mul $name",same(cpu_mul,h2),"mul_f32")?
+    bloodtorch.CudaTensor.release(mut c,move d1)?
+    bloodtorch.CudaTensor.release(mut c,move d2)?
+    bloodtorch.CudaTensor.release(mut c,move ca)?
+    bloodtorch.CudaTensor.release(mut c,move cb)?
+}
+
+fn red(mut t: Tally, mut c: bloodtorch.CudaContext, name: str, a: bloodtorch.TensorView, axes: [u64], keep: bool)
+    needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TensorError, std.sys.IoError } {
+    let ca = bloodtorch.CudaTensor.upload(mut c,a)?
+    let cpu = a.sum(axes,keep)?
+    let d = bloodtorch.CudaTensor.reduce(mut c,ca,axes,keep,.Sum)?
+    let h = bloodtorch.CudaTensor.download(c,d)?
+    note(mut t,"sum $name",same(cpu,h),"sum_f32")?
+    bloodtorch.CudaTensor.release(mut c,move d)?
+    bloodtorch.CudaTensor.release(mut c,move ca)?
+}
+
+fn mm(mut t: Tally, mut c: bloodtorch.CudaContext, name: str, a: bloodtorch.TensorView, b: bloodtorch.TensorView)
+    needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TensorError, std.sys.IoError } {
+    let ca = bloodtorch.CudaTensor.upload(mut c,a)?
+    let cb = bloodtorch.CudaTensor.upload(mut c,b)?
+    let cpu = a.matmul(b)?
+    let d = bloodtorch.CudaTensor.matmul(mut c,ca,cb)?
+    let h = bloodtorch.CudaTensor.download(c,d)?
+    let shape = cpu.layout().shape()
+    let ok = h.layout().shape().len() == 2 && h.layout().shape()[0] == shape[0] && h.layout().shape()[1] == shape[1]
+    let worst: f64 = 0.0
+    if ok {
+        let m = shape[0]
+        let n = shape[1]
+        let k = a.layout().shape()[1]
+        let ku = k.to_f64()*0.000000059604644775390625
+        let gamma = 2.0*ku/(1.0-ku)
+        for i in 0..m {
+            for j in 0..n {
+                let s: f64 = 0.0
+                for p in 0..k { s = s+std.f64.abs(a.at([i,p]).to_f64()*b.at([p,j]).to_f64()) }
+                let diff = std.f64.abs(h.at([i,j]).to_f64()-cpu.at([i,j]).to_f64())
+                let bound = gamma*s
+                if !(diff <= bound) { ok = false }
+                if bound > 0.0 && diff/bound > worst { worst = diff/bound }
+            }
+        }
+    }
+    note(mut t,"matmul $name worst_ratio=$worst",ok,"cublasSgemm_v2")?
+    bloodtorch.CudaTensor.release(mut c,move d)?
+    bloodtorch.CudaTensor.release(mut c,move ca)?
+    bloodtorch.CudaTensor.release(mut c,move cb)?
+}
+
+// Values that expose differences in IEEE handling.
+fn special(shape: [u64], seed: u64, flip: bool) -> bloodtorch.Tensor fails { bloodtorch.TensorError } {
+    let t = data(shape,seed)?
+    t.set([0,0],if flip { 0.0 } else { std.f32.NAN })
+    t.set([0,1],if flip { std.f32.NEG_INFINITY } else { std.f32.INFINITY })
+    t.set([0,2],if flip { 0.0 } else { -0.0 })
+    t.set([1,0],if flip { 0.0 } else { std.f32.NEG_INFINITY })
+    t.set([1,1],-0.0)
+    t
+}
+
+fn elementwise(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TensorError, std.sys.IoError } {
+    let a = data([4,5],1)?
+    let b = data([4,5],2)?
+    bin(mut t,mut c,"contiguous 4x5",a.view(),b.view())?
+    let x = data([3,1,4],3)?
+    let y = data([1,5,4],4)?
+    bin(mut t,mut c,"broadcast 3x1x4 with 1x5x4",x.view(),y.view())?
+    let row = data([5],5)?
+    let row4 = data([4],5)?
+    bin(mut t,mut c,"broadcast 4x5 with 5",a.view(),row.view())?
+    let big = data([2,3,4],6)?
+    bin(mut t,mut c,"stride-0 view 2x3x4",big.view(),row4.view().broadcast([2,3,4])?)?
+    let tr = data([5,4],7)?
+    bin(mut t,mut c,"transposed 5x4 as 4x5",a.view(),tr.view().transpose(0,1)?)?
+    let tr2 = data([5,4],8)?
+    bin(mut t,mut c,"both transposed",tr.view().transpose(0,1)?,tr2.view().transpose(0,1)?)?
+    let wide = data([6,7],9)?
+    bin(mut t,mut c,"sliced 4x5 of 6x7",a.view(),wide.view().slice(0,1,5)?.slice(1,2,7)?)?
+    bin(mut t,mut c,"sliced and transposed",wide.view().slice(0,0,4)?.slice(1,1,6)?.transpose(0,1)?,tr.view())?
+    let s = data([],10)?
+    let v3 = data([3],11)?
+    bin(mut t,mut c,"scalar with 3",s.view(),v3.view())?
+    bin(mut t,mut c,"scalar with scalar",s.view(),s.view())?
+    let one = data([1],12)?
+    bin(mut t,mut c,"1 with 1",one.view(),one.view())?
+    let odd = data([7,1,3],13)?
+    let odd2 = data([1,5,1],14)?
+    bin(mut t,mut c,"odd 7x1x3 with 1x5x1",odd.view(),odd2.view())?
+    let h1 = data([129],15)?
+    let h2 = data([129],16)?
+    bin(mut t,mut c,"129 elements, one block and one",h1.view(),h2.view())?
+    let m1 = data([1000003],17)?
+    let m2 = data([1000003],18)?
+    bin(mut t,mut c,"1000003 elements",m1.view(),m2.view())?
+    let e1 = data([0,3],19)?
+    let e2 = data([1,3],20)?
+    bin(mut t,mut c,"empty 0x3 with 1x3",e1.view(),e2.view())?
+    let e3 = data([2,0],21)?
+    bin(mut t,mut c,"empty 2x0 with 2x0",e3.view(),e3.view())?
+    let sp = special([3,4],22,false)?
+    let sq = special([3,4],23,true)?
+    bin(mut t,mut c,"nan inf and signed zero",sp.view(),sq.view())?
+}
+
+fn reductions(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TensorError, std.sys.IoError } {
+    let a = data([4,5],31)?
+    red(mut t,mut c,"no axes 4x5",a.view(),[],false)?
+    red(mut t,mut c,"axis 0",a.view(),[0],false)?
+    red(mut t,mut c,"axis 1 keep",a.view(),[1],true)?
+    red(mut t,mut c,"all axes",a.view(),[0,1],false)?
+    red(mut t,mut c,"all axes keep",a.view(),[0,1],true)?
+    let b = data([3,4,5],32)?
+    red(mut t,mut c,"3d axes 0 2",b.view(),[0,2],false)?
+    red(mut t,mut c,"3d axis 1",b.view(),[1],false)?
+    red(mut t,mut c,"3d axes 2 1 keep",b.view(),[2,1],true)?
+    red(mut t,mut c,"transposed axis 0",b.view().permute([2,0,1])?,[0],false)?
+    red(mut t,mut c,"sliced axis 1",b.view().slice(1,1,4)?.slice(2,0,3)?,[1],false)?
+    red(mut t,mut c,"broadcast input axis 0",data([1,5],33)?.view().broadcast([6,5])?,[0],false)?
+    let big = data([1000003],34)?
+    red(mut t,mut c,"1000003 elements",big.view(),[0],false)?
+    let wide = data([300,70],35)?
+    red(mut t,mut c,"300x70 axis 0",wide.view(),[0],false)?
+    red(mut t,mut c,"300x70 axis 1",wide.view(),[1],false)?
+    let s = data([],36)?
+    red(mut t,mut c,"scalar",s.view(),[],false)?
+    let e = data([0,3],37)?
+    red(mut t,mut c,"empty reduced axis 0",e.view(),[0],false)?
+    red(mut t,mut c,"empty kept axis",e.view(),[1],false)?
+    // A sum of negative zeros keeps the sign.
+    let nz = data([2,3],39)?
+    for i in 0..6 { nz.set([i/3,i%3],-0.0) }
+    red(mut t,mut c,"all negative zeros axis 1",nz.view(),[1],false)?
+    let sp = special([3,4],38,false)?
+    red(mut t,mut c,"nan inf and signed zero axis 1",sp.view(),[1],false)?
+    red(mut t,mut c,"nan inf and signed zero axis 0",sp.view(),[0],false)?
+}
+
+fn products(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TensorError, std.sys.IoError } {
+    let a = data([5,7],41)?
+    let b = data([7,3],42)?
+    mm(mut t,mut c,"contiguous 5x7 by 7x3",a.view(),b.view())?
+    let at = data([7,5],43)?
+    mm(mut t,mut c,"transposed a",at.view().transpose(0,1)?,b.view())?
+    let bt = data([3,7],44)?
+    mm(mut t,mut c,"transposed b",a.view(),bt.view().transpose(0,1)?)?
+    mm(mut t,mut c,"both transposed",at.view().transpose(0,1)?,bt.view().transpose(0,1)?)?
+    let wide = data([9,12],45)?
+    mm(mut t,mut c,"sliced a and b",wide.view().slice(0,1,6)?.slice(1,2,9)?,wide.view().slice(0,0,7)?.slice(1,5,8)?)?
+    mm(mut t,mut c,"sliced and transposed",wide.view().slice(0,1,8)?.slice(1,0,5)?.transpose(0,1)?,b.view())?
+    let o1 = data([3,1],46)?
+    let o2 = data([1,4],47)?
+    mm(mut t,mut c,"outer 3x1 by 1x4",o1.view(),o2.view())?
+    let r1 = data([1,5],48)?
+    let r2 = data([5,6],49)?
+    mm(mut t,mut c,"row 1x5 by 5x6",r1.view(),r2.view())?
+    mm(mut t,mut c,"column 6x5 by 5x1",r2.view().transpose(0,1)?,r1.view().transpose(0,1)?)?
+    let s1 = data([1,1],50)?
+    mm(mut t,mut c,"1x1",s1.view(),s1.view())?
+    let odd1 = data([33,65],51)?
+    let odd2 = data([65,17],52)?
+    mm(mut t,mut c,"odd 33x65 by 65x17",odd1.view(),odd2.view())?
+    let l1 = data([128,256],53)?
+    let l2 = data([256,64],54)?
+    mm(mut t,mut c,"128x256 by 256x64",l1.view(),l2.view())?
+    let z1 = data([3,0],55)?
+    let z2 = data([0,4],56)?
+    mm(mut t,mut c,"empty inner 3x0 by 0x4",z1.view(),z2.view())?
+    let z3 = data([0,7],57)?
+    mm(mut t,mut c,"empty rows 0x7 by 7x3",z3.view(),b.view())?
+}
+
+// An expected refusal must come from both the CPU and the device, and leave device memory as it was.
+fn refusals(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TensorError, std.sys.IoError } {
+    let a = data([2,3],61)?
+    let b = data([4],62)?
+    let ca = bloodtorch.CudaTensor.upload(mut c,a.view())?
+    let cb = bloodtorch.CudaTensor.upload(mut c,b.view())?
+    let before = c.live()
+    let cpu = try { let _ = a.view().add(b.view())?; false } catch { bloodtorch.TensorError.Broadcast { axis } => axis == 1, _ => false }
+    let dev = try { let r = bloodtorch.CudaTensor.binary(mut c,ca,cb,.Add)?; bloodtorch.CudaTensor.release(mut c,move r)?; false } catch { bloodtorch.TensorError.Broadcast { axis } => axis == 1, _ => false }
+    note(mut t,"broadcast mismatch is TensorError.Broadcast on both",cpu && dev && c.live() == before,"none")?
+    for op in [bloodtorch.CudaOp.Sub, bloodtorch.CudaOp.Div, bloodtorch.CudaOp.Mean, bloodtorch.CudaOp.Max, bloodtorch.CudaOp.Matmul, bloodtorch.CudaOp.Sum] {
+        let got = try { let r = bloodtorch.CudaTensor.binary(mut c,ca,ca,op)?; bloodtorch.CudaTensor.release(mut c,move r)?; false } catch { bloodtorch.CudaError.Unsupported { op: refused } => refused == op, _ => false }
+        note(mut t,"binary $op is CudaError.Unsupported",got && c.live() == before,"none")?
+    }
+    for op in [bloodtorch.CudaOp.Mean, bloodtorch.CudaOp.Max, bloodtorch.CudaOp.Add] {
+        let got = try { let r = bloodtorch.CudaTensor.reduce(mut c,ca,[0],false,op)?; bloodtorch.CudaTensor.release(mut c,move r)?; false } catch { bloodtorch.CudaError.Unsupported { op: refused } => refused == op, _ => false }
+        note(mut t,"reduce $op is CudaError.Unsupported",got && c.live() == before,"none")?
+    }
+    let axis = try { let r = bloodtorch.CudaTensor.reduce(mut c,ca,[2],false,.Sum)?; bloodtorch.CudaTensor.release(mut c,move r)?; false } catch { bloodtorch.TensorError.Axis { axis: x, rank: r } => x == 2 && r == 2, _ => false }
+    note(mut t,"sum axis out of range is TensorError.Axis",axis && c.live() == before,"none")?
+    let twice = try { let r = bloodtorch.CudaTensor.reduce(mut c,ca,[1,1],false,.Sum)?; bloodtorch.CudaTensor.release(mut c,move r)?; false } catch { bloodtorch.TensorError.Permutation => true, _ => false }
+    note(mut t,"sum repeated axis is TensorError.Permutation",twice && c.live() == before,"none")?
+    let rank1 = try { let r = bloodtorch.CudaTensor.matmul(mut c,cb,cb)?; bloodtorch.CudaTensor.release(mut c,move r)?; false } catch { bloodtorch.TensorError.Rank { rank } => rank == 1, _ => false }
+    note(mut t,"matmul rank 1 is TensorError.Rank",rank1 && c.live() == before,"none")?
+    let inner = try { let r = bloodtorch.CudaTensor.matmul(mut c,ca,ca)?; bloodtorch.CudaTensor.release(mut c,move r)?; false } catch { bloodtorch.TensorError.Length { expected, actual } => expected == 3 && actual == 2, _ => false }
+    note(mut t,"matmul inner mismatch is TensorError.Length",inner && c.live() == before,"none")?
+    let batch = data([2,3,4],63)?
+    let batch2 = data([2,4,5],64)?
+    let cx = bloodtorch.CudaTensor.upload(mut c,batch.view())?
+    let cy = bloodtorch.CudaTensor.upload(mut c,batch2.view())?
+    let mid = c.live()
+    let cpu_ok = try { let _ = batch.view().matmul(batch2.view())?; true } catch { _ => false }
+    let rank3 = try { let r = bloodtorch.CudaTensor.matmul(mut c,cx,cy)?; bloodtorch.CudaTensor.release(mut c,move r)?; false } catch { bloodtorch.CudaError.UnsupportedLayout { op } => op == .Matmul, _ => false }
+    note(mut t,"matmul rank 3 is CudaError.UnsupportedLayout though the CPU accepts it",cpu_ok && rank3 && c.live() == mid,"none")?
+    let narrow = data([4,1],65)?
+    let cn = bloodtorch.CudaTensor.upload(mut c,narrow.view().broadcast([4,5])?)?
+    let bc = data([3,4],66)?
+    let cm = bloodtorch.CudaTensor.upload(mut c,bc.view())?
+    let mid2 = c.live()
+    let stretched = try { let r = bloodtorch.CudaTensor.matmul(mut c,cm,cn)?; bloodtorch.CudaTensor.release(mut c,move r)?; false } catch { bloodtorch.CudaError.UnsupportedLayout { op } => op == .Matmul, _ => false }
+    note(mut t,"matmul with a broadcast operand is CudaError.UnsupportedLayout",stretched && c.live() == mid2,"none")?
+    let dtype = try { let r = bloodtorch.CudaTensor.zeros(mut c,[2],.BF16)?; bloodtorch.CudaTensor.release(mut c,move r)?; false } catch { bloodtorch.TensorError.UnsupportedDType { dtype: d } => d == .BF16, _ => false }
+    note(mut t,"BF16 allocation is TensorError.UnsupportedDType",dtype && c.live() == mid2,"none")?
+    let huge = try { let r = bloodtorch.CudaTensor.zeros(mut c,[2147483648],.F32)?; bloodtorch.CudaTensor.release(mut c,move r)?; false } catch { bloodtorch.TensorError.Oversized => true, _ => false }
+    note(mut t,"a tensor over 4 GiB is TensorError.Oversized",huge && c.live() == mid2,"none")?
+    for r in [cx,cy,cn,cm,ca,cb] { bloodtorch.CudaTensor.release(mut c,move r)? }
+}
+
+fn transfers(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TensorError, std.sys.IoError } {
+    let a = data([6,7],71)?
+    let view = a.view().slice(0,1,5)?.slice(1,2,7)?.transpose(0,1)?
+    let want = view.to_tensor()?
+    let d = bloodtorch.CudaTensor.upload(mut c,view)?
+    let back = bloodtorch.CudaTensor.download(c,d)?
+    note(mut t,"download of an uploaded transposed slice equals the CPU copy",same(want,back),"none")?
+    // The device holds a snapshot: later host edits are not visible.
+    let src = data([4,4],72)?
+    let snap = src.clone()
+    let ds = bloodtorch.CudaTensor.upload(mut c,src.view())?
+    src.set([0,0],99.0)
+    let after = bloodtorch.CudaTensor.download(c,ds)?
+    note(mut t,"device copy is independent of later host writes",same(snap,after),"none")?
+    let ok = true
+    for i in 0..100 {
+        let x = data([5,3],100+i)?
+        let dx = bloodtorch.CudaTensor.upload(mut c,x.view())?
+        let y = bloodtorch.CudaTensor.download(c,dx)?
+        ok = ok && same(x,y)
+        bloodtorch.CudaTensor.release(mut c,move dx)?
+    }
+    note(mut t,"100 repeated round trips are exact",ok,"none")?
+    bloodtorch.CudaTensor.release(mut c,move d)?
+    bloodtorch.CudaTensor.release(mut c,move ds)?
+}
+
+fn cycle(mut c: bloodtorch.CudaContext, seed: u64) needs { bloodtorch.Cuda } fails { bloodtorch.CudaError, bloodtorch.TensorError } {
+    let a = data([64,48],seed)?
+    let b = data([64,40],seed+1)?
+    let ca = bloodtorch.CudaTensor.upload(mut c,a.view().slice(1,0,40)?)?
+    let cb = bloodtorch.CudaTensor.upload(mut c,b.view().transpose(0,1)?)?
+    let s = bloodtorch.CudaTensor.binary(mut c,ca,ca,.Add)?
+    let r = bloodtorch.CudaTensor.reduce(mut c,s,[0],false,.Sum)?
+    let p = bloodtorch.CudaTensor.matmul(mut c,ca,cb)?
+    let h = bloodtorch.CudaTensor.download(c,p)?
+    assert h.layout().len() == 64*64
+    for x in [ca,cb,s,r,p] { bloodtorch.CudaTensor.release(mut c,move x)? }
+}
+
+fn memory(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TensorError, std.sys.IoError } {
+    // One cycle first, so the cuBLAS workspace is allocated before the baseline.
+    cycle(mut c,1)?
+    let free0 = c.free_bytes()?
+    for i in 0..200 { cycle(mut c,i)? }
+    let free1 = c.free_bytes()?
+    // Other processes share the GPU, so free memory may drift by 64 MiB. The context's own count must be exact.
+    let drift = if free0 > free1 { free0-free1 } else { free1-free0 }
+    note(mut t,"200 cycles leave no device memory behind (drift $drift bytes)",c.live() == 0 && drift <= 67108864,"none")?
+    // The driver's own refusal, for the record: WDDM may back a 4 GiB request beyond the free memory,
+    // so only an impossible size is refused. This call bypasses the context and its count.
+    let raw = Vec.filled<u64>(1,0)
+    let driver = bloodtorch.Cuda.device_alloc(mut raw,std.u64.MAX)
+    note(mut t,"the driver refuses an impossible allocation (status $driver)",driver != 0,"none")?
+    // The context's budget makes the failure repeatable: 1 MiB more than is live.
+    c.limit(c.live()+1048576)
+    let live = c.live()
+    let direct = try { let r = bloodtorch.CudaTensor.zeros(mut c,[1048576],.F32)?; bloodtorch.CudaTensor.release(mut c,move r)?; false } catch { bloodtorch.CudaError.OutOfMemory { bytes, status } => bytes == 4194304 && status == 0, _ => false }
+    note(mut t,"a 4 MiB allocation over the budget is CudaError.OutOfMemory",direct && c.live() == live,"none")?
+    let col = data([1024,1],81)?
+    let row = data([1,1024],82)?
+    let cc = bloodtorch.CudaTensor.upload(mut c,col.view())?
+    let cr = bloodtorch.CudaTensor.upload(mut c,row.view())?
+    let before = c.live()
+    let op = try { let r = bloodtorch.CudaTensor.binary(mut c,cc,cr,.Add)?; bloodtorch.CudaTensor.release(mut c,move r)?; false } catch { bloodtorch.CudaError.OutOfMemory { bytes, status } => bytes == 4194304 && status == 0, _ => false }
+    note(mut t,"a 4 MiB broadcast result over the budget is CudaError.OutOfMemory and frees nothing it did not own",op && c.live() == before,"add_f32")?
+    c.limit(std.u64.MAX)    // The operators still work after the failure.
+    let small = data([4,4],83)?
+    let cs = bloodtorch.CudaTensor.upload(mut c,small.view())?
+    let ds = bloodtorch.CudaTensor.binary(mut c,cs,cs,.Mul)?
+    let hs = bloodtorch.CudaTensor.download(c,ds)?
+    note(mut t,"operators work after a failed allocation",same(hs,small.view().mul(small.view())?),"mul_f32")?
+    for r in [cc,cr,cs,ds] { bloodtorch.CudaTensor.release(mut c,move r)? }
+    let free2 = c.free_bytes()?
+    let drift2 = if free0 > free2 { free0-free2 } else { free2-free0 }
+    note(mut t,"all memory returns after errors (drift $drift2 bytes)",c.live() == 0 && drift2 <= 67108864,"none")?
+}
+
+fn missing(mut t: Tally) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, std.sys.IoError } {
+    let one = try { let c = bloodtorch.CudaContext.open(1)?; bloodtorch.CudaContext.close(move c)?; false } catch { bloodtorch.CudaError.NoDevice { index, status } => index == 1 && status != 0, _ => false }
+    note(mut t,"device 1 is CudaError.NoDevice",one,"none")?
+    let far = try { let c = bloodtorch.CudaContext.open(4294967296)?; bloodtorch.CudaContext.close(move c)?; false } catch { bloodtorch.CudaError.NoDevice { index, status } => index == 4294967296 && status == 101, _ => false }
+    note(mut t,"device 2^32 is CudaError.NoDevice",far,"none")?
+}
+
+pub fn main() fails { std.Malformed, std.sys.IoError, bloodtorch.CudaError, bloodtorch.TensorError } {
+    provide { std.sys.Host, bloodtorch.Cuda } {
+        let t = Tally {}
+        std.sys.Stdio.write_out("device ${bloodtorch.device_name()?}\n")?
+        missing(mut t)?
+        let c = bloodtorch.CudaContext.open(0)?
+        let start = c.free_bytes()?
+        std.sys.Stdio.write_out("free_bytes_at_start $start\n")?
+        elementwise(mut t,mut c)?
+        reductions(mut t,mut c)?
+        products(mut t,mut c)?
+        refusals(mut t,mut c)?
+        transfers(mut t,mut c)?
+        memory(mut t,mut c)?
+        let live = c.live()
+        bloodtorch.CudaContext.close(move c)?
+        std.sys.Stdio.write_out("summary cases=${t.n} failed=${t.bad} live_bytes_at_close=$live\n")?
+        if t.bad > 0 || live != 0 { fail std.Malformed { at: t.bad } }
+    }
+}

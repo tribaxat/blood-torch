@@ -7,6 +7,8 @@ extern service Cuda {
     fn record_event(event: u64, stream: u64) -> i32 = "cuEventRecord"
     fn elapsed(@ptr mut dst: [f32], begin: u64, end: u64) -> i32 = "cuEventElapsedTime"
     fn drop_event(event: u64) -> i32 = "cuEventDestroy_v2"
+    fn device_alloc(@ptr mut dst: [u64], bytes: u64) -> i32 = "cuMemAlloc_v2"
+    fn device_free(ptr: u64) -> i32 = "cuMemFree_v2"
     fn init(flags: u32) -> i32 = "cuInit"
     fn name(@ptr mut dst: [u8], size: i32, device: i32) -> i32 = "cuDeviceGetName"
     fn available(@ptr mut free: [u64], @ptr mut total: [u64]) -> i32 = "cuMemGetInfo_v2"

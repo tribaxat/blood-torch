@@ -1,0 +1,388 @@
+namespace bloodtorch
+
+// CUDA tensors for the composable operators. See docs/cuda-tensors.md.
+// A CudaTensor owns device memory and is never converted to a CPU tensor
+// silently. An operation outside the documented subset is a typed error.
+
+@derive(Copy, Eq, Show)
+enum CudaOp { Add, Sub, Mul, Div, Sum, Mean, Max, Matmul }
+
+@derive(Copy, Eq, Show)
+enum CudaCall { Setup, Copy, Launch, Product, Free }
+
+@derive(Copy, Eq, Show)
+enum CudaError {
+    NoDevice { index: u64, status: i32 },
+    OutOfMemory { bytes: u64, status: i32 },
+    Driver { call: CudaCall, status: i32 },
+    Unsupported { op: CudaOp },
+    UnsupportedLayout { op: CudaOp }
+}
+
+struct CudaContext {
+    priv index: u64, priv blas: u64, priv module: u64, priv params: u64,
+    priv add: u64, priv mul: u64, priv sum: u64, priv live: u64, priv limit: u64
+}
+
+// Sole owner of one device allocation. `size` counts the stored elements,
+// which may exceed the layout when the tensor was uploaded from a slice.
+struct CudaTensor { priv ptr: u64, priv layout: Layout, priv size: u64 }
+
+priv fn cuda_ok(code: i32, call: CudaCall) fails { CudaError } {
+    if code != 0 { fail CudaError.Driver { call, status: code } }
+}
+
+// Parameter block of the kernels, in bytes: 0 out, 8 a, 16 b (pointers),
+// 24 count, 28 rank, 32 dims, 64 a steps, 96 b steps, 128 a offset,
+// 132 b offset, 136 reduced rank, 140 group, 144 reduced dims, 176 reduced steps.
+priv fn cuda_entry(name: str, k: Kernel) -> str {
+    let n = k.regs+1
+    ".visible .entry $name() {\n.reg .u32 %r<$n>;\n.reg .u64 %d<$n>;\n.reg .f32 %f<$n>;\n.reg .f64 %e<$n>;\n.reg .pred %p<$n>;\n${k.body}ret;\n}\n"
+}
+
+// Block address and the thread's output index. Threads past the count return.
+priv fn cuda_begin(mut k: Kernel) -> (str, str) {
+    let pb = k.emit("d","mov.u64","cuda_pb")
+    let i = k.emit("r","mov.u32","%ctaid.x")
+    let t = k.emit("r","mov.u32","%tid.x")
+    k.line("mad.lo.u32 $i, $i, 128, $t")
+    let n = k.emit("r","ld.global.u32","[$pb+24]")
+    let skip = k.emit("p","setp.ge.u32","$i, $n")
+    k.line("@$skip ret")
+    (pb, i)
+}
+
+// Row-major decode of `rem` over `rank` axes whose lengths start at byte `dims`.
+// Adds index*step to each accumulator, one step array per accumulator.
+priv fn cuda_walk(mut k: Kernel, pb: str, rank: str, dims: u64, rem: str, steps: [u64], accs: [str], tag: str) {
+    let n = k.emit("r","mov.u32",rank)
+    k.body.push("W$tag:\n")
+    let done = k.emit("p","setp.eq.u32","$n, 0")
+    k.line("@$done bra E$tag")
+    k.line("sub.u32 $n, $n, 1")
+    let at = k.emit("d","mad.wide.u32","$n, 4, $pb")
+    let d = k.emit("r","ld.global.u32","[$at+$dims]")
+    let idx = k.emit("r","rem.u32","$rem, $d")
+    k.line("div.u32 $rem, $rem, $d")
+    for j in 0..steps.len() {
+        let s = k.emit("r","ld.global.u32","[$at+${steps[j]}]")
+        k.line("mad.lo.u32 ${accs[j]}, $idx, $s, ${accs[j]}")
+    }
+    k.line("bra W$tag")
+    k.body.push("E$tag:\n")
+}
+
+priv fn cuda_binary(name: str, op: str) -> str {
+    let k = Kernel {}
+    let w = cuda_begin(mut k)
+    let pb = w.0
+    let i = w.1
+    let rank = k.emit("r","ld.global.u32","[$pb+28]")
+    let oa = k.emit("r","ld.global.u32","[$pb+128]")
+    let ob = k.emit("r","ld.global.u32","[$pb+132]")
+    let rem = k.emit("r","mov.u32",i)
+    cuda_walk(mut k,pb,rank,32,rem,[64,96],[oa.clone(),ob.clone()],"0")
+    let pa = k.emit("d","ld.global.u64","[$pb+8]")
+    let pq = k.emit("d","ld.global.u64","[$pb+16]")
+    let po = k.emit("d","ld.global.u64","[$pb+0]")
+    let a = k.emit("d","mad.wide.u32","$oa, 4, $pa")
+    let b = k.emit("d","mad.wide.u32","$ob, 4, $pq")
+    let o = k.emit("d","mad.wide.u32","$i, 4, $po")
+    let x = k.emit("f","ld.global.f32","[$a]")
+    let y = k.emit("f","ld.global.f32","[$b]")
+    let z = k.emit("f","$op.rn.f32","$x, $y")
+    k.line("st.global.f32 [$o], $z")
+    cuda_entry(name,k)
+}
+
+// One thread per result. Accumulates in f64 in the order of the CPU walk
+// (reduced axes ascending, last fastest) and rounds once, starting from -0.0.
+priv fn cuda_sum(name: str) -> str {
+    let k = Kernel {}
+    let w = cuda_begin(mut k)
+    let pb = w.0
+    let i = w.1
+    let rank = k.emit("r","ld.global.u32","[$pb+28]")
+    let oa = k.emit("r","ld.global.u32","[$pb+128]")
+    let rr = k.emit("r","ld.global.u32","[$pb+136]")
+    let group = k.emit("r","ld.global.u32","[$pb+140]")
+    let rem = k.emit("r","mov.u32",i)
+    cuda_walk(mut k,pb,rank,32,rem,[64],[oa.clone()],"0")
+    let pa = k.emit("d","ld.global.u64","[$pb+8]")
+    let acc = k.emit("e","mov.f64","0d8000000000000000")
+    let q = k.emit("r","mov.u32","0")
+    k.body.push("Q:\n")
+    let fin = k.emit("p","setp.ge.u32","$q, $group")
+    k.line("@$fin bra QE")
+    let rem2 = k.emit("r","mov.u32",q)
+    let o2 = k.emit("r","mov.u32",oa)
+    cuda_walk(mut k,pb,rr,144,rem2,[176],[o2.clone()],"1")
+    let a = k.emit("d","mad.wide.u32","$o2, 4, $pa")
+    let x = k.emit("f","ld.global.f32","[$a]")
+    let xe = k.emit("e","cvt.f64.f32",x)
+    k.line("add.rn.f64 $acc, $acc, $xe")
+    k.line("add.u32 $q, $q, 1")
+    k.line("bra Q")
+    k.body.push("QE:\n")
+    let r = k.emit("f","cvt.rn.f32.f64",acc)
+    let po = k.emit("d","ld.global.u64","[$pb+0]")
+    let o = k.emit("d","mad.wide.u32","$i, 4, $po")
+    k.line("st.global.f32 [$o], $r")
+    cuda_entry(name,k)
+}
+
+priv fn cuda_ptx() -> str {
+    ".version 7.5\n.target sm_86\n.address_size 64\n.visible .global .align 8 .b8 cuda_pb[256];\n${cuda_binary("add_f32","add")}${cuda_binary("mul_f32","mul")}${cuda_sum("sum_f32")}"
+}
+
+fn CudaContext.open(index: u64) -> CudaContext needs { Cuda } fails { CudaError } {
+    let init = Cuda.init(0)
+    if init != 0 { fail CudaError.NoDevice { index, status: init } }
+    // 101 is CUDA_ERROR_INVALID_DEVICE. Refuse before the narrowing conversion.
+    if index > 65535 { fail CudaError.NoDevice { index, status: 101 } }
+    let dev = index.to_i32()
+    let out = Vec.filled<u64>(1,0)
+    let status = Cuda.retain(mut out,dev)
+    if status != 0 { fail CudaError.NoDevice { index, status } }
+    errdefer { let _ = Cuda.release(dev) }
+    cuda_ok(Cuda.current(out[0]),.Setup)?
+    cuda_ok(Cuda.blas(mut out),.Setup)?
+    let blas = out[0]
+    errdefer { let _ = Cuda.drop_blas(blas) }
+    cuda_ok(Cuda.load(mut out,zstr(cuda_ptx())),.Setup)?
+    let module = out[0]
+    errdefer { let _ = Cuda.unload(module) }
+    cuda_ok(Cuda.global_addr(mut out,0,module,zstr("cuda_pb")),.Setup)?
+    let params = out[0]
+    cuda_ok(Cuda.kernel(mut out,module,zstr("add_f32")),.Setup)?
+    let add = out[0]
+    cuda_ok(Cuda.kernel(mut out,module,zstr("mul_f32")),.Setup)?
+    let mul = out[0]
+    cuda_ok(Cuda.kernel(mut out,module,zstr("sum_f32")),.Setup)?
+    CudaContext { index, blas, module, params, add, mul, sum: out[0], live: 0, limit: std.u64.MAX }
+}
+
+fn CudaContext.close(move c: CudaContext) needs { Cuda } fails { CudaError } {
+    let a = Cuda.drop_blas(c.blas)
+    let b = Cuda.unload(c.module)
+    let d = Cuda.release(c.index.to_i32())
+    cuda_ok(a,.Free)?
+    cuda_ok(b,.Free)?
+    cuda_ok(d,.Free)?
+}
+
+// Bytes this context has allocated and not yet released.
+fn CudaContext.live(c: CudaContext) -> u64 { c.live }
+
+// Refuses an allocation that would take live bytes above `bytes`, with
+// OutOfMemory and status 0. The driver is not asked. Pass std.u64.MAX to lift it.
+fn CudaContext.limit(mut c: CudaContext, bytes: u64) { c.limit = bytes }
+
+fn CudaContext.free_bytes(c: CudaContext) -> u64 needs { Cuda } fails { CudaError } {
+    let free = Vec.filled<u64>(1,0)
+    let total = Vec.filled<u64>(1,0)
+    cuda_ok(Cuda.available(mut free,mut total),.Setup)?
+    free[0]
+}
+
+priv fn CudaContext.alloc(mut c: CudaContext, elems: u64) -> u64 needs { Cuda } fails { CudaError } {
+    if elems == 0 { return 0 }
+    if elems*4 > c.limit || c.live > c.limit-elems*4 { fail CudaError.OutOfMemory { bytes: elems*4, status: 0 } }
+    let out = Vec.filled<u64>(1,0)
+    let status = Cuda.device_alloc(mut out,elems*4)
+    if status != 0 { fail CudaError.OutOfMemory { bytes: elems*4, status } }
+    c.live = c.live+elems*4
+    out[0]
+}
+
+priv fn CudaContext.discard(mut c: CudaContext, ptr: u64, elems: u64) needs { Cuda } fails { CudaError } {
+    if ptr == 0 { return }
+    c.live = c.live-elems*4
+    cuda_ok(Cuda.device_free(ptr),.Free)?
+}
+
+// Kernels run on the default stream and are waited for, so a failure is reported by the call that caused it.
+// Returns the first failing status. The caller frees its result in that case.
+priv fn CudaContext.launch(c: CudaContext, kernel: u64, words: Vec<f32>, count: u64) -> i32 needs { Cuda } {
+    let up = Cuda.upload(c.params,words.view_of(),256)
+    if up != 0 { return up }
+    let go = Cuda.launch(kernel,((count+127)/128).to_u32(),1,1,128,1,1,0,0,0,0)
+    if go != 0 { return go }
+    Cuda.sync(0)
+}
+
+priv fn CudaContext.settle(mut c: CudaContext, p: u64, elems: u64, status: i32, call: CudaCall) needs { Cuda } fails { CudaError } {
+    if status != 0 {
+        c.discard(p,elems)?
+        fail CudaError.Driver { call, status }
+    }
+}
+
+priv fn cuda_put(mut w: Vec<f32>, at: u64, v: u32) { w[at] = std.f32.from_bits(v) }
+priv fn cuda_put_ptr(mut w: Vec<f32>, at: u64, p: u64) {
+    cuda_put(mut w,at,(p & 4294967295).to_u32())
+    cuda_put(mut w,at+1,(p >> 32).to_u32())
+}
+priv fn cuda_put_array(mut w: Vec<f32>, at: u64, x: [u64; 8], n: u64) {
+    for i in 0..n { cuda_put(mut w,at+i,x[i].to_u32()) }
+}
+
+fn CudaTensor.layout(t: CudaTensor) -> Layout { t.layout }
+fn CudaTensor.dtype(t: CudaTensor) -> DType { .F32 }
+
+// Copies the whole storage behind the view and keeps its layout, so a
+// transposed, sliced or broadcast view stays one on the device.
+fn CudaTensor.upload(mut c: CudaContext, v: TensorView) -> CudaTensor needs { Cuda } fails { CudaError } {
+    let store = v.storage()
+    let size = store.len()
+    let p = c.alloc(size)?
+    if size > 0 {
+        let status = Cuda.upload(p,store,size*4)
+        if status != 0 {
+            c.discard(p,size)?
+            fail CudaError.Driver { call: .Copy, status }
+        }
+    }
+    CudaTensor { ptr: p, layout: v.layout, size }
+}
+
+// Returns independent contiguous host storage in row-major order.
+fn CudaTensor.download(c: CudaContext, t: CudaTensor) -> Tensor needs { Cuda } fails { CudaError, TensorError } {
+    let store = zeros(t.size)
+    if t.size > 0 { cuda_ok(Cuda.download(mut store,t.ptr,t.size*4),.Copy)? }
+    (TensorView { data: store.view_of(), layout: t.layout }).to_tensor()?
+}
+
+fn CudaTensor.zeros(mut c: CudaContext, shape: [u64], dtype: DType) -> CudaTensor needs { Cuda } fails { CudaError, TensorError } {
+    if dtype != .F32 { fail TensorError.UnsupportedDType { dtype } }
+    let layout = Layout.new(shape,.F32)?
+    let p = c.alloc(layout.count)?
+    if layout.count > 0 {
+        let status = Cuda.clear(p,0,layout.count,0)
+        let waited = Cuda.sync(0)
+        if status != 0 || waited != 0 {
+            c.discard(p,layout.count)?
+            fail CudaError.Driver { call: .Launch, status: if status != 0 { status } else { waited } }
+        }
+    }
+    CudaTensor { ptr: p, layout, size: layout.count }
+}
+
+fn CudaTensor.release(mut c: CudaContext, move t: CudaTensor) needs { Cuda } fails { CudaError } {
+    c.discard(t.ptr,t.size)?
+}
+
+// Add and Mul with NumPy broadcasting. Sub and Div are refused.
+fn CudaTensor.binary(mut c: CudaContext, a: CudaTensor, b: CudaTensor, op: CudaOp) -> CudaTensor needs { Cuda } fails { CudaError, TensorError } {
+    if !(op is .Add || op is .Mul) { fail CudaError.Unsupported { op } }
+    let rank = if a.layout.rank > b.layout.rank { a.layout.rank } else { b.layout.rank }
+    let dims = op_shape(a.layout.shape(),b.layout.shape())?
+    let x = a.layout.broadcast(dims[0..rank])?
+    let y = b.layout.broadcast(dims[0..rank])?
+    let out = Layout.new(dims[0..rank],.F32)?
+    if out.count == 0 { return CudaTensor { ptr: 0, layout: out, size: 0 } }
+    let p = c.alloc(out.count)?
+    let w = Vec.filled<f32>(64,0.0)
+    cuda_put_ptr(mut w,0,p)
+    cuda_put_ptr(mut w,2,a.ptr)
+    cuda_put_ptr(mut w,4,b.ptr)
+    cuda_put(mut w,6,out.count.to_u32())
+    cuda_put(mut w,7,rank.to_u32())
+    cuda_put_array(mut w,8,out.dims,rank)
+    cuda_put_array(mut w,16,x.steps,rank)
+    cuda_put_array(mut w,24,y.steps,rank)
+    cuda_put(mut w,32,x.offset.to_u32())
+    cuda_put(mut w,33,y.offset.to_u32())
+    c.settle(p,out.count,c.launch(if op is .Add { c.add } else { c.mul },w,out.count),.Launch)?
+    CudaTensor { ptr: p, layout: out, size: out.count }
+}
+
+// Sum over any set of axes. Mean and Max are refused.
+fn CudaTensor.reduce(mut c: CudaContext, a: CudaTensor, axes: [u64], keep: bool, op: CudaOp) -> CudaTensor needs { Cuda } fails { CudaError, TensorError } {
+    if op != .Sum { fail CudaError.Unsupported { op } }
+    let l = a.layout
+    let seen: u64 = 0
+    for ax in axes {
+        if ax >= l.rank { fail TensorError.Axis { axis: ax, rank: l.rank } }
+        if (seen >> ax) & 1 == 1 { fail TensorError.Permutation }
+        seen = seen | (1 << ax)
+    }
+    let dims: [u64; 8] = [1,1,1,1,1,1,1,1]
+    let kd: [u64; 8] = [1,1,1,1,1,1,1,1]
+    let ks: [u64; 8] = [0,0,0,0,0,0,0,0]
+    let rd: [u64; 8] = [1,1,1,1,1,1,1,1]
+    let rs: [u64; 8] = [0,0,0,0,0,0,0,0]
+    let r: u64 = 0
+    let nk: u64 = 0
+    let nr: u64 = 0
+    let group: u64 = 1
+    for i in 0..l.rank {
+        if (seen >> i) & 1 == 0 {
+            dims[r] = l.dims[i]
+            r = r+1
+            kd[nk] = l.dims[i]
+            ks[nk] = l.steps[i]
+            nk = nk+1
+        } else {
+            if keep { r = r+1 }
+            rd[nr] = l.dims[i]
+            rs[nr] = l.steps[i]
+            nr = nr+1
+            group = group*l.dims[i]
+        }
+    }
+    let out = Layout.new(dims[0..r],.F32)?
+    if out.count == 0 { return CudaTensor { ptr: 0, layout: out, size: 0 } }
+    // A sum of nothing is +0.0, as on the CPU.
+    if group == 0 { return CudaTensor.zeros(mut c,dims[0..r],.F32)? }
+    let p = c.alloc(out.count)?
+    let w = Vec.filled<f32>(64,0.0)
+    cuda_put_ptr(mut w,0,p)
+    cuda_put_ptr(mut w,2,a.ptr)
+    cuda_put(mut w,6,out.count.to_u32())
+    cuda_put(mut w,7,nk.to_u32())
+    cuda_put_array(mut w,8,kd,nk)
+    cuda_put_array(mut w,16,ks,nk)
+    cuda_put(mut w,32,l.offset.to_u32())
+    cuda_put(mut w,34,nr.to_u32())
+    cuda_put(mut w,35,group.to_u32())
+    cuda_put_array(mut w,36,rd,nr)
+    cuda_put_array(mut w,44,rs,nr)
+    c.settle(p,out.count,c.launch(c.sum,w,out.count),.Launch)?
+    CudaTensor { ptr: p, layout: out, size: out.count }
+}
+
+// Whether a rows by cols matrix with element steps (sr, sc) is a column-major
+// or row-major cuBLAS operand, and its leading dimension. A length of 1 makes
+// that axis' step irrelevant. False when neither fits, such as a broadcast.
+priv fn cuda_operand(rows: u64, cols: u64, sr: u64, sc: u64) -> (bool, bool, u64) {
+    if (cols == 1 || sc == 1) && (rows == 1 || sr >= cols) { return (true, false, if sr > cols { sr } else { cols }) }
+    if (rows == 1 || sr == 1) && (cols == 1 || sc >= rows) { return (true, true, if sc > rows { sc } else { rows }) }
+    (false, false, 1)
+}
+
+// Rank 2 FP32 product with cuBLAS. Higher ranks and operands that are not a
+// plain or transposed matrix are refused.
+fn CudaTensor.matmul(mut c: CudaContext, a: CudaTensor, b: CudaTensor) -> CudaTensor needs { Cuda } fails { CudaError, TensorError } {
+    let la = a.layout
+    let lb = b.layout
+    if la.rank < 2 { fail TensorError.Rank { rank: la.rank } }
+    if lb.rank < 2 { fail TensorError.Rank { rank: lb.rank } }
+    if la.rank > 2 || lb.rank > 2 { fail CudaError.UnsupportedLayout { op: .Matmul } }
+    let m = la.dims[0]
+    let k = la.dims[1]
+    let n = lb.dims[1]
+    if lb.dims[0] != k { fail TensorError.Length { expected: k, actual: lb.dims[0] } }
+    let oa = cuda_operand(m,k,la.steps[0],la.steps[1])
+    let ob = cuda_operand(k,n,lb.steps[0],lb.steps[1])
+    if !oa.0 || !ob.0 { fail CudaError.UnsupportedLayout { op: .Matmul } }
+    let out = Layout.new([m,n],.F32)?
+    if out.count == 0 { return CudaTensor { ptr: 0, layout: out, size: 0 } }
+    if k == 0 { return CudaTensor.zeros(mut c,[m,n],.F32)? }
+    let p = c.alloc(out.count)?
+    // Row-major C = A B is column-major C' = B' A'. Same call as Device.multiply.
+    let status = Cuda.gemm(c.blas,if ob.1 { 1 } else { 0 },if oa.1 { 1 } else { 0 },n.to_i32(),m.to_i32(),k.to_i32(),[1.0],
+        b.ptr+4*lb.offset,ob.2.to_i32(),a.ptr+4*la.offset,oa.2.to_i32(),[0.0],p,n.to_i32())
+    c.settle(p,out.count,if status != 0 { status } else { Cuda.sync(0) },.Product)?
+    CudaTensor { ptr: p, layout: out, size: out.count }
+}
