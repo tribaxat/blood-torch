@@ -10,6 +10,19 @@ Train small GPTs in [Blood](https://github.com/anomalyco/blood) on CPU or CUDA. 
 
 [Quick start](#quick-start) · [Library example](#use-the-library) · [Worker benchmarks](runtime/README.md#worker-benchmark) · [PyTorch comparison](GPU.md) · [Configuration](docs/configuration.md)
 
+## Unreleased on main
+
+The latest release remains [v0.3.1](https://github.com/tribaxat/blood-torch/releases/tag/v0.3.1). From a checkout of main, follow the quick start and try a [custom GPT shape](docs/configuration.md#development-checkout), [estimate its memory](docs/memory.md) and train it with a [versioned file](docs/snapshots.md).
+
+```powershell
+./bloodtorch.exe config 1x32
+./bloodtorch.exe plan 1x32 16 128 257 4
+./bloodtorch.exe train-v3 1x32 5 custom.bt 42
+./bloodtorch.exe score custom.bt
+```
+
+The [worker protocol](runtime/README.md#batch-geometry) supports explicit row counts. The original presets, batch defaults and checkpoint readers remain available. See the [reference measurements](benchmarks/v0.3.1/README.md) and [v0.4 tracker](https://github.com/tribaxat/blood-torch/issues/3) for tested cases and remaining experiments.
+
 ## Training on your own data
 
 Build the CPU worker after the [quick start](#quick-start) with `pwsh -File runtime/build.ps1`. Send JSON lines on standard input to control each update. A [CUDA library example](runtime/README.md#in-process-cuda-api) shows how to call the GPU directly from Blood.

@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased](https://github.com/tribaxat/blood-torch/compare/v0.3.1...main)
+
+- [#4](https://github.com/tribaxat/blood-torch/issues/4) recorded a [reproducible v0.3.1 reference](docs/baseline.md), including raw timing windows, exact CPU replay and CUDA parity.
+- [#5](https://github.com/tribaxat/blood-torch/issues/5) added validated `LAYERSxWIDTH` configurations and a CLI shape report. Preset counts, initialization and layout are unchanged.
+- [#6](https://github.com/tribaxat/blood-torch/issues/6) added [FP32 memory plans](docs/memory.md), explicit tensor budgets and recoverable context refusals. Larger ladder entries are projections.
+- [#7](https://github.com/tribaxat/blood-torch/issues/7) added opt-in [BT03 and BTR3 files](docs/snapshots.md) with bounded reads and staged writes. Existing preset files remain readable and byte-compatible. Versioned saves need a volume that supports hard links.
+- [#8](https://github.com/tribaxat/blood-torch/issues/8) made worker batch rows configurable on CPU and CUDA. Evaluation, generation and teacher replay follow the active context. Defaults remain 16×128, 8×256 and 4×512. [Parity results](benchmarks/batches/README.md) cover five additional shapes.
+
 ## [0.3.1](https://github.com/tribaxat/blood-torch/compare/v0.3.0...v0.3.1) — 2026-12-28
 
 - Corrected the [GitHub installation command](docs/library.md#install-from-github) to include `--caps Scheduler`. Blood 0.0.25 requires this grant for the parallel CPU routines, including when an application only uses the sequential example.
