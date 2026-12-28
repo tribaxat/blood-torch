@@ -1,6 +1,6 @@
 # Reverse-mode tape
 
-This API is unreleased and is not used by the GPT library, the workers or any file format. It builds on [CPU tensors](tensor.md). `add` and `mul` of same-shape tensors and the five view operations below exist, to fix the semantics that later operators reuse.
+This API is unreleased and is not used by the GPT library, the workers or any file format. It builds on [CPU tensors](tensor.md) and the [operators](operators.md). Broadcasting arithmetic, reductions, batched matmul and the five view operations below exist, to fix the semantics that later operators reuse.
 
 ```blood
 let ps = bloodtorch.ParamSet.new()
@@ -36,7 +36,7 @@ Operations take the `ParamSet` because a parameter leaf is read from the set, no
 | Repeated backward | The graph is kept after `backward`. Any number of passes are allowed until `release`. Gradients of intermediate nodes are scratch of one pass. |
 | Release | `GradTape.release(move t)` frees every value. A later use of `t` is a compile error (`use_after_move`, checked by `verify/tensor.ps1`). `clear` empties a tape and keeps its mode and capacity. |
 | Atomic | Reachability and parameter checks run first. Gradients are computed into scratch tensors and added to the set only at the end. A refusal leaves every gradient as it was. |
-| Refusals before work | `NotRecording`, `UnknownVar`, `UnknownParam`, `Shape`, `SeedShape`, `NonScalarRoot` and `Stale` are all decided before any gradient buffer is allocated. A failed forward operation leaves the tape unchanged. |
+| Refusals before work | `NotRecording`, `UnknownVar`, `UnknownParam`, `SeedShape`, `NonScalarRoot` and `Stale` are all decided before any gradient buffer is allocated. A failed forward operation (any shape or axis error of its operator arrives as `Tensor { error }`) pushes nothing and leaves the tape unchanged. |
 | Updates between graphs | `ParamSet` is the optimizer's state. `step_sgd(mut ps)` writes values through `values_mut`. While the set is borrowed mutably nothing else can write it. |
 
 ## Owned, borrowed or versioned
@@ -75,7 +75,7 @@ A node is a `TapeOp` variant. It names its parents by `Var` and holds its own at
 
 | Issue | Needed | Fits as |
 | --- | --- | --- |
-| #28 views, broadcast, reductions, matmul | Layout changes, axes, two saved inputs | Views are done: `View { src, layout }` covers reshape, permute, transpose, slice and broadcast. Part B adds `Sum { src, axes }`, `MatMul { a, b }` and broadcasting arithmetic. Matmul saves its parents, which are already nodes. The shapes of the contributions are checked by the same scratch allocation. |
+| #28 views, broadcast, reductions, matmul | Layout changes, axes, two saved inputs | Done. `View { src, layout }` covers reshape, permute, transpose, slice and broadcast. `Add`, `Sub`, `Mul`, `Div` and `MatMul` name two parents, `Sum`, `Mean` and `Max` one parent and a bit mask of axes. Saved tensors are the parents and the node itself, which are already nodes. See [Arithmetic, reductions and matrix products](#arithmetic-reductions-and-matrix-products). |
 | #29 classifier | Relu, softmax cross-entropy with integer labels | `Relu { x }` reads the value of `x`. `CrossEntropy { logits, labels: Vec<u64>, probs }` owns the labels and refers to the probabilities as a node. `TapeOp` does not derive `Copy`, so owned payloads are allowed. |
 | #32 GPT | Layer norm, GELU, attention softmax, embedding gather, dropout | Statistics and masks are extra nodes. `Embedding { table, ids: Vec<u64> }` scatters into the table's gradient. A parameter used twice, as in tied embeddings, already sums. |
 
@@ -136,14 +136,56 @@ assert report.ok()
 
 Every element is checked, in all parameters, with 2 evaluations of the function each, and 2 more where the slopes first look bent. The checker zeroes all gradients before and after the check, restores each value exactly (but every poke counts as an edit, so a tape recorded over the set before `run` is stale after it: record the tape inside `f`), and returns a `GradReport` with `checked`, `kinks`, `failures` and, for the first failing element, `slot`, `index`, `analytic` and `numeric`. A report with `checked == 0` is `ok()`: assert the count when it matters.
 
-## Adding an operator (part B)
+## Arithmetic, reductions and matrix products
 
-An operator is added without touching an existing variant or rule:
+`t.add`, `t.sub`, `t.mul` and `t.div` (`ps, a, b`) broadcast both operands as `TensorView.add` and the others do ([operators](operators.md#semantics)). `t.sum`, `t.mean` and `t.max` (`ps, x, axes, keep`) reduce over any list of distinct axes. `t.matmul(ps, a, b)` multiplies the last two axes and broadcasts the batch axes. Each forward call runs the operator of `operators.blood` on views of its operands, so a parameter or an earlier node is read where it is and never cloned. Every shape, axis, rank and size error of the operator arrives as `TapeError.Tensor { error }` (`Broadcast`, `Axis`, `Permutation`, `Range`, `Rank`, `Length`, `Oversized`) before anything is pushed, and an unknown `Var` is `UnknownVar`. No public call traps on bad input. The former `TapeError.Shape` is gone: compatible shapes of different rank or with a length of 1 now broadcast.
 
-1. Add one variant to `TapeOp`, naming its parents by `Var` and keeping attributes inline.
-2. Add one arm to the reachability `match` in `backward_with`, marking the parents live, and one arm to the backward `match`, which takes the node's gradient with `tape_take` and adds into `grads[parent.at]`.
-3. Write the forward function and the rule in a new file. A `priv fn T.f` method is visible to its own file only, so such a file uses `tape_check`, `tape_operand` and `tape_push` from `tape.blood`, as `tape_views.blood` does.
-4. Test the rule alone against hand values and with `GradCheck`, and add a case to the tied-weights comparison when it takes part in a branch.
+**Backward rules.** `g` is the gradient of the node and `s` the stretched axes.
+
+| Node | Rule |
+| --- | --- |
+| `add` | `a += unbroadcast(g)`, `b += unbroadcast(g)`. |
+| `sub` | `a += unbroadcast(g)`, `b -= unbroadcast(g)`. |
+| `mul` | `a += unbroadcast(g * b)`, `b += unbroadcast(g * a)`. |
+| `div` | `a += unbroadcast(g / b)`, `b -= unbroadcast(g * out / b)` where `out = a / b` is the node itself, so `-g*a/b^2` without a second saved tensor. |
+| `sum` | Every element of `x` receives the gradient of its group: `g` stretched over the reduced axes. |
+| `mean` | The same, with `g` divided by the group size (as in the forward value, in FP32). |
+| `max` | The gradient of a group is divided evenly between the elements equal to its maximum. |
+| `matmul` | `a += unbroadcast(g * b^T)`, `b += unbroadcast(a^T * g)`, with the last two axes transposed as views. |
+
+`unbroadcast(g)` for an operand is the sum of `g` over the axes its shape stretched (leading axes it lacks, and axes of length 1 against a longer one) and nothing else. It is the same operator `sum`, which accumulates in 64 bits. With no stretched axis `g` is added as it is. For a matmul it also sums the batch axes that one operand did not have, so a weight shared by a batch collects every batch.
+
+**Values the rules fix.**
+
+| Case | Result |
+| --- | --- |
+| Ties for the maximum | Each of the `k` tied elements receives `g/k`, as PyTorch `amax`. `0.0` and `-0.0` tie, `inf` ties with `inf`, `-inf` with `-inf`. The checker sees a tie as a kink: the share lies between the one-sided slopes 0 and 1. |
+| NaN in a maximum | A group with a NaN has the value NaN (as in the forward pass). Its NaN elements are the tied maxima and share the gradient. The other elements get 0. |
+| Empty reduced axis | `sum` and `mean` of nothing have no element in `x` to receive a gradient, so the gradient of `x` stays empty. The mean value is NaN. `max` of an empty axis is refused by the forward call with `Range` unless the result is empty too, when nothing is computed and nothing flows. |
+| Division by zero | IEEE 754 in the value and both gradients, never a trap. `a/0` is `±inf`. `da = g/b` is `±inf`, and `db = -g*out/b` is `±inf` or NaN (`0/0` gives NaN in the value, in `da` an infinity, in `db` NaN). A zero upstream gradient times an infinity is NaN. |
+| Empty tensors | Each rule works on an empty operand or result and writes nothing. A broadcast of a length-1 axis to 0 sums nothing and gives 0. |
+| Inner length 0 | The product is zeros of shape `[batch.., m, n]`. `da` has shape `[batch.., m, 0]` and `db` shape `[batch.., 0, n]`, both empty, so the gradients of both operands keep their shape and stay 0. |
+| Rank 0 | Allowed for arithmetic, `sum`, `mean` and `max` (with no axis, a copy). A scalar against `[2,2]` collects all four elements. `matmul` needs rank 2 or more. |
+
+**Guarantees of the tape.** Reachability and the stale-parameter check run over `Add`, `Sub`, `Mul`, `Div`, `Sum`, `Mean`, `Max` and `MatMul` parents as over any node, a bad seed is `SeedShape`, an unrecorded tape is `NotRecording`, and all of these are decided before the first gradient buffer exists (the tests count allocations). Nothing is written to the set until the end of the pass.
+
+**Memory.**
+
+| Cost | Amount |
+| --- | --- |
+| Per forward node | One tensor of the result (4 bytes per element) plus, when recording, one `TapeOp` (a few words, `Leaf` is the largest). No operand is copied, a stretched operand costs nothing, and an inference tape pushes no op. |
+| Backward pass | One zeroed gradient per live node (the size of its value), as before. Interior gradients are released after use. |
+| Temporaries of one rule | `add`, `sub`: none if no axis was stretched, otherwise the sum (the size of the operand). `mul`: none for equal shapes, otherwise one tensor of the result size. `div`: one or two of the result size. `sum`, `mean`: one of the size of `x`, which replaces its gradient, and one of the size of `g` for the mean. `max`: two of the size of `x` (the marks and their product) and two of the size of `g`. `matmul`: one of the product size per operand. All are freed when the rule ends, one rule at a time. |
+
+Transposed operands of matmul take the paths of [the operator table](operators.md#which-layout-takes-which-path): `g * b^T` reads both operands along the inner axis. `a^T * g` reads `g` along its rows.
+
+**Adding an operator.** 1. Add one variant to `TapeOp`. 2. Add its parents to the reachability `match` of `backward_with` and one arm to the backward `match`, which takes the node's gradient with `tape_take` and adds into `grads[parent.at]`. 3. Write the forward function and the rule in a new file. A `priv fn T.f` method is visible to its own file only, so such a file uses `tape_check`, `tape_operand` and `tape_push` and free `priv fn`s such as `tape_unbroadcast`, as `tape_views.blood` and `tape_ops.blood` do. 4. Test the rule alone against hand values and with `GradCheck`, and add a case to the tied-weights comparison when it takes part in a branch.
+
+**Scatter.** `tape_scatter`, which every view gradient passes through, walks the storage position with the layout steps instead of calling the checked `Layout.position` per element. The test compares it bit for bit with the checked walk on permuted, sliced, broadcast, rank 0, empty and rank 8 layouts.
+
+## Tests of the arithmetic nodes
+
+`tape_ops_tests.blood` checks each rule against `GradCheck` (67 cases at the default tolerance, none loosened) and against hand values. The cases cover rectangular, odd (5 by 1 by 3, 5 by 7 times 7 by 3), broadcast on both sides, transposed, batched (one operand batched, both batched with different batch shapes), rank 0, length 1 and empty shapes, every reduction with and without `keep`, and ties. A two-layer net (matmul, bias by broadcast, mean) with one weight in both layers is compared with the same net with two weights, and its gradient is the sum of the two. Refusals are shown to push nothing, allocate nothing and leave gradients zero, also for stale parameters and wrong seeds through the new nodes. Each rule was mutated by hand (a dropped operand, a sign, a swapped operand, no division by the group or the tie count, no unbroadcast of length-1 axes, a wrong scatter step, a parent missing from reachability) and a test fails for each.
 
 ## Views and the checker: tests
 
