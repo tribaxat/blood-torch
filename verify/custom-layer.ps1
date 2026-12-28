@@ -51,3 +51,5 @@ try {
     Pop-Location
     $env:Path,$env:BLOOD_CC,$env:LIB = $old
 }
+# The refused runs above leave a nonzero exit code, which the CI shell would report.
+exit 0
