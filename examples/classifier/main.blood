@@ -168,10 +168,13 @@ pub fn main() fails { bloodtorch.TensorError, bloodtorch.TapeError, bloodtorch.P
             if invalid != 0 { fail Outcome.DataNotValid { seed: invalid } }
             if failed != 0 { fail Outcome.SeedFailed { seed: failed } }
         } else if args[0] == "save" {
-            // save <seed> <hidden> <model> <logits>
+            // save <seed> <hidden> <model> <logits>; generator state 0 is a fixed point and 2^31-1 is its modulus
+            if args.len() != 5 { fail Outcome.BadArgs }
             let seed = std.num.parse_u64(args[1])?
+            let width = std.num.parse_u64(args[2])?
+            if seed == 0 || seed >= 2147483647 || width > 1024 { fail Outcome.BadArgs }
             let ps = bloodtorch.ParamSet.new()
-            let layers = build(mut ps,mlp(std.num.parse_u64(args[2])?),seed)?
+            let layers = build(mut ps,mlp(width),seed)?
             train(mut ps,layers,train_data)?
             let test_e = evaluate(ps,layers,test_data)?
             let bytes = logit_bytes(test_e)
@@ -180,6 +183,7 @@ pub fn main() fails { bloodtorch.TensorError, bloodtorch.TapeError, bloodtorch.P
             write_file(args[4],bytes)?
         } else if args[0] == "load" {
             // load <model> <logits>: another seed, so the values must come from the file
+            if args.len() != 3 { fail Outcome.BadArgs }
             let ps = bloodtorch.ParamSet.new()
             let layers = build(mut ps,mlp(32),999)?
             let before = ps.save()?

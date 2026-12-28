@@ -2,14 +2,14 @@
 
 This API is unreleased. It adds stable names to the `ParamSet` of the [reverse-mode tape](autograd.md). It saves and loads values as bytes (below). It does not freeze or optimize anything.
 
-``blood
+```blood
 let ps = bloodtorch.ParamSet.new()
 let w = ps.register("wte",bloodtorch.Tensor.zeros([4,3])?)?
 ps.name(w)?                // "wte"
 ps.find("wte")             // .Some(w)
 ps.ids()                   // every ParamId, in registration order
 ps.element_count()         // 12
-``
+```
 
 | Function | Contract |
 | --- | --- |

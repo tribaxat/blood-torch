@@ -48,17 +48,26 @@ try {
     $flipped = $good.Clone(); $flipped[0] = $flipped[0] -bxor 1
     [IO.File]::WriteAllBytes("$dir/flipped.bin",$flipped)
     [IO.File]::WriteAllBytes("$dir/short.bin",$good[0..($good.Length-4)])
+    $ver = $good.Clone(); $ver[4] = $ver[4] -bxor 1
+    [IO.File]::WriteAllBytes("$dir/version.bin",$ver)
+    [IO.File]::WriteAllBytes("$dir/long.bin",[byte[]]($good + [byte]0))
     $nan = $good.Clone(); $nan[$nan.Length-1] = 0x7f; $nan[$nan.Length-2] = 0xc0
     [IO.File]::WriteAllBytes("$dir/nan.bin",$nan)
     $three = (./classifier.exe save 101 16 narrow.bin narrow-logits.bin 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE) { throw "Narrow save failed: $three" }
-    foreach ($case in @(@('flipped.bin','Malformed'),@('short.bin','Malformed'),@('nan.bin','Malformed'),@('narrow.bin','Mismatch'))) {
+    foreach ($case in @(@('flipped.bin','Malformed'),@('short.bin','Malformed'),@('nan.bin','Malformed'),@('version.bin','Malformed'),@('long.bin','Malformed'),@('narrow.bin','Mismatch'))) {
         $out = (./classifier.exe load $case[0] logits.bin 2>&1 | Out-String).Trim()
         if ($LASTEXITCODE -eq 0) { throw "Process accepted $($case[0]): $out" }
         if ($out -notmatch "refused ParamBytesError\.$($case[1]).*parameters unchanged true") { throw "Not refused cleanly for $($case[0]): $out" }
         if ($out -match "^loaded") { throw "Process used a refused file $($case[0]): $out" }
         Write-Output "refused as expected: $($case[0]) ($($case[1]), parameters unchanged)"
     }
+    # A command line that is not well formed is a typed refusal, never a trap.
+    foreach ($bad in @(@(),@('load'),@('save'),@('save','0','32','a.bin','b.bin'),@('save','2147483647','32','a.bin','b.bin'),@('save','101','4096','a.bin','b.bin'))) {
+        $out = (./classifier.exe @bad 2>&1 | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -or $out -notmatch 'blood failure: classifier_demo.Outcome' -or $out -match 'trap') { throw "Bad arguments not refused cleanly ($($bad -join ' ')): $out" }
+    }
+    Write-Output "refused as expected: six malformed command lines"
     Write-Output "total $([int]$clock.Elapsed.TotalSeconds) s"
 } finally {
     Pop-Location
