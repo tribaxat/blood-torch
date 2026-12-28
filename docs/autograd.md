@@ -29,7 +29,7 @@ Operations take the `ParamSet` because a parameter leaf is read from the set, no
 
 | Topic | Contract |
 | --- | --- |
-| Recording | Opt-in per tape. A tape made with `false` computes values only. It keeps no ops, no stamps and no digests, `backward` returns `NotRecording`, and a parameter is copied in as a constant. Values stay until `clear`, so clear between inference calls. |
+| Recording | Opt-in per tape. A tape made with `false` computes values only. It keeps no ops, no stamps and no digests, `backward` returns `NotRecording`, and a parameter node reads the set like a recording one, so no weight is copied. Values stay until `clear`, so clear between inference calls. |
 | Seeds | `backward(mut ps, root)` seeds a root with exactly one element (any rank) with 1. Any other root gives `NonScalarRoot { len }`. `backward_with(mut ps, root, seed)` needs a seed of exactly the root shape, else `SeedShape`. |
 | Accumulation | `backward` adds into `ps.grad(id)`. It never clears. Two passes give twice the gradient. A parameter used in several places, or registered twice, sums all its branches into one gradient. |
 | Reset | `ps.zero_grad()` only. `step_sgd` does not clear either. |

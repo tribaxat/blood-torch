@@ -319,3 +319,38 @@ test "the edit count follows every write path" {
     c.set([0],5.0)
     assert c.edits() == 3 && t.edits() == 2
 }
+
+test "inference does not copy a parameter" {
+    let ps = ParamSet.new()
+    let w = ps.add(Tensor.zeros([65536])?)?
+    let off = GradTape.new(false)
+    let b0 = std.perf.heap_bytes()
+    let _ = off.param(ps,w)?
+    let cheap = std.perf.heap_bytes()-b0
+    // Positive control: a tensor of the same size shows in the counter.
+    let b1 = std.perf.heap_bytes()
+    let c = Tensor.zeros([65536])?
+    assert c.at([0]) == 0.0
+    let copied = std.perf.heap_bytes()-b1
+    assert copied >= 262144 && cheap < 4096
+    // The node reads the set, so a later edit shows through.
+    ps.set(w,[7],2.0)
+    assert off.value(ps,Var { at: 0 }).at([7]) == 2.0
+}
+
+test "a smaller set than the leaf was recorded against is refused" {
+    let ps = ParamSet.new()
+    let w = ps.add(scalar(3.0)?)?
+    let empty = ParamSet.new()
+    for rec in [true,false] {
+        let t = GradTape.new(rec)
+        let x = t.param(ps,w)?
+        let n = t.len()
+        let fwd: Option<TapeError> = try { let _ = t.add(empty,x,x)?; Option.None } catch { e => .Some(e) }
+        assert fwd == Option.Some(TapeError.UnknownParam) && t.len() == n
+        if rec {
+            let bwd: Option<TapeError> = try { t.backward(mut empty,x)?; Option.None } catch { e => .Some(e) }
+            assert bwd == Option.Some(TapeError.UnknownParam)
+        }
+    }
+}
