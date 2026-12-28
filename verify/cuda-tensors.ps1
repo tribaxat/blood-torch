@@ -22,7 +22,9 @@ $cudaRoot = $found.Path
 $load = @(1..4 | ForEach-Object { Start-Sleep -Milliseconds 250; [int](& nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits) })
 if (($load | Measure-Object -Maximum).Maximum -ge 40) { throw "The GPU is busy (utilization $($load -join ',')%). Run this check alone: free memory is part of it." }
 . "$root/scripts/windows.ps1"
-$busy = @(& nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader)
++
++$busy = @(& nvidia-smi --query-compute-apps=process_name --format=csv,noheader | ForEach-Object { Split-Path -Leaf $_.Trim() })
+$busy = @(& nvidia-smi --query-compute-apps=process_name --format=csv,noheader | ForEach-Object { Split-Path -Leaf $_.Trim() })
 $old = $env:Path,$env:LIB,$env:BLOOD_CC
 $dir = (New-Item -ItemType Directory -Path "$root/runs/cuda-tensors-$([guid]::NewGuid().ToString('n'))").FullName
 Write-Host "Results in runs/$(Split-Path $dir -Leaf)"

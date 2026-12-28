@@ -45,7 +45,8 @@ $meta = [ordered]@{
     gpu = ($gpu -join ';')
     gpu_columns = 'name, driver_version, memory.total, memory.used, compute_cap, clocks.sm, clocks.max.sm, power.draw, temperature.gpu'
     gpu_load_before = $load
-    other_compute_processes_before = @(& nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader)
+    # A count only: names and paths of other programs are private to the machine.
+    other_compute_processes_before = @(& nvidia-smi --query-compute-apps=pid --format=csv,noheader).Count
     cuda_toolkit = (Split-Path $cudaRoot -Leaf)
     blood = ((& "$root/.tools/bin/blood.exe" --version) -join ' ')
     clang = ((& "$root/.tools/llvm/bin/clang-23.exe" --version) | Select-Object -First 1)

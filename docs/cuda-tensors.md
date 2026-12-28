@@ -139,7 +139,7 @@ Verified on one RTX 3090 (sm_86), driver 621.14, CUDA 13 toolchain, device index
 
 Unverified:
 
-- Any timing. The benchmark script was run once to prove that it works and its numbers are not published.
+- Timing beyond one run. One run on a quiet machine is recorded in [benchmarks/cuda-tensors](../benchmarks/cuda-tensors/README.md). At the large size the device backward was about 8 times as fast as the CPU tape. At the small size it was about 3 times as slow, because every device call waits for its kernel.
 - Writes past the end of a result. The driver pads allocations, so a one-element overrun is invisible to this check. It needs `compute-sanitizer`, which the toolkit here lacks.
 - The busy-GPU refusal of the scripts: it was not triggered.
 - Any other GPU, driver or device index other than 0 and the missing device 1.
