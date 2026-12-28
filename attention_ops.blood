@@ -70,7 +70,7 @@ priv fn attn_angles(time: u64, head: u64) -> Vec<f32> {
 // Rotates the adjacent channel pairs (2j, 2j+1) inside each group of `head` channels of the
 // last axis by the angle of the position, the index along the axis before it. x is [.., time, channels],
 // and head is an even divisor of channels. The result is x with a = a*c - b*s, b = a*s + b*c.
-// Anything else is Rank (fewer than 2 axes) or Length { expected: head, actual: channels }, before allocation.
+// Anything else (an empty last axis too) is Rank (fewer than 2 axes) or Length { expected: head, actual: channels }, before allocation.
 fn GradTape.rotary(mut t: GradTape, ps: ParamSet, x: Var, head: u64) -> Var fails { TapeError } {
     tape_check(t,ps,x)?
     let out = {
@@ -78,7 +78,7 @@ fn GradTape.rotary(mut t: GradTape, ps: ParamSet, x: Var, head: u64) -> Var fail
         let l = v.layout()
         if l.rank < 2 { fail TapeError.Tensor { error: TensorError.Rank { rank: l.rank } } }
         let c = l.dims[l.rank-1]
-        if head == 0 || head%2 != 0 || c%head != 0 { fail TapeError.Tensor { error: TensorError.Length { expected: head, actual: c } } }
+        if head == 0 || head%2 != 0 || c == 0 || c%head != 0 { fail TapeError.Tensor { error: TensorError.Length { expected: head, actual: c } } }
         let o = tape_zeros(l.shape())?
         attn_rotate(mut o.values_mut(),v.values(),l.dims[l.rank-2],c,head,false)
         o

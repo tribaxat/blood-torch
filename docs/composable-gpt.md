@@ -95,7 +95,7 @@ Committed in the first lines of `gpt_tape_tests.blood` before any comparison ran
 | Future-token isolation, inference against recording | exact | A masked probability is exactly 0 |
 | Hand values | 1e-6 | |
 
-The tests pass with a wide margin for the gradients and moments (about 1e-6 against 1e-4 in the cases run) and about half of the bound for the largest logit difference seen (after the second free-running update). The weight difference is about 1% of `rate` per update, from the sensitivity above. The comparison uses scaled `GPT.init` weights (times 8, gains and shifts moved off 1 and 0) so that attention is not uniform, and the gradient norm is above the clip limit 1 in every case, so the clipped update is the one compared.
+The tests pass with a wide margin for the gradients and moments (about 1e-6 against 1e-4 in the cases run) and about half of the bound for the largest logit difference seen (after the second free-running update). The weight difference is about 1% of `rate` per update in these shapes, from the sensitivity above. The weight bound is a property of the committed shapes, not a general one: a probe with 3 layers, width 96 and a context of 9 had gradients within 4e-6 of the largest, yet a first-update weight difference of 8.5% of `rate`, because AdamW's step is close to a sign for gradients near zero. That bound is not a model error and is not loosened here; it is the weakest of the bounds. The compared contexts are 8 or less (a probe with a context of 128, two layers, width 64 and two rows passed all bounds but is not a committed test). The comparison uses scaled `GPT.init` weights (times 8, gains and shifts moved off 1 and 0) so that attention is not uniform, and the gradient norm is above the clip limit 1 in every case, so the clipped update is the one compared.
 
 ## Checks
 
@@ -109,7 +109,7 @@ pwsh -NoProfile -File verify/tensor.ps1
 
 ## Measuring
 
-[`verify/gpt-benchmark.ps1`](../verify/gpt-benchmark.ps1) times one update of both trainers on one thread, the same weights, ids and targets, with two warm-up windows and five sample windows per case, the order within a window pair alternating. Before any timing it compares the first update and stops if the loss or a gradient differs beyond the bounds above. It records input hashes, source hashes, raw windows, bytes and calls requested from the heap by one warm update, and the peak resident size of one process per trainer. It is not run in CI. This document gives no timing: measure on a quiet machine.
+[`verify/gpt-benchmark.ps1`](../verify/gpt-benchmark.ps1) times one update of both trainers on one thread, the same weights, ids and targets, with two warm-up windows and five sample windows per case, the order within a window pair alternating. Before any timing it compares the first update and stops if the loss differs by more than 1e-5, any gradient by more than 1e-4 of the largest gradient of the whole model (looser than the per-parameter bound of the tests), or the weights differ by as much as the largest weight (a coarse sanity check only; the tests hold the weight bound). It records input hashes, source hashes, raw windows, bytes and calls requested from the heap by one warm update, and the peak resident size of one process per trainer. It is not run in CI. This document gives no timing: measure on a quiet machine.
 
 ## Where the composed update is still slower or larger
 

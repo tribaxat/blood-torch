@@ -14,7 +14,7 @@ namespace gpt_bench
 // GptTape.loss, backward, Optimizer.step and zero_grad. Both start from the same weights,
 // read the same ids and targets and use rate 0.003, decay 0.05, beta2 0.95 and clip 1.
 // Before any timing the first update of both is compared: loss within 1e-5, every gradient within 1e-4
-// of the largest gradient, weights within 0.05*rate (the tolerances of gpt_tape_tests.blood, one bound over all parameters).
+// of the largest gradient, weights within the largest weight (coarse).
 
 const WARMUPS: u64 = 2
 const WINDOWS: u64 = 5

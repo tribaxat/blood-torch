@@ -159,12 +159,14 @@ test "rotary passes GradCheck with an input used twice and refuses bad heads fir
     let t = GradTape.new(true)
     let x = t.input(gt_fill([2,3,4],1)?)
     let vec = t.input(gt_fill([4],1)?)
+    let empty_c = t.input(Tensor.zeros([3,0])?)
     let n = t.len()
     let c0 = std.perf.heap_allocs()
     assert gt_refuse_rotary(mut t,ps,vec,2) == Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 1 } })
     assert gt_refuse_rotary(mut t,ps,x,0) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 0, actual: 4 } })
     assert gt_refuse_rotary(mut t,ps,x,3) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 3, actual: 4 } })
     assert gt_refuse_rotary(mut t,ps,x,8) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 8, actual: 4 } })
+    assert gt_refuse_rotary(mut t,ps,empty_c,2) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 2, actual: 0 } })
     assert gt_refuse_rotary(mut t,ps,Var { at: 99 },2) == Option.Some(TapeError.UnknownVar)
     assert std.perf.heap_allocs() == c0 && t.len() == n && t.ops() == n
     let ok = t.rotary(ps,x,4)?
