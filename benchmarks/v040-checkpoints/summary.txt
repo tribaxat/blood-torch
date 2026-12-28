@@ -1,1 +1,1 @@
-tag=v0.4.0 commit=78e945f70a8cfef61e4a02e851f8f205cb92520f current=82d12d8de4ccea10cfe46c977e705d1472ce23e8 clean=True checks=30 mismatches=0
+tag=v0.4.0 commit=78e945f70a8cfef61e4a02e851f8f205cb92520f current=ad3d05fea556a0916b37f96fe7da4e489c72a2f7 clean=True checks=30 mismatches=0
