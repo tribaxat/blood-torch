@@ -8,6 +8,7 @@
 - [#26](https://github.com/tribaxat/blood-torch/issues/26) added [tensor operators](docs/operators.md): broadcasting `add`, `sub`, `mul` and `div`, `sum`, `mean` and `max` over chosen axes, and batched `matmul` on contiguous and strided views. [Measurements](benchmarks/operators/README.md) compare them with plain loops. The specialized GPT kernels are unchanged.
 - [#28](https://github.com/tribaxat/blood-torch/issues/28) made views, broadcasting arithmetic, reductions and `matmul` [differentiable on the tape](docs/autograd.md#arithmetic-reductions-and-matrix-products) and added `GradCheck`, a finite-difference gradient checker. Constants get no gradient.
 - [#30](https://github.com/tribaxat/blood-torch/issues/30) added [stable parameter names](docs/parameters.md) and [SGD and AdamW optimizers](docs/optimizers.md) with clipping, decay, frozen entries and a step-based schedule. Their state is saved in a new versioned byte format. A refused update changes nothing.
+- [#29](https://github.com/tribaxat/blood-torch/issues/29) added [layers and losses](docs/layers.md): linear, embedding and layer normalization layers with named parameters, ReLU, GELU and cross-entropy on integer labels. `ParamSet.load_from` refuses a set with other names or shapes and changes nothing.
 
 ## [0.4.0](https://github.com/tribaxat/blood-torch/tree/v0.4.0) — 2026-12-28
 
