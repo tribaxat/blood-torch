@@ -25,6 +25,8 @@ The [worker protocol](runtime/README.md#batch-geometry) supports explicit row co
 
 A [9,946,560-parameter pilot](benchmarks/pilot/README.md) trained for 32 updates on one RTX 3090, resumed from a checkpoint and reloaded the exported model. The report includes the initial failed check and the repeat from a clean clone.
 
+Other opt-in features on main include [masked accumulation](docs/accumulation.md), [bounded streaming](docs/stream.md), [wider vocabularies](benchmarks/vocabulary/README.md), [longer contexts](docs/attention.md), [mixed-precision products](docs/precision.md) and [cached CUDA decoding](docs/decode.md). Check the individual limits before combining features.
+
 ## Training on your own data
 
 Build the CPU worker after the [quick start](#quick-start) with `pwsh -File runtime/build.ps1`. Send JSON lines on standard input to control each update. A [CUDA library example](runtime/README.md#in-process-cuda-api) shows how to call the GPU directly from Blood.

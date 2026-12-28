@@ -1,0 +1,19 @@
+   Creating library cublas.lib and object cublas.exp
+ok: check
+ok: built cuda_example.main -> demo.exe
+GPU library loss 5.5973897 -> 5.2015023, restored 5.2014937
+BloodTorch device=NVIDIA GeForce RTX 3090 size=small parameters=116544 batch=16 context=128 vocab=257 memory=false fp32 seed=42
+workspace_bytes=58562304 generated_kernels=48
+cpu_loss=5.559721 gpu_loss=5.5597224 cpu_norm=3.934689 gpu_norm=3.93469 max_grad_diff=4.7683716e-7 max_weight_diff=1.7501414e-5
+BloodTorch device=NVIDIA GeForce RTX 3090 size=medium parameters=826240 batch=16 context=128 vocab=257 memory=false fp32 seed=42
+workspace_bytes=223009536 generated_kernels=88
+cpu_loss=5.5635395 gpu_loss=5.5635395 cpu_norm=9.914587 gpu_norm=9.914589 max_grad_diff=8.34465e-7 max_weight_diff=6.5885484e-5
+BloodTorch device=NVIDIA GeForce RTX 3090 size=large parameters=2718912 batch=16 context=128 vocab=257 memory=false fp32 seed=42
+workspace_bytes=507047680 generated_kernels=128
+cpu_loss=5.481331 gpu_loss=5.481331 cpu_norm=13.679024 gpu_norm=13.679026 max_grad_diff=4.7683716e-7 max_weight_diff=6.5725995e-5
+BloodTorch device=NVIDIA GeForce RTX 3090 size=small parameters=150336 batch=8 context=256 vocab=768 memory=true fp32 seed=42
+workspace_bytes=81942272 generated_kernels=54
+cpu_loss=6.6567984 gpu_loss=6.656803 cpu_norm=0.65616035 gpu_norm=0.65616035 max_grad_diff=1.2479722e-7 max_weight_diff=4.2396598e-5
+BloodTorch device=NVIDIA GeForce RTX 3090 size=small parameters=166720 batch=4 context=512 vocab=1024 memory=true fp32 seed=42
+workspace_bytes=107435776 generated_kernels=54
+cpu_loss=6.9389887 gpu_loss=6.93898 cpu_norm=0.5640324 gpu_norm=0.5640324 max_grad_diff=7.636845e-8 max_weight_diff=1.532305e-5

@@ -32,7 +32,7 @@ try {
     & "$root/gpu/run.ps1" check-underflow
     $window = @(0..128 | ForEach-Object { ($_*17+$_*$_+42)%61+64 })
     $step = @{op='step';windows=$window;rate=0.002}
-    $begin = @{op='begin';targets=256;rate=0.002}
+    $begin = @{op='begin';targets=256;rate=0.002;ema=0.25}
     $part = @{op='micro';windows=$window}
     foreach ($mode in 'fp32','bf16','fp16') {
         $expected = if ($mode -eq 'fp32') { 0 } else { 12 }
@@ -58,13 +58,15 @@ try {
     # Force overflow both with a random draw and a partial explicit update.
     # The saved file includes weights, moments, RNG, EMA (when present) and step.
     $open.loss_scale = 1073741824
+    $open.base = "$dir/fp16.btr"
+    $open.resume = $true
     $a = @{op='save';path="$dir/a.btr";resume=$true;versioned=$true}
     $b = @{op='save';path="$dir/b.btr";resume=$true;versioned=$true}
     $r = Invoke-Session @($open,$a,@{op='step';ema=0.3},$begin,$part,$b)
     foreach ($i in 2,4) {
-        if ($r[$i].step -ne 0 -or !$r[$i].skipped -or $r[$i].error -ne 'nonfinite_update') { throw 'Unsafe commit' }
+        if ($r[$i].step -ne 1 -or !$r[$i].skipped -or $r[$i].error -ne 'nonfinite_update') { throw 'Unsafe commit' }
     }
     $hash = (Get-FileHash $a.path).Hash
-    if ($hash -ne (Get-FileHash $b.path).Hash) { throw 'Overflow changed checkpoint' }
-    Write-Output "fp16 size=1x32 rows=1 context=128 scale=1073741824 skipped=2 step=0 unchanged_sha256=$hash"
+    if ($hash -ne (Get-FileHash $b.path).Hash -or $hash -ne (Get-FileHash $open.base).Hash) { throw 'Overflow changed checkpoint' }
+    Write-Output "fp16 size=1x32 rows=1 context=128 scale=1073741824 skipped=2 step=1 unchanged_sha256=$hash"
 } finally { $env:Path=$old }
