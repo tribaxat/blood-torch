@@ -181,6 +181,13 @@ test "indexed BPE follows the reference on ties, overlaps, Unicode and document 
         true
     } catch { std.Malformed { .. } => false, }
     assert !bad
+    let external = Tokenizer.from_pairs(t.merges,true)?
+    assert !t.same_as(external)
+    let accepted = try {
+        let _ = TrainingState.new("1x32",move external,false,42)?
+        true
+    } catch { std.Malformed { .. } => false, }
+    assert !accepted
     let pair = Merge { left: 97, right: 97 }
     assert !accepts_merges([pair,pair])
     assert !accepts_merges([Merge { left: 256, right: 97 }])
@@ -219,6 +226,23 @@ test "wide cross entropy and sampling agree with a shifted two-level distributio
             let logits = sample.clone()
             assert draw_token(mut logits,0,n,1.0,mut rng) == expected
         }
+    }
+}
+
+test "rank four and recall readouts accept the last vocabulary ID" {
+    let g = GPT { layers: 1, width: 32, vocab: 32768 }
+    let ids = [256u64,32767,65,32767]
+    let targets = [32767u64,65,32767,66]
+    let h = Vec.filled<f32>(4*g.width,1.0)
+    for recall in [false,true] {
+        let a = Adapter.new(g,recall,42)
+        let logits = zeros(4*g.vocab)
+        a.apply(ids,4,h,mut logits)
+        let loss = weighted_loss(mut logits,targets,[0.25,0.25,0.25,0.25],g.vocab)
+        assert std.f32.abs(loss-std.f32.ln(32768.0)) < 0.000001
+        let grad = a.backward(ids,4,h,logits)
+        assert std.f32.abs(grad[4*(g.width+32767)]) > 0.00001
+        if recall { assert std.f32.abs(grad[grad.len()-1]) > 0.00001 }
     }
 }
 

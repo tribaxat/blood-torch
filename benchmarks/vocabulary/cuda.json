@@ -1,0 +1,22 @@
+{
+  "revision": "9d9acbb76478ef862e2adadcdb70614fd15f06de",
+  "dirty": false,
+  "worker_sha256": "09E46DC428D2D653C8B632165E11A65513FCFA729B13061469F595FFC71CB26A",
+  "blood": "blood 0.0.25 (#02fef4fd, store vintage #e480e909)",
+  "device": "cuda",
+  "cpu": "AMD Ryzen 7 5700X 8-Core Processor",
+  "train_sha256": "371AA9B992DA149A7C2FCECE2E1B00B6859A1E4129BE00C9352921C459631A9F",
+  "train_copies": 2,
+  "train_utf8_bytes": 700000,
+  "held_sha256": "CD1D0D8341EA278210D6E5E299A5A003BC6EAFC1F7770D3C425054E2D09FB797",
+  "held_utf8_bytes": 102,
+  "seed": 42,
+  "rate": 0.002,
+  "size": "1x32",
+  "rows": 1,
+  "context": 128,
+  "workers": 1,
+  "dtype": "fp32",
+  "memory": false,
+  "gpu": "NVIDIA GeForce RTX 3090, 621.14, 24576 MiB"
+}

@@ -86,7 +86,9 @@ fn TrainingState.new(size: str, move tok: Tokenizer, memory: bool, seed: u64) ->
 
 fn TrainingState.configured(g: GPT, move tok: Tokenizer, seed: u64) -> TrainingState fails { std.Malformed } {
     if seed == 0 || seed >= 2147483647 { fail std.Malformed { at: seed } }
-    if g.vocab != tok.vocab() { fail std.Malformed { at: g.vocab } }
+    // Trainable snapshots store native byte-BPE only. An external
+    // tokenizer uses different word boundaries even for identical ranks.
+    if tok.external || g.vocab != tok.vocab() { fail std.Malformed { at: g.vocab } }
     let _ = g.validate(128,false)?
     TrainingState { g, tok, average: Vec.new<f32>(), p: g.init(seed), opt: AdamW.new(g.count()), rng: Random { state: seed } }
 }
