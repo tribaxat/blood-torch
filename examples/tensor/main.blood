@@ -1,0 +1,30 @@
+namespace tensor_demo
+
+// Allocate, alias, copy and release CPU tensors, then try requests that
+// must be refused before any storage exists.
+fn refusal(shape: [u64], spec: bloodtorch.TensorSpec) -> str {
+    try {
+        let _ = bloodtorch.Tensor.allocate(shape,spec)?
+        "accepted"
+    } catch { e => "$e" }
+}
+
+pub fn main() fails { bloodtorch.TensorError, std.sys.IoError } {
+    provide { std.sys.Host } {
+        let a = bloodtorch.Tensor.zeros([2,3])?
+        a.set([1,2],5.0)
+        let b = a.clone()
+        a.set([1,2],9.0)
+        let alias = a.view()
+        std.sys.Stdio.write_out("owner ${a.at([1,2])}, alias ${alias.at([1,2])}, copy ${b.at([1,2])}\n")?
+        assert alias.at([1,2]) == 9.0 && b.at([1,2]) == 5.0
+        bloodtorch.Tensor.release(move a)
+        assert b.at([1,2]) == 5.0
+        let before = std.perf.heap_allocs()
+        let huge = bloodtorch.Layout.new([std.u64.MAX,2],.F32) ?? bloodtorch.Layout.new([],.F32)?
+        assert huge.rank() == 0 && std.perf.heap_allocs() == before
+        std.sys.Stdio.write_out("oversized: ${refusal([std.u64.MAX,2],bloodtorch.TensorSpec {})}\n")?
+        std.sys.Stdio.write_out("dtype: ${refusal([2],bloodtorch.TensorSpec { dtype: .F16 })}\n")?
+        std.sys.Stdio.write_out("device: ${refusal([2],bloodtorch.TensorSpec { device: .Cuda { index: 0 } })}\n")?
+    }
+}

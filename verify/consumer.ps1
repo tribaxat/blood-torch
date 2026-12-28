@@ -21,6 +21,11 @@ try {
     blood check
     blood build demo.main --release -o demo.exe
     ./demo.exe
+    Copy-Item "$root/examples/tensor/main.blood" . -Force
+    (Get-Content package.blood -Raw).Replace('"demo.main"','"tensor_demo.main"') | Set-Content package.blood -Encoding ascii
+    blood check
+    blood build tensor_demo.main --release -o tensor.exe
+    ./tensor.exe
 } finally {
     Pop-Location
     $env:Path,$env:BLOOD_CC,$env:LIB = $old

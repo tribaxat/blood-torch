@@ -1,0 +1,89 @@
+namespace bloodtorch
+
+priv fn shape_error(shape: [u64], spec: TensorSpec) -> Option<TensorError> {
+    try {
+        let _ = Tensor.allocate(shape,spec)?
+        Option.None
+    } catch { e => .Some(e) }
+}
+
+test "tensor layout covers scalars, empty axes and row-major strides" {
+    let s = Tensor.zeros([])?
+    assert s.layout().rank() == 0 && s.layout().len() == 1 && s.at([]) == 0.0
+    let e = Tensor.zeros([2,0,3])?
+    assert e.layout().rank() == 3 && e.layout().len() == 0 && e.values().len() == 0
+    assert e.layout().strides()[0] == 3 && e.layout().strides()[1] == 3 && e.layout().strides()[2] == 1
+    let t = Tensor.zeros([2,3,4])?
+    let l = t.layout()
+    assert l.len() == 24 && l.offset() == 0
+    assert l.strides()[0] == 12 && l.strides()[1] == 4 && l.strides()[2] == 1
+    assert l.shape()[0] == 2 && l.shape()[2] == 4
+    assert l.position([1,2,3]) == 23
+    assert t.dtype() == .F32 && t.device() == .Cpu
+    assert Tensor.zeros([1,1,1,1,1,1,1,1])?.layout().len() == 1
+}
+
+test "tensor copies are independent and views alias their owner" {
+    let a = Tensor.from_vec(Vec.filled<f32>(6,1.0),[2,3])?
+    let b = a.clone()
+    let c = a.to(.Cpu)?
+    a.set([1,2],7.0)
+    let before = std.perf.heap_allocs()
+    let v = a.view()
+    assert v.at([1,2]) == a.values()[5] && std.perf.heap_allocs() == before
+    let d = a.clone()
+    assert std.perf.heap_allocs() > before && d.at([1,2]) == 7.0
+    assert v.at([1,2]) == 7.0 && v.at([0,0]) == 1.0 && v.layout().len() == 6
+    assert b.at([1,2]) == 1.0 && c.at([1,2]) == 1.0
+    let w = a.values_mut()
+    w[0] = 3.0
+    assert a.at([0,0]) == 3.0 && b.at([0,0]) == 1.0
+    Tensor.release(move a)
+    assert b.at([1,2]) == 1.0
+}
+
+test "adopting a vector keeps its allocation" {
+    let data = Vec.filled<f32>(1024,2.0)
+    let before = std.perf.heap_allocs()
+    let t = Tensor.from_vec(move data,[32,32])?
+    assert std.perf.heap_allocs() == before
+    assert t.at([31,31]) == 2.0
+}
+
+test "tensor refusals happen before any allocation" {
+    let half: u64 = 4294967296
+    let before = std.perf.heap_allocs()
+    let huge = shape_error([std.u64.MAX],TensorSpec {})
+    let product = shape_error([half,half],TensorSpec {})
+    let hidden = shape_error([0,half,half],TensorSpec {})
+    let limit = shape_error([1073741825],TensorSpec {})
+    let rank = shape_error([1,1,1,1,1,1,1,1,1],TensorSpec {})
+    let dtype = shape_error([2],TensorSpec { dtype: .BF16 })
+    let device = shape_error([2],TensorSpec { device: .Cuda { index: 0 } })
+    assert std.perf.heap_allocs() == before
+    for e in [huge,product,hidden,limit] { assert e == Option.Some(TensorError.Oversized) }
+    assert rank == Option.Some(TensorError.Rank { rank: 9 })
+    assert dtype == Option.Some(TensorError.UnsupportedDType { dtype: .BF16 })
+    assert device == Option.Some(TensorError.UnavailableDevice { device: .Cuda { index: 0 } })
+    // Dtype, device, shape is the documented order when several are wrong.
+    let both = TensorSpec { dtype: .I64, device: .Cuda { index: 0 } }
+    assert shape_error([std.u64.MAX],both) == Option.Some(TensorError.UnsupportedDType { dtype: .I64 })
+    assert shape_error([std.u64.MAX],TensorSpec { device: .Cuda { index: 0 } }) == Option.Some(TensorError.UnavailableDevice { device: .Cuda { index: 0 } })
+    assert DType.F32.bytes() == 4 && DType.BF16.bytes() == 2 && DType.F16.bytes() == 2 && DType.I64.bytes() == 8
+    // Control: the counter does see an accepted tensor.
+    assert shape_error([2],TensorSpec {}) == Option.None
+    assert std.perf.heap_allocs() > before
+    // Exactly at the limit is a valid layout. Do not allocate 4 GiB here.
+    assert Layout.new([1073741824],.F32)?.len() == 1073741824
+    assert Layout.new([536870912],.I64)?.len() == 536870912
+}
+
+test "wrong data lengths and unavailable transfers are refused" {
+    let length: Option<TensorError> = try { let _ = Tensor.from_vec(Vec.filled<f32>(5,0.0),[2,3])?; Option.None } catch { e => .Some(e) }
+    assert length == Option.Some(TensorError.Length { expected: 6, actual: 5 })
+    let t = Tensor.zeros([64])?
+    let before = std.perf.heap_allocs()
+    let moved: Option<TensorError> = try { let _ = t.to(.Cuda { index: 1 })?; Option.None } catch { e => .Some(e) }
+    assert std.perf.heap_allocs() == before
+    assert moved == Option.Some(TensorError.UnavailableDevice { device: .Cuda { index: 1 } })
+}

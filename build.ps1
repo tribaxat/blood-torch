@@ -26,6 +26,10 @@ try {
         if ($LASTEXITCODE) { throw 'Library example build failed' }
         & "$PSScriptRoot\runs\one-step.exe"
         if ($LASTEXITCODE) { throw 'Library example failed' }
+        & $blood build tensor_demo.main --release -o runs/tensor.exe
+        if ($LASTEXITCODE) { throw 'Tensor example build failed' }
+        & "$PSScriptRoot\runs\tensor.exe"
+        if ($LASTEXITCODE) { throw 'Tensor example failed' }
     }
 } finally {
     Pop-Location

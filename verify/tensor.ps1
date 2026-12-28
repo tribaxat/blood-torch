@@ -1,0 +1,70 @@
+#Requires -Version 7.4
+# Build the tensor example in a fresh workspace and require the compiler to
+# reject unsafe aliasing with the expected diagnostic.
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+. "$root/scripts/windows.ps1"
+$old = $env:Path,$env:BLOOD_CC,$env:LIB
+$dir = New-Item -ItemType Directory -Path "$root/runs/tensor-$([guid]::NewGuid().ToString('n'))"
+New-Item -ItemType Directory -Path "$dir/lib","$dir/app" | Out-Null
+Get-ChildItem "$root/*.blood" -File | Where-Object { $_.Name -ne 'workspace.blood' -and $_.Name -notmatch '^checks|_tests' } | Copy-Item -Destination "$dir/lib"
+'Workspace { members: ["lib","app"] }' | Set-Content "$dir/workspace.blood" -Encoding ascii
+'Package { name: "tensor_demo", entry: "tensor_demo.main", deps: [Dep { name: "bloodtorch", source: .Path { path: "../lib" }, caps: [.Scheduler] }] }' | Set-Content "$dir/app/package.blood" -Encoding ascii
+$cases = [ordered]@{
+    'write under a live view' = 'live_view', 'let v = t.view()
+        t.set([0],1.0)
+        assert v.at([0]) == 0.0'
+    'release under a live view' = 'live_view', 'let v = t.view()
+        bloodtorch.Tensor.release(move t)
+        assert v.at([0]) == 0.0'
+    'use after release' = 'use_after_move', 'bloodtorch.Tensor.release(move t)
+        assert t.at([0]) == 0.0'
+    'replace private storage' = 'sealed_field_write', 't.data = Vec.new<f32>()'
+    'construct from raw fields' = 'privacy_violation', 'let u = bloodtorch.Tensor { data: Vec.new<f32>(), layout: t.layout() }
+        assert u.at([0]) == 0.0'
+}
+Push-Location $dir
+try {
+    $env:Path = "$root/.tools/bin;$root/.tools/llvm/bin;$env:WINDIR/System32;$env:WINDIR"
+    $env:BLOOD_CC = "$root/.tools/llvm/bin/clang-23.exe"
+    $env:LIB = "$msvc\lib\x64;$sdk\ucrt\x64;$sdk\um\x64;$env:LIB"
+    if (Get-Command python,python3,py -ErrorAction SilentlyContinue) { throw 'Python is on the restricted path' }
+    Copy-Item "$root/examples/tensor/main.blood" app/main.blood
+    blood check
+    if ($LASTEXITCODE) { throw 'Fresh check failed' }
+    blood build tensor_demo.main --release -o tensor.exe
+    if ($LASTEXITCODE) { throw 'Fresh build failed' }
+    ./tensor.exe
+    if ($LASTEXITCODE) { throw 'Fresh example failed' }
+    foreach ($name in $cases.Keys) {
+        $code,$body = $cases[$name]
+        @"
+namespace tensor_demo
+pub fn main() fails { bloodtorch.TensorError } {
+    let t = bloodtorch.Tensor.zeros([4])?
+        $body
+}
+"@ | Set-Content app/main.blood -Encoding ascii
+        $out = (blood check 2>&1 | Out-String)
+        if ($LASTEXITCODE -eq 0) { throw "Compiler accepted: $name" }
+        if ($out -notmatch "rejected $code\b") { throw "Wrong diagnostic for ${name}: $out" }
+        Write-Output "rejected as expected: $name ($([regex]::Match($out,'rejected (\w+)').Groups[1].Value))"
+    }
+    foreach ($index in '[4]','[0,0]','[]') {
+        @"
+namespace tensor_demo
+pub fn main() fails { bloodtorch.TensorError } {
+    let t = bloodtorch.Tensor.zeros([4])?
+    t.set($index,1.0)
+}
+"@ | Set-Content app/main.blood -Encoding ascii
+        blood build tensor_demo.main --release -o trap.exe | Out-Null
+        if ($LASTEXITCODE) { throw "Trap fixture did not build for $index" }
+        $out = (./trap.exe 2>&1 | Out-String).Trim()
+        if ($LASTEXITCODE -ne 101) { throw "Index $index exited with ${LASTEXITCODE}: $out" }
+        Write-Output "trapped as expected: index $index"
+    }
+} finally {
+    Pop-Location
+    $env:Path,$env:BLOOD_CC,$env:LIB = $old
+}

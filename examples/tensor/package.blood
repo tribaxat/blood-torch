@@ -1,0 +1,5 @@
+Package {
+    name: "tensor_demo"
+    entry: "tensor_demo.main"
+    deps: [Dep { name: "bloodtorch", source: .Path { path: "../.." } }]
+}

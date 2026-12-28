@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- [#24](https://github.com/tribaxat/blood-torch/issues/24) added [CPU tensor storage](docs/tensor.md) with checked shapes, single ownership and compiler-checked read-only views. Only FP32 on the CPU can be allocated. Existing APIs and file formats are unchanged.
+
 ## [0.4.0](https://github.com/tribaxat/blood-torch/tree/v0.4.0) — 2026-12-28
 
 [Verification and migration](docs/release-0.4.0.md) · [Changes since v0.3.1](https://github.com/tribaxat/blood-torch/compare/v0.3.1...v0.4.0)

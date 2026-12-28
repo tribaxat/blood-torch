@@ -6,15 +6,16 @@ Facts that depend on the toolchain or layout. Agent guides point here instead of
 
 | Path | Purpose | Notes |
 | --- | --- | --- |
-| Root `*.blood` | CPU library, model, optimizer, tokenizer and checkpoints. Tests are in `checks.blood` and `training_tests.blood`. | Package `bloodtorch` |
+| Root `*.blood` | CPU library, model, optimizer, tokenizer and checkpoints. Tests are in `checks.blood`, `training_tests.blood` and `tensor_tests.blood`. | Package `bloodtorch` |
 | [cli](../cli/main.blood) | Command-line trainer | Package `btcli`, imports the root package |
 | [gpu](../gpu/main.blood) | CUDA graph, PTX generation, cuBLAS bindings and standalone trainer | Built from staged copies in `runs/gpu-build` |
 | [runtime](../runtime/README.md) | JSON-lines training workers for CPU and CUDA | Built from staged copies in `runs/worker-cpu` and `runs/worker-cuda` |
 | [examples/one-step](../examples/one-step/main.blood) | Smallest library consumer | Built and run by `build.ps1` |
+| [examples/tensor](../examples/tensor/main.blood) | Tensor storage consumer | Built and run by `build.ps1` |
 | `verify/` | Checks, benchmarks and optional PyTorch comparisons | PowerShell 7, with Python and C++ references |
 | [benchmarks](../benchmarks/v0.3.1/README.md) | Recorded measurements | Evidence, not generated output |
 
-The [workspace](../workspace.blood) members are the root, `cli` and `examples/one-step`. A root build does not compile `gpu/` or `runtime/`.
+The [workspace](../workspace.blood) members are the root, `cli`, `examples/one-step` and `examples/tensor`. A root build does not compile `gpu/` or `runtime/`.
 
 ## Toolchain
 

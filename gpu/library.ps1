@@ -13,7 +13,7 @@ New-Item -ItemType Directory -Force -Path "$stage\lib","$stage\demo" | Out-Null
 'Workspace { members: ["lib","demo"] }' | Set-Content "$stage\workspace.blood" -Encoding ascii
 'Package { name: "cuda_example", entry: "cuda_example.main", deps: [Dep { name: "bloodtorch", source: .Path { path: "../lib" }, allow_ffi: true }] }' | Set-Content "$stage\demo\package.blood" -Encoding ascii
 Copy-Item -LiteralPath "$root\examples\one-step\cuda.blood.txt" -Destination "$stage\demo\main.blood" -Force
-Get-ChildItem "$root\*.blood" -File | Where-Object { $_.Name -notin 'workspace.blood','package.blood','checks.blood','training_tests.blood' } | Copy-Item -Destination "$stage\lib" -Force
+Get-ChildItem "$root\*.blood" -File | Where-Object { $_.Name -notin 'workspace.blood','package.blood','checks.blood','training_tests.blood','tensor_tests.blood' } | Copy-Item -Destination "$stage\lib" -Force
 Get-ChildItem "$PSScriptRoot\*.blood" -File | Where-Object { $_.Name -notin 'main.blood','package.blood' } | Copy-Item -Destination "$stage\lib" -Force
 Get-Content "$PSScriptRoot\package.blood" | Where-Object {$_ -notmatch 'entry:'} | Set-Content "$stage\lib\package.blood" -Encoding ascii
 $old=$env:Path,$env:LIB,$env:BLOOD_CC

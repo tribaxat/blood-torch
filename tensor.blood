@@ -1,0 +1,127 @@
+namespace bloodtorch
+
+// Storage contract for the composable API. See docs/tensor.md.
+const MAX_RANK: u64 = 8
+const MAX_TENSOR_BYTES: u64 = 4294967296
+
+@derive(Copy, Eq, Show)
+enum DType { F32, BF16, F16, I64 }
+
+fn DType.bytes(d: DType) -> u64 {
+    match d {
+        .F32 => 4,
+        .BF16 | .F16 => 2,
+        .I64 => 8,
+    }
+}
+
+@derive(Copy, Eq, Show)
+enum TensorDevice { Cpu, Cuda { index: u64 } }
+
+// The CPU package links no accelerator. A CUDA build owns its own buffers.
+fn TensorDevice.available(d: TensorDevice) -> bool { d is .Cpu }
+
+@derive(Copy, Eq, Show)
+enum TensorError {
+    Rank { rank: u64 },
+    Oversized,
+    Length { expected: u64, actual: u64 },
+    UnsupportedDType { dtype: DType },
+    UnavailableDevice { device: TensorDevice }
+}
+
+// Strides and offsets count elements. A fixed array keeps validation free
+// of heap allocation and lets a view carry its own copy.
+@derive(Copy)
+struct Layout {
+    priv rank: u64, priv dims: [u64; 8], priv steps: [u64; 8], priv offset: u64, priv count: u64
+}
+
+// Row-major. Zero axes are skipped in the size check, so [0, huge, huge] is
+// refused rather than given strides that wrap.
+fn Layout.new(shape: [u64], dtype: DType) -> Layout fails { TensorError } {
+    if shape.len() > MAX_RANK { fail TensorError.Rank { rank: shape.len() } }
+    let limit = MAX_TENSOR_BYTES/dtype.bytes()
+    let dims: [u64; 8] = [1,1,1,1,1,1,1,1]
+    let steps: [u64; 8] = [1,1,1,1,1,1,1,1]
+    let span: u64 = 1
+    let empty = false
+    for k in 0..shape.len() {
+        let i = shape.len()-1-k
+        dims[i] = shape[i]
+        steps[i] = span
+        if shape[i] == 0 { empty = true } else {
+            if shape[i] > limit/span { fail TensorError.Oversized }
+            span = span*shape[i]
+        }
+    }
+    Layout { rank: shape.len(), dims, steps, offset: 0, count: if empty { 0 } else { span } }
+}
+
+fn Layout.rank(l: Layout) -> u64 { l.rank }
+fn Layout.len(l: Layout) -> u64 { l.count }
+fn Layout.offset(l: Layout) -> u64 { l.offset }
+fn Layout.shape(l: Layout) -> [u64] { l.dims[0..l.rank] }
+fn Layout.strides(l: Layout) -> [u64] { l.steps[0..l.rank] }
+
+// Storage position of one element. A scalar takes an empty index.
+fn Layout.position(l: Layout, index: [u64]) -> u64 {
+    assert index.len() == l.rank
+    let at = l.offset
+    for i in 0..l.rank {
+        assert index[i] < l.dims[i]
+        at = at+index[i]*l.steps[i]
+    }
+    at
+}
+
+@derive(Copy)
+struct TensorSpec { dtype: DType = .F32, device: TensorDevice = .Cpu }
+
+fn TensorSpec.layout(s: TensorSpec, shape: [u64]) -> Layout fails { TensorError } {
+    if s.dtype != .F32 { fail TensorError.UnsupportedDType { dtype: s.dtype } }
+    if !s.device.available() { fail TensorError.UnavailableDevice { device: s.device } }
+    Layout.new(shape,s.dtype)?
+}
+
+// Sole owner of its storage, which is always contiguous and starts at zero.
+struct Tensor { priv data: Vec<f32>, priv layout: Layout }
+
+fn Tensor.allocate(shape: [u64], spec: TensorSpec) -> Tensor fails { TensorError } {
+    let layout = spec.layout(shape)?
+    Tensor { data: zeros(layout.count), layout }
+}
+
+fn Tensor.zeros(shape: [u64]) -> Tensor fails { TensorError } { Tensor.allocate(shape,TensorSpec {})? }
+
+// Adopts the vector without copying it.
+fn Tensor.from_vec(move data: Vec<f32>, shape: [u64]) -> Tensor fails { TensorError } {
+    let layout = (TensorSpec {}).layout(shape)?
+    if data.len() != layout.count { fail TensorError.Length { expected: layout.count, actual: data.len() } }
+    Tensor { data: move data, layout }
+}
+
+fn Tensor.layout(t: Tensor) -> Layout { t.layout }
+fn Tensor.dtype(t: Tensor) -> DType { .F32 }
+fn Tensor.device(t: Tensor) -> TensorDevice { .Cpu }
+fn Tensor.values(t: Tensor) -> [f32] { t.data.view_of() }
+fn Tensor.values_mut(mut t: Tensor) -> [f32] { t.data.view_of_mut() }
+fn Tensor.at(t: Tensor, index: [u64]) -> f32 { t.data[t.layout.position(index)] }
+fn Tensor.set(mut t: Tensor, index: [u64], value: f32) { t.data[t.layout.position(index)] = value }
+
+// A transfer always returns independent storage, also from CPU to CPU.
+fn Tensor.to(t: Tensor, device: TensorDevice) -> Tensor fails { TensorError } {
+    if !device.available() { fail TensorError.UnavailableDevice { device } }
+    t.clone()
+}
+
+// Storage is also freed when the owner leaves scope. This ends it earlier.
+fn Tensor.release(move t: Tensor) { let _ = move t }
+
+// Read-only alias. The compiler refuses writes to the owner, and its
+// release, until the last use of the view.
+struct TensorView { priv data: [f32], priv layout: Layout }
+
+fn Tensor.view(t: Tensor) -> TensorView { TensorView { data: t.data.view_of(), layout: t.layout } }
+fn TensorView.layout(v: TensorView) -> Layout { v.layout }
+fn TensorView.at(v: TensorView, index: [u64]) -> f32 { v.data[v.layout.position(index)] }

@@ -1,1 +1,1 @@
-Workspace { members: [".", "cli", "examples/one-step"] }
+Workspace { members: [".", "cli", "examples/one-step", "examples/tensor"] }
