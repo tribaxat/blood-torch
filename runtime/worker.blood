@@ -48,7 +48,19 @@ fn write_state(path: str, state: TrainingState, full: bool) needs { std.sys.Fs, 
 }
 
 struct Job {
-    mt: Mt, teacher: Vec<f32>, rehearsal: Vec<u64>, index: Vec<u64>, state: TrainingState, backend: Backend, context: u64, ids: Vec<u64>, starts: Vec<u64>
+    mt: Mt, teacher: Vec<f32>, rehearsal: Vec<u64>, index: Vec<u64>, state: TrainingState, backend: Backend, context: u64, workers: u64, host_budget: u64, device_budget: u64, ids: Vec<u64>, starts: Vec<u64>
+}
+
+fn plan_job(g: GPT, ctx: u64, workers: u64, teacher: bool) -> MemoryPlan fails { std.Malformed } {
+    let _ = g.validate(ctx,cuda_backend())?
+    memory_plan(g,2048/ctx,ctx,workers,teacher)?
+}
+
+fn require_budget(plan: MemoryPlan, host: u64, device: u64) needs { std.sys.Stdio } fails { std.Malformed } {
+    if !plan.fits(cuda_backend(),host,device) {
+        std.sys.Stdio.eprintln("Insufficient memory budget for training plan")
+        fail std.Malformed { at: 0 }
+    }
 }
 
 fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
@@ -57,6 +69,8 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
     let context = req.u64_or("context",128)?
     let workers = req.u64_or("workers",8)?
     if workers < 1 || workers > 8 { fail std.Malformed { at: 0 } }
+    let host_budget = req.u64_or("host_budget_bytes",std.u64.MAX)?
+    let device_budget = req.u64_or("device_budget_bytes",std.u64.MAX)?
     let path = req.str_or("base","")?
     let state = if path != "" {
         read_state(path,seed,req.bool_or("resume",false)?)?
@@ -75,12 +89,13 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
             std.sys.Stdio.eprintln(problem)
             fail std.Malformed { at: 0 }
         }
+        require_budget(plan_job(g,context,workers,false)?,host_budget,device_budget)?
         TrainingState.configured(g,move tok,seed)?
     }
     if state.g.absolute_head != 0 {
         if cuda_backend() || context != 128 { fail std.Malformed { at: context } }
     } else {
-        let _ = state.g.validate(context,cuda_backend())?
+        require_budget(plan_job(state.g,context,workers,false)?,host_budget,device_budget)?
     }
     let ids = state.tok.documents(docs)
     let starts = Vec.new<u64>()
@@ -89,7 +104,7 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
     }
     starts.push(ids.len())
     let backend = open_backend(state,context,workers)?
-    Job { mt: Mt.new(seed), teacher: Vec.new<f32>(), rehearsal: Vec.new<u64>(), index: Vec.new<u64>(), state, backend, context, ids, starts }
+    Job { mt: Mt.new(seed), teacher: Vec.new<f32>(), rehearsal: Vec.new<u64>(), index: Vec.new<u64>(), state, backend, context, workers, host_budget, device_budget, ids, starts }
 }
 
 fn advance(mut job: Job, req: std.json.Cursor) -> str needs { TrainingHost } fails { std.Malformed, std.json.Bad } {
@@ -258,7 +273,16 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         j.index = unpack_index(bytes.view_of(),j.state.g.vocab)?
         return std.json.encode(j.index.len())
     }
+    if op == "plan" {
+        if j.state.g.absolute_head != 0 { return "{\"error\":\"frozen_model\"}" }
+        let ctx = req.u64_or("context",j.context)?
+        if !j.state.g.config_error(ctx,cuda_backend()).is_empty() { return "{\"error\":\"unsupported_context\"}" }
+        let plan = plan_job(j.state.g,ctx,j.workers,req.bool_or("teacher",!j.teacher.is_empty())?)?
+        return plan.json()
+    }
     if op == "teacher" {
+        let plan = plan_job(j.state.g,j.context,j.workers,true)?
+        if !plan.fits(cuda_backend(),j.host_budget,j.device_budget) { return "{\"error\":\"memory_budget\"}" }
         let ref_model = read_state(req.field("path")?.as_str()?,1,false)?
         if ref_model.g.count() != j.state.g.count() || ref_model.g.vocab != j.state.g.vocab {
             fail std.Malformed { at: 0 }
@@ -272,11 +296,16 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
     if op == "stream" { return std.json.encode(j.ids) }
     if op == "context" {
         let ctx = req.field("context")?.as_u64()?
-        let _ = j.state.g.validate(ctx,cuda_backend())?
+        if !j.state.g.config_error(ctx,cuda_backend()).is_empty() { return "{\"error\":\"unsupported_context\"}" }
+        let plan = plan_job(j.state.g,ctx,j.workers,!j.teacher.is_empty())?
+        let host = std.num.min(j.host_budget,req.u64_or("host_budget_bytes",j.host_budget)?)
+        let device = std.num.min(j.device_budget,req.u64_or("device_budget_bytes",j.device_budget)?)
+        if !plan.fits(cuda_backend(),host,device) { return "{\"error\":\"memory_budget\"}" }
         if ctx != j.context {
             j.backend.download(mut j.state)?
+            let next = open_backend(j.state,ctx,j.workers) ?? { return "{\"error\":\"backend_unavailable\"}" }
             j.backend.close()?
-            j.backend = open_backend(j.state,ctx,8)?
+            j.backend = move next
             j.context = ctx
         }
         return std.json.encode(ctx)

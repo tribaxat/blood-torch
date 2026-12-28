@@ -56,14 +56,26 @@ fn Device.multiply(d: Device, op: Matmul) -> i32 needs { Cuda } {
 fn prepare(plan: Plan) -> Device needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
     let out = Vec.filled<u64>(1,0)
     check(Cuda.retain(mut out,0),"retain")?
+    errdefer { let _ = Cuda.release(0) }
     check(Cuda.current(out[0]),"context")?
+    let free = Vec.filled<u64>(1,0)
+    let total = Vec.filled<u64>(1,0)
+    check(Cuda.available(mut free,mut total),"memory info")?
+    // Leave space for subsequent cuBLAS, module and graph allocations.
+    if free[0] < 268435456 || plan.slots > (free[0]-268435456)/4 {
+        std.sys.Stdio.eprintln("Insufficient device memory for graph and 256 MiB headroom")
+        fail std.Malformed { at: plan.slots }
+    }
     check(Cuda.stream(mut out,0),"stream")?
     let stream = out[0]
+    errdefer { let _ = Cuda.close(stream) }
     check(Cuda.blas(mut out),"cuBLAS")?
     let blas = out[0]
+    errdefer { let _ = Cuda.drop_blas(blas) }
     check(Cuda.set_stream(blas,stream),"set stream")?
     check(Cuda.load(mut out,zstr(plan.code())),"load PTX")?
     let handle = out[0]
+    errdefer { let _ = Cuda.unload(handle) }
     check(Cuda.global_addr(mut out,0,handle,zstr("workspace")),"workspace")?
     let d = Device { stream, blas, handle, base: out[0], exec: 0 }
     let funcs = Vec.new<u64>()
@@ -83,9 +95,13 @@ fn prepare(plan: Plan) -> Device needs { Cuda, std.sys.Stdio } fails { std.Malfo
     }
     check(Cuda.end(stream,mut out),"finish capture")?
     let graph = out[0]
-    check(Cuda.instantiate(mut out,graph,0),"instantiate")?
+    let status = Cuda.instantiate(mut out,graph,0)
+    let destroyed = Cuda.destroy(graph)
+    check(status,"instantiate")?
     d.exec = out[0]
-    check(Cuda.destroy(graph),"destroy graph")?
+    let exec = d.exec
+    errdefer { let _ = Cuda.drop_exec(exec) }
+    check(destroyed,"destroy graph")?
     d
 }
 

@@ -8,13 +8,18 @@ struct GPT { layers: u64, width: u64, vocab: u64 = 257, memory: bool = false, ab
 // Bound operands before computing offsets. Even the largest candidate block
 // (4096 channels) fits in u32. Check depth by division before multiplying.
 fn GPT.shape_error(g: GPT) -> str {
+    if g.vocab > 8449 { return "CPU vocabulary must be in 257..8449" }
+    g.planning_error()
+}
+
+fn GPT.planning_error(g: GPT) -> str {
     if g.layers == 0 || g.layers > 128 { return "layers must be in 1..128" }
     if g.width == 0 || g.width > 4096 || g.width%32 != 0 { return "width must be a multiple of 32 in 32..4096" }
-    if g.vocab < 257 || g.vocab > 8449 { return "CPU vocabulary must be in 257..8449" }
+    if g.vocab < 257 || g.vocab > 65536 { return "planning vocabulary must be in 257..65536" }
     if g.absolute_head != 0 || g.epsilon != 0.00001 { return "training requires rotary positions and epsilon 1e-5" }
     let w = g.width
     let fixed = w*(g.vocab+2+(if g.memory { 17 } else { 0 }))
-    if g.layers > (150000000-fixed)/(12*w*w+13*w) { return "model exceeds 150000000 parameters" }
+    if fixed >= 150000000 || g.layers > (150000000-fixed)/(12*w*w+13*w) { return "model exceeds 150000000 parameters" }
     ""
 }
 

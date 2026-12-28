@@ -4,6 +4,7 @@ namespace bloodtorch
 extern service Cuda {
     fn init(flags: u32) -> i32 = "cuInit"
     fn name(@ptr mut dst: [u8], size: i32, device: i32) -> i32 = "cuDeviceGetName"
+    fn available(@ptr mut free: [u64], @ptr mut total: [u64]) -> i32 = "cuMemGetInfo_v2"
     fn retain(@ptr mut ctx: [u64], device: i32) -> i32 = "cuDevicePrimaryCtxRetain"
     fn current(ctx: u64) -> i32 = "cuCtxSetCurrent"
     fn release(device: i32) -> i32 = "cuDevicePrimaryCtxRelease_v2"

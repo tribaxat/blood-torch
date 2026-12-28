@@ -9,7 +9,10 @@ fn training_graph(mut plan: Plan, g: GPT) -> Buffers {
 }
 
 fn training_graph_at(mut plan: Plan, g: GPT, context: u64) -> Buffers {
-    graph(mut plan,g,context,false)
+    let result = graph(mut plan,g,context,false)
+    let expected = memory_plan(g,2048/context,context,1,false) ?? { assert false; return result }
+    assert expected.workspace() == 4*plan.slots
+    result
 }
 
 fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {

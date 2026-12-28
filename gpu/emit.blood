@@ -20,6 +20,10 @@ fn Kernel.idx(mut k: Kernel, op: str, a: str, b: u64) -> str {
 
 fn Kernel.address(mut k: Kernel, at: u64, index: str) -> str {
     let ptr = k.emit("d","mad.wide.u32","$index, 4, %base")
+    if at > 536870911 {
+        let base = k.emit("d","add.u64","$ptr, ${4*at}")
+        return "[$base]"
+    }
     "[$ptr+${4*at}]"
 }
 

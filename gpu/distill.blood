@@ -69,6 +69,8 @@ fn Teacher.open(g: GPT, p: [f32]) -> Teacher needs { Cuda, std.sys.Stdio } fails
     if p.len() != g.validate(128,true)? { fail std.Malformed { at: 0 } }
     let plan = Plan { commands: Vec.new<Command>() }
     let buf = graph(mut plan,g,128,true)
+    let expected = memory_plan(g,16,128,1,true)?
+    assert expected.teacher == 4*plan.slots
     let d = prepare(plan)?
     d.put(0,p)?
     d.put(buf.table,rope_table())?

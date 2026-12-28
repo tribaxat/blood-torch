@@ -1,0 +1,77 @@
+namespace bloodtorch
+
+// FP32 byte counts. The CUDA graph retains every allocation for replay,
+// including intermediates. CPU groups each produce a full gradient.
+@derive(Copy)
+struct MemoryPlan {
+    parameters: u64, optimizer: u64, gradient: u64, activations: u64, attention: u64,
+    logits: u64, scratch: u64, teacher: u64, host_staging: u64, cpu_peak: u64,
+    cpu_gradients: u64, cpu_activations: u64, cpu_attention: u64, cpu_logits: u64,
+    host_teacher: u64, rows: u64, context: u64, groups: u64, cuda_supported: bool
+}
+
+fn MemoryPlan.workspace(m: MemoryPlan) -> u64 {
+    m.parameters+m.gradient+m.optimizer+m.activations+m.attention+m.logits+m.scratch
+}
+
+fn MemoryPlan.device_bytes(m: MemoryPlan) -> u64 { m.workspace()+m.teacher }
+
+fn MemoryPlan.host_bytes(m: MemoryPlan, cuda: bool) -> u64 {
+    if cuda { m.parameters+m.optimizer+m.host_teacher+m.host_staging } else { m.cpu_peak }
+}
+
+fn MemoryPlan.fits(m: MemoryPlan, cuda: bool, host_budget: u64, device_budget: u64) -> bool {
+    m.host_bytes(cuda) <= host_budget && (!cuda || (m.cuda_supported && m.device_bytes() <= device_budget))
+}
+
+fn MemoryPlan.json(m: MemoryPlan) -> str {
+    let persistent = m.parameters+m.optimizer
+    let cpu = "{\"groups\":${m.groups},\"gradient\":${m.cpu_gradients},\"activations\":${m.cpu_activations},\"attention\":${m.cpu_attention},\"logits\":${m.cpu_logits},\"teacher\":${m.host_teacher},\"estimated_peak\":${m.cpu_peak}}"
+    let gpu = "{\"supported\":${m.cuda_supported},\"gradient\":${m.gradient},\"activations\":${m.activations},\"attention\":${m.attention},\"logits\":${m.logits},\"scratch\":${m.scratch},\"workspace\":${m.workspace()},\"teacher\":${m.teacher},\"device_total\":${m.device_bytes()},\"host_staging\":${m.host_staging},\"host_total\":${m.host_bytes(true)}}"
+    "{\"dtype\":\"fp32\",\"unit\":\"bytes\",\"rows\":${m.rows},\"context\":${m.context},\"targets\":${m.rows*m.context},\"parameters\":${m.parameters},\"optimizer\":${m.optimizer},\"persistent\":$persistent,\"cpu\":$cpu,\"cuda\":$gpu}"
+}
+
+fn aligned_bytes(n: u64) -> u64 { (n+63)/64*256 }
+
+// Project the full-square graph for future contexts and vocabularies too.
+// Limit every operand first. Largest product is < 2^52 bytes, including
+// all layers. PTX indices within individual buffers must also fit u32.
+fn memory_plan(g: GPT, rows: u64, context: u64, workers: u64, teacher: bool) -> MemoryPlan fails { std.Malformed } {
+    if !g.planning_error().is_empty() || rows == 0 || rows > 65536 || context == 0 || context > 4096 ||
+        workers == 0 || workers > 8 || rows > 65536/context { fail std.Malformed { at: 0 } }
+    let n = rows*context
+    let w = g.width
+    let l = g.layers
+    let scores = n*(w/32)*context
+    if scores > 4294967295 || n*g.vocab > 4294967295 { fail std.Malformed { at: n } }
+    let p = g.count()*4
+    let x = aligned_bytes(n*w)
+    let logits = aligned_bytes(n*g.vocab)
+    // Per block 24 hidden-width buffers forward and 16 backward, plus
+    // probabilities and their derivative. Include the final classifier.
+    let acts = (4+40*l)*x+(if g.memory { 4*aligned_bytes(n*8)+2*aligned_bytes(n)+3*x } else { 0 })
+    let attention = 2*l*aligned_bytes(scores)+(if g.memory { 2*aligned_bytes(n*context) } else { 0 })
+    let pad = aligned_bytes(g.count())-p
+    let aux = aligned_bytes(2*n+5)+aligned_bytes(n+1)+256+context*256
+    let scratch = 4*pad+aux
+    // A teacher owns a separate forward-only module, presently 16 x 128.
+    let extra: u64 = if teacher {
+        let tx = 2048*w*4
+        2*(p+pad)+aligned_bytes(4101)+aligned_bytes(2049)+256+128*256+
+            (2+24*l)*tx+l*2048*(w/32)*128*4+2048*g.vocab*4+(if g.memory { 2048*(17+128)*4 } else { 0 })
+    } else { 0 }
+    let host_teacher: u64 = if teacher { p } else { 0 }
+    let staging = n*16+(2*n+5+n+1+rows)*4+context*256
+    let groups = std.num.min(rows,workers)
+    let grads = p*(if groups > 1 { groups+1 } else { 1 })
+    // Upper estimate for simultaneous forward caches plus one backward
+    // layer, keeping all groups' gradients and the reduction destination.
+    let cpu_acts = 4*n*((16*w+2)*l+16*w+1+(if g.memory { 34 } else { 0 }))+groups*context*128
+    let cpu_att = 4*(scores*(l+1)+(if g.memory { 2*n*context } else { 0 }))
+    let cpu_logits = n*g.vocab*4
+    let cpu_peak = 3*p+grads+cpu_acts+cpu_att+cpu_logits+host_teacher+n*16
+    MemoryPlan { parameters: p, optimizer: 2*p, gradient: p, activations: acts, attention,
+        logits: 2*logits, scratch, teacher: extra, host_staging: staging, cpu_peak,
+        cpu_gradients: grads, cpu_activations: cpu_acts, cpu_attention: cpu_att, cpu_logits, host_teacher,
+        rows, context, groups, cuda_supported: n == 2048 && g.config_error(context,true).is_empty() }
+}

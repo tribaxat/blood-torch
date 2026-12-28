@@ -1,5 +1,27 @@
 namespace bloodtorch
 
+test "FP32 plan matches aligned training arenas and rejects impossible sizes" {
+    let g = model("small")?
+    let m = memory_plan(g,16,128,8,false)?
+    assert m.parameters == 466176 && m.optimizer == 932352
+    assert m.workspace() == 58562304 && m.teacher == 0
+    assert !m.fits(true,std.u64.MAX,1) && !m.fits(false,1,std.u64.MAX)
+    assert m.fits(true,m.host_bytes(true),m.workspace())
+    let recall = GPT { vocab: 768, memory: true, ..g }
+    let r = memory_plan(recall,8,256,8,true)?
+    assert r.workspace() == 81942272 && r.teacher > r.parameters
+    let future = memory_plan(g,1,4096,1,false)?
+    assert !future.cuda_supported && future.attention > m.attention
+    let huge = GPT { vocab: 65536, ..g }
+    for rows in [0u64,65536,std.u64.MAX] {
+        let valid = try {
+            let _ = memory_plan(huge,rows,1,1,false)?
+            true
+        } catch { std.Malformed { .. } => false, }
+        assert !valid
+    }
+}
+
 test "explicit shapes preserve preset layout, initialization, logits and gradients" {
     let sizes = ["small","medium","large"]
     let shapes = ["2x64","4x128","6x192"]

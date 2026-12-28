@@ -19,7 +19,7 @@ try {
     $env:Path="$tools\bin;$tools\llvm\bin;$env:Path"
     $env:BLOOD_CC="$tools\llvm\bin\clang-23.exe"
     $env:LIB="$stage;$msvc\lib\x64;$sdk\ucrt\x64;$sdk\um\x64;$env:LIB"
-    foreach ($name in 'adamw','adapter','attention','checkpoint','concordance','gpt','kernels','inspect','memory','model_io','random','stories','tokenizer','training','translation') {
+    foreach ($name in 'adamw','budget','adapter','attention','checkpoint','concordance','gpt','kernels','inspect','memory','model_io','random','stories','tokenizer','training','translation') {
         Copy-Item -LiteralPath "$root\$name.blood" -Destination . -Force
     }
     Copy-Item -LiteralPath "$PSScriptRoot\$variant\backend.blood" -Destination . -Force

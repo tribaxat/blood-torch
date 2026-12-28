@@ -1,6 +1,26 @@
 namespace btcli
 
 fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    if args.len() > 0 && args[0] == "plan" {
+        if args.len() < 6 || args.len() > 8 {
+            std.sys.Stdio.eprintln("plan SIZE ROWS CONTEXT VOCAB WORKERS [memory|plain] [teacher]")
+            fail std.Malformed { at: 1 }
+        }
+        let basic = bloodtorch.model(args[1])?
+        let rows = std.num.parse_u64(args[2]) ?? 0
+        let context = std.num.parse_u64(args[3]) ?? 0
+        let vocab = std.num.parse_u64(args[4]) ?? 0
+        let groups = std.num.parse_u64(args[5]) ?? 0
+        if (args.len() > 6 && args[6] != "memory" && args[6] != "plain") ||
+            (args.len() == 8 && args[7] != "teacher") { fail std.Malformed { at: 6 } }
+        let g = bloodtorch.GPT { vocab, memory: args.len() > 6 && args[6] == "memory", ..basic }
+        let m = bloodtorch.memory_plan(g,rows,context,groups,args.len() == 8) ?? {
+            std.sys.Stdio.eprintln("Invalid shape or batch exceeds the planning or indexing limits.")
+            fail std.Malformed { at: 2 }
+        }
+        std.sys.Stdio.write_out("{\"config\":${g.describe(context)},\"plan\":${m.json()}}\n")?
+        return
+    }
     if args.len() >= 2 && args.len() <= 5 && args[0] == "config" {
         let basic = bloodtorch.model(args[1]) ?? {
             std.sys.Stdio.eprintln("Use small, medium, large or LAYERSxWIDTH with 32-channel heads.")
