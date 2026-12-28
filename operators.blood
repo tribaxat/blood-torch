@@ -109,6 +109,33 @@ fn TensorView.sub(a: TensorView, b: TensorView) -> Tensor fails { TensorError } 
 fn TensorView.mul(a: TensorView, b: TensorView) -> Tensor fails { TensorError } { op_binary(a,b,.Mul)? }
 fn TensorView.div(a: TensorView, b: TensorView) -> Tensor fails { TensorError } { op_binary(a,b,.Div)? }
 
+// Largest value of one run and `from`, skipping NaN, and whether a NaN was
+// seen. When 0.0 and -0.0 tie, either may be returned.
+priv fn op_peak(src: [f32], base: u64, step: u64, n: u64, from: f32) -> (f32, bool) {
+    let peak = from
+    let nan = false
+    let k: u64 = 0
+    if step == 1 && n >= 8 {
+        let best = std.simd.f32x8.splat(from)
+        let bad = std.simd.f32x8.splat(0.0)
+        let one = std.simd.f32x8.splat(1.0)
+        while k+8 <= n {
+            let x = std.simd.f32x8.load_slice(src, base+k)
+            best = std.simd.f32x8.max(x,best)
+            bad = std.simd.f32x8.select(x == x, bad, one)
+            k = k+8
+        }
+        peak = std.simd.f32x8.reduce_max(best)
+        nan = std.simd.f32x8.reduce_add(bad) > 0.0
+    }
+    while k < n {
+        let x = src[base+k*step]
+        if x > peak { peak = x }
+        nan = nan || std.f32.is_nan(x)
+        k = k+1
+    }
+    (peak,nan)
+}
 // Reduction when the last kept axis steps less than the last reduced one, such
 // as [N,D] over axis 0. Up to 32 neighbouring results accumulate together, so
 // each stretch of storage is read once, not once per result. Each result still
@@ -207,9 +234,12 @@ priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor 
         op_columns(mut o,v.data,pl,kept,group,fold)
         return out
     }
-    let n = if l.rank == 0 { 1 } else { pl.dims[l.rank-1] }
-    let sn = if l.rank == 0 { 0 } else { pl.steps[l.rank-1] }
-    let outer = if l.rank == 0 { 0 } else { l.rank-1 }
+    // One run lies along the last reduced axis, so it never crosses into another
+    // group. With no reduced axis every element is a run of its own.
+    let single = kept == l.rank
+    let n = if single { 1 } else { pl.dims[l.rank-1] }
+    let sn = if single { 0 } else { pl.steps[l.rank-1] }
+    let outer = if single { l.rank } else { l.rank-1 }
     let src = v.data
     let index: [u64; 8] = [0,0,0,0,0,0,0,0]
     // -0.0 is the identity of a sum that keeps the sign of an all -0.0 group.
@@ -221,30 +251,28 @@ priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor 
     let top = fold is .Max
     while true {
         let base = op_pos(pl,index,outer)
-        for k in 0..n {
-            let x = src[base+k*sn]
-            if top {
-                if std.f32.is_nan(x) { nan = true } else { if x > peak { peak = x } }
-            } else { acc = acc+x.to_f64() }
-            filled = filled+1
-            if filled == group {
-                o[at] = match fold {
-                    .Sum => acc.to_f32(),
-                    .Mean => (acc/group.to_f64()).to_f32(),
-                    .Max => if nan { std.f32.NAN } else { peak },
-                }
-                at = at+1
-                filled = 0
-                acc = -0.0
-                peak = std.f32.NEG_INFINITY
-                nan = false
+        if top {
+            let m = op_peak(src,base,sn,n,peak)
+            peak = m.0
+            nan = nan || m.1
+        } else { for k in 0..n { acc = acc+src[base+k*sn].to_f64() } }
+        filled = filled+n
+        if filled == group {
+            o[at] = match fold {
+                .Sum => acc.to_f32(),
+                .Mean => (acc/group.to_f64()).to_f32(),
+                .Max => if nan { std.f32.NAN } else { peak },
             }
+            at = at+1
+            filled = 0
+            acc = -0.0
+            peak = std.f32.NEG_INFINITY
+            nan = false
         }
         if !op_bump(mut index,pl.dims,outer) { break }
     }
     out
 }
-
 fn TensorView.sum(v: TensorView, axes: [u64], keep: bool) -> Tensor fails { TensorError } { op_reduce(v,axes,keep,.Sum)? }
 fn TensorView.mean(v: TensorView, axes: [u64], keep: bool) -> Tensor fails { TensorError } { op_reduce(v,axes,keep,.Mean)? }
 fn TensorView.max(v: TensorView, axes: [u64], keep: bool) -> Tensor fails { TensorError } { op_reduce(v,axes,keep,.Max)? }

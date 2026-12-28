@@ -76,7 +76,7 @@ foreach ($line in $lines) {
         $allocs += [pscustomobject]@{ case=$f[1]; variant=$f[2]; allocs=[long]$f[3]; bytes=[long]$f[4] }
     } elseif ($f[0] -ne 'sink') { throw "Unexpected output line: $line" }
 }
-# 13 cases... counted from the program: every case has 7 windows per variant and one allocation line each.
+# Every case has 7 windows per variant and one allocation line each.
 $cases = $windows.case | Sort-Object -Unique
 foreach ($c in $cases) {
     foreach ($v in 'op','scalar') {

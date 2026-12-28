@@ -14,8 +14,8 @@ BloodTorch owns the public tensor and autograd APIs, neural network modules, opt
 
 ## Integration order
 
-1. Start with [BloodTorch #24](https://github.com/tribaxat/blood-torch/issues/24) for tensor storage and ownership. FuseKiln builds on tested gradient rules and CUDA operators. Eager CPU use stays independent of the compiler.
-2. GlyphRaft validates external model files and tokenizer identities. Hearthwit uses these for local inference and quantization. BloodTorch keeps LoRA and QLoRA training and the [model compatibility review](https://github.com/tribaxat/blood-torch/issues/46).
+1. Start with [BloodTorch #24](https://github.com/tribaxat/blood-torch/issues/24) for tensor storage and ownership. The v0.5 API is complete with [BloodTorch #35](https://github.com/tribaxat/blood-torch/issues/35). Eager CPU use stays independent of any compiler.
+2. GlyphRaft validates external model files and tokenizer identities. Hearthwit uses these for local inference and quantization, and [reads GGUF files](https://github.com/tribaxat/hearthwit/issues/5) itself. FuseKiln follows local inference, so that real models show which operations to compile. BloodTorch keeps LoRA and QLoRA training and the [model compatibility review](https://github.com/tribaxat/blood-torch/issues/46).
 3. Stowfinch packages a verified predictor. QueueHelm uses the application interface for local serving. The [offline deployment review](https://github.com/tribaxat/blood-torch/issues/53) stays in BloodTorch.
 4. BloodTorch coordinates [hardware support](https://github.com/tribaxat/blood-torch/issues/22), [distributed training](https://github.com/tribaxat/blood-torch/issues/23) and the [v1.0 acceptance review](https://github.com/tribaxat/blood-torch/issues/79). Serving concurrent clients and training across devices have separate requirements.
 
@@ -27,7 +27,7 @@ Use the [master roadmap](https://github.com/tribaxat/blood-torch/issues/2) for m
 
 | Issue | Deliverable | Direct prerequisites |
 | --- | --- | --- |
-| [FuseKiln #1](https://github.com/tribaxat/fusekiln/issues/1) | Prototype graph compilation, kernel fusion and reusable execution plans | [BloodTorch #33](https://github.com/tribaxat/blood-torch/issues/33), [BloodTorch #28](https://github.com/tribaxat/blood-torch/issues/28) |
+| [FuseKiln #1](https://github.com/tribaxat/fusekiln/issues/1) | Prototype graph compilation, kernel fusion and reusable execution plans | [BloodTorch #33](https://github.com/tribaxat/blood-torch/issues/33), [BloodTorch #28](https://github.com/tribaxat/blood-torch/issues/28), [Hearthwit #2](https://github.com/tribaxat/hearthwit/issues/2), [Hearthwit #4](https://github.com/tribaxat/hearthwit/issues/4), [Hearthwit #5](https://github.com/tribaxat/hearthwit/issues/5) |
 | [GlyphRaft #1](https://github.com/tribaxat/glyphraft/issues/1) | Read and write bounded safetensors files in Blood | [BloodTorch #24](https://github.com/tribaxat/blood-torch/issues/24) |
 | [GlyphRaft #2](https://github.com/tribaxat/glyphraft/issues/2) | Map external model configurations and tokenizer identities | [BloodTorch #25](https://github.com/tribaxat/blood-torch/issues/25), [GlyphRaft #1](https://github.com/tribaxat/glyphraft/issues/1) |
 | [GlyphRaft #3](https://github.com/tribaxat/glyphraft/issues/3) | Import a tiny GPT-2 fixture and prove prediction parity | [BloodTorch #32](https://github.com/tribaxat/blood-torch/issues/32), [GlyphRaft #2](https://github.com/tribaxat/glyphraft/issues/2) |
