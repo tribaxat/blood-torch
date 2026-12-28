@@ -15,6 +15,8 @@ jobs:
         run: ./bootstrap.ps1
       - name: Test and build library example and trainer
         run: ./build.ps1
+      - name: Check tensor ownership and rejected aliasing
+        run: ./verify/tensor.ps1
       - name: Train and reload a checkpoint
         run: |
           ./bloodtorch.exe train small 5 smoke.bt 42
