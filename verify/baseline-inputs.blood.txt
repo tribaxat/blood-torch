@@ -1,0 +1,26 @@
+namespace bloodtorch
+
+// Hash the generated data itself, independent of source line endings.
+fn write_ids(path: str, ids: [u64]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    for id in ids { bytes.push_u32_le(id.to_u32()) }
+    std.sys.Fs.write(path,std.bytes.Bytes.into_vec(move bytes))?
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let seen = Map.new<str,bool>()
+        let valid = corpus(mut seen,38179,32)
+        let train = corpus(mut seen,51037,2048)
+        write_ids("valid.bin",valid)?
+        write_ids("train.bin",train)?
+        let rng = Random { state: 42 }
+        let b = batch(train,mut rng)
+        for vocab in [257u64,768,1024] {
+            let ids = Vec.new<u64>()
+            for i in 0..2048 { ids.push(if vocab == 257 { b.x[i] } else { i%vocab }) }
+            for i in 0..2048 { ids.push(if vocab == 257 { b.y[i] } else { (i+1)%vocab }) }
+            write_ids("batch-$vocab.bin",ids)?
+        }
+    }
+}

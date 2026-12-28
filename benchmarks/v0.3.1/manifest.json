@@ -1,0 +1,192 @@
+{
+  "schema": 1,
+  "status": "complete",
+  "started_utc": "2026-12-28T15:44:48.1062703Z",
+  "command": "pwsh -NoProfile -File verify/baseline.ps1 -Gpu",
+  "cuda_requested": true,
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 3090",
+    "driver": "621.14",
+    "total_mib": 24576,
+    "free_mib": 22041,
+    "power_limit_w": "350.00",
+    "compute_capability": "8.6",
+    "utilization_percent": "0",
+    "cublas_file_version": "6,14,11,1341",
+    "cublas_sha256": "91200C2FF57B8477E94254A4501030D75E1BB35A2DE3A476E7AB66DF897CB046"
+  },
+  "protocol": {
+    "precision": "FP32",
+    "seed": 42,
+    "targets_per_update": 2048,
+    "optimizer": {
+      "name": "AdamW",
+      "betas": [
+        0.9,
+        0.95
+      ],
+      "epsilon": 1E-08,
+      "decay": 0.05,
+      "clip": 1
+    },
+    "training_loss": "nats/target",
+    "presets": {
+      "small": {
+        "layers": 2,
+        "width": 64,
+        "heads": 2,
+        "parameters": 116544
+      },
+      "medium": {
+        "layers": 4,
+        "width": 128,
+        "heads": 4,
+        "parameters": 826240
+      },
+      "large": {
+        "layers": 6,
+        "width": 192,
+        "heads": 6,
+        "parameters": 2718912
+      }
+    },
+    "stories": {
+      "validation": {
+        "seed": 38179,
+        "documents": 32,
+        "targets": 8320
+      },
+      "train": {
+        "seed": 51037,
+        "documents": 2048,
+        "tokens": 532623
+      },
+      "rate": 0.003,
+      "validation_unit": "nats/target",
+      "sha256_u32_le": {
+        "train": "BB5E36E468276261E5543ADDF2F8F2F2E3B2BB96B7C2B3E9E716FBD625306ABC",
+        "valid": "3FE55938B1DEBC65FC8AB78874E312CAA3C91335875DAB80FFCE57B85A9FA4BD",
+        "batch-257": "248F69DB8912419C4152D8E66820BE41E7568D99F45527DCE2CFE5FC02593C29",
+        "batch-768": "A9A97E30AA735FC73A47146483CD0D2917F2F2B87CFBA622F2282CBD745D274F",
+        "batch-1024": "2017C4D79C4A113DC937C2894A6FB72E7649409E77B288AC749194E1852CDDD3"
+      }
+    },
+    "cpu_smoke": {
+      "size": "small",
+      "workers": 4,
+      "steps": 5,
+      "max_validation_exclusive": 5
+    },
+    "cpu_replay": {
+      "size": "small",
+      "workers": 8,
+      "merges": 8,
+      "memory": true,
+      "rate": 0.002,
+      "restore_step": 1,
+      "exact_step": 2,
+      "train_sha256": "82EB39D3F00C9C08823BC2D2CB62EED17994F708E43F84359D0CAA34B1BE5AB7"
+    },
+    "cuda_check": {
+      "updates": 1,
+      "absolute_error_exclusive": {
+        "loss": 0.0001,
+        "norm": 0.0005,
+        "gradient": 5E-05,
+        "weight": 0.0005
+      }
+    },
+    "byte_batch": {
+      "rows": 16,
+      "context": 128,
+      "vocab": 257,
+      "memory": false
+    },
+    "workers": {
+      "size": "small",
+      "rate": 0.002,
+      "groups": [
+        1,
+        4,
+        8
+      ],
+      "processes_per_case": 3,
+      "warmup": 5,
+      "timed_updates": [
+        [
+          6,
+          30
+        ]
+      ],
+      "timed": "JSON request through reply including batch draws and update",
+      "excluded": "startup, initialization, reply parsing, scoring, shutdown",
+      "max_bits_per_byte": 3.12,
+      "train_sha256": "278531B50F6F6A5A080354306FDFC5BCADC4897C0F790929271B9D8655C96CAE",
+      "held_out_sha256": "99DBECDA5033FBEA40B42BDFF3C0DD5B3A0F3AC74E08423633664FE17FFA4D63"
+    },
+    "standalone": {
+      "processes_per_case": 3,
+      "warmup": 25,
+      "timed_updates": [
+        [
+          26,
+          125
+        ],
+        [
+          126,
+          225
+        ],
+        [
+          226,
+          325
+        ],
+        [
+          326,
+          425
+        ],
+        [
+          426,
+          525
+        ]
+      ],
+      "timed": "host input transfer through synchronized loss readback including update",
+      "excluded": "startup, precomputing batches, fixture and checkpoint I/O, scoring",
+      "max_validation": 0.5,
+      "fixture_sha256": {
+        "small": "EEFC334BAED092C0C4C16068A89C12E58E60B534627741596EC1E2EEEBA38F08",
+        "medium": "104DE2D3156A8CC39316C94D07412548B848AAE44CB196A077A97D8FD32C81E9",
+        "large": "64959B35BE9458B8DF81093AA1951C3F290211B8AA980414490C044F16C06490"
+      }
+    }
+  },
+  "revision": "1ca763aff9c5b8378539a8e2499b771ef4d4b86d",
+  "dirty": true,
+  "training_sources_dirty": false,
+  "harness_sha256": {
+    "baseline-inputs.blood.txt": "D1E5922A7E7298894285EF1AE0754BEDBDD982F43A6665A80BEA1E75902C3622",
+    "baseline-v1.json": "A6497C17A7414F81D769B3D8DAD3637A09D40B51215E264B4D43219EDF549B26",
+    "baseline.ps1": "B6D0FCC3309DF8A3C4FEAA47E5E417BC03AB0001B860A6A438D40BC6179E7CB7",
+    "check-baseline.ps1": "9FF0059B2EC0C7AFE88B053F65716B29C1E9F3A7F783DE5FC6BD6EB6AD1CE85A",
+    "workers.ps1": "CD7292712CFCF2EAB689B419DEABF3EAD77DC15D8EF9E147413D631CE033DC97",
+    "resume.ps1": "5FAEF57D4F60E619A03F6B7E6A146F1AF7315FB5D153B387938F772A8D167C6D"
+  },
+  "tools": {
+    "blood": "blood 0.0.25 (#02fef4fd, store vintage #e480e909)",
+    "clang": "clang version 23.1.8 (https://github.com/llvm/llvm-project.git 8bd1f7f0e77138b8a5a310dd1d74e74510aa32a3)",
+    "msvc": "14.44.35207",
+    "sdk": "10.0.26100.0",
+    "powershell": "7.7.0",
+    "build": "release"
+  },
+  "cpu": {
+    "Name": "AMD Ryzen 7 5700X 8-Core Processor",
+    "NumberOfCores": 8,
+    "NumberOfLogicalProcessors": 16
+  },
+  "os": {
+    "Caption": "Microsoft Windows 11 Pro",
+    "BuildNumber": "26300",
+    "TotalVisibleMemorySize": 67029316
+  },
+  "finished_utc": "2026-12-28T15:46:24.0468644Z"
+}

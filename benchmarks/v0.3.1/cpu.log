@@ -1,0 +1,8 @@
+BloodTorch CPU size=small parameters=116544 seed=42 batch=16 context=128 train_tokens=532623 validation_tokens=8320
+step=0 validation=5.5540905
+step=1 train=5.5597205 grad_norm=3.934689
+step=5 train=4.387207 grad_norm=1.9355676
+workers=4 training_ms=249.7115
+updates=5 tokens=10240 validation=4.1427197 checkpoint=runs/baseline-e66b9a16deaf4deb89170223625632ad/cpu.bt reload=verified
+sample: ???& O?A?y-
+validation=4.1427197
