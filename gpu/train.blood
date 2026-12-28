@@ -2,17 +2,27 @@ namespace bloodtorch
 
 struct Tape { x: u64, n1: u64, heads: Heads, mid: u64, n2: u64, slope: u64, hidden: u64 }
 @derive(Copy)
-struct Buffers { grad: u64, input: u64, loss: u64, norm: u64, table: u64 }
+struct Buffers { target: u64, grad: u64, input: u64, loss: u64, norm: u64, table: u64, first: u64, second: u64 }
 
 fn training_graph(mut plan: Plan, g: GPT) -> Buffers {
+    training_graph_at(mut plan,g,128)
+}
+
+fn training_graph_at(mut plan: Plan, g: GPT, context: u64) -> Buffers {
+    graph(mut plan,g,context,false)
+}
+
+fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
+    assert context == 128 || context == 256 || context == 512
+    assert g.vocab >= 257 && g.vocab <= 1024
     let w = g.width
     let weights = plan.reserve(g.count())
     assert weights == 0
     let dp = plan.reserve(g.count())
-    let input = plan.reserve(2*N+2)
-    let loss = plan.reserve(1)
+    let input = plan.reserve(2*N+5)
+    let loss = plan.reserve(N+1)
     let norm = plan.reserve(1)
-    let table = plan.reserve(8192)
+    let table = plan.reserve(context*64)
     let x = plan.reserve(N*w)
     plan.clear(dp,g.count())
     plan.clear(loss,1)
@@ -22,7 +32,7 @@ fn training_graph(mut plan: Plan, g: GPT) -> Buffers {
         let b = g.block(i)
         let n1 = layer_norm(mut plan,x,w,b.n1,0,dp,0)
         let qkv = dense(mut plan,n1,b.qkv,0)
-        let heads = attend(mut plan,qkv,w,table)
+        let heads = attend(mut plan,context,qkv,w,table)
         let mid = dense(mut plan,heads.out,b.out,x)
         let n2 = layer_norm(mut plan,mid,w,b.n2,0,dp,0)
         let pre = dense(mut plan,n2,b.up,0)
@@ -34,8 +44,16 @@ fn training_graph(mut plan: Plan, g: GPT) -> Buffers {
     let final_base = g.start(g.layers)
     let last = layer_norm(mut plan,x,w,final_base,0,dp,0)
     let logits = dense(mut plan,last,g.head(),0)
-    probabilities(mut plan,logits,N,input+N,loss)
+    let cache = if g.memory { gpu_memory(mut plan,g,context,last,input,logits) } else { RecallCache {} }
+    if frozen {
+        prob_kernel(mut plan,logits,N,input+N,loss,g.vocab,false,0,true)
+        return Buffers { target: logits, grad: dp, input, loss, norm, table, first: 0, second: 0 }
+    }
+    let target = plan.reserve(N*g.vocab)
+    prob_kernel(mut plan,logits,N,input+N,loss,g.vocab,false,target,false)
+    distillation(mut plan,g.vocab,logits,target,input+N,loss)
     let dy = dense_back(mut plan,last,g.head(),logits,dp)
+    if g.memory { gpu_memory_back(mut plan,g,context,cache,input,last,logits,dp,dy) }
     let dx = layer_norm(mut plan,x,w,final_base,dy,dp,0)
     for r in 0..g.layers {
         let i = g.layers-1-r
@@ -46,21 +64,25 @@ fn training_graph(mut plan: Plan, g: GPT) -> Buffers {
         let dn2 = dense_back(mut plan,t.n2,b.up,dh,dp)
         dx = layer_norm(mut plan,t.mid,w,b.n2,dn2,dp,dx)
         let da = dense_back(mut plan,t.heads.out,b.out,dx,dp)
-        let dqkv = attend_back(mut plan,t.heads,w,table,da)
+        let dqkv = attend_back(mut plan,context,t.heads,w,table,da)
         let dn1 = dense_back(mut plan,t.n1,b.qkv,dqkv,dp)
         dx = layer_norm(mut plan,t.x,w,b.n1,dn1,dp,dx)
     }
     embedding(mut plan,w,input,dx,dp,true)
-    optimize(mut plan,g.count(),dp,input+2*N,norm)
-    Buffers { grad: dp, input, loss, norm, table }
+    let moments = optimize(mut plan,g.count(),dp,input+2*N,norm)
+    Buffers { target, grad: dp, input, loss, norm, table, first: moments.0, second: moments.1 }
 }
 
 fn rope_table() -> Vec<f32> {
-    let values = zeros(8192)
-    for i in 0..4096 {
+    rotation_table(128)
+}
+
+fn rotation_table(context: u64) -> Vec<f32> {
+    let values = zeros(context*64)
+    for i in 0..(context*32) {
         let a = (i/32).to_f32()/std.f32.pow(10000.0,((i%32)/2).to_f32()/16.0)
         values[i] = std.f32.cos(a)
-        values[i+4096] = if i%2 == 0 { -std.f32.sin(a) } else { std.f32.sin(a) }
+        values[i+context*32] = if i%2 == 0 { -std.f32.sin(a) } else { std.f32.sin(a) }
     }
     values
 }
@@ -85,11 +107,11 @@ fn max_diff(a: [f32], b: [f32]) -> f32 {
     err
 }
 
-fn verify_step(d: Device, buf: Buffers, g: GPT, p: [f32], b: Batch, loss: f32)
+fn verify_step(d: Device, buf: Buffers, g: GPT, p: [f32], b: Batch, loss: f32, context: u64)
     needs { Cuda, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
-    let pred = g.forward(p,b.x,128)
+    let pred = g.forward(p,b.x,context)
     let expected = cross_entropy(mut pred.logits,b.y,g.vocab)
-    let grad = g.backward(p,b.x,128,pred)
+    let grad = g.backward(p,b.x,context,pred)
     let opt = AdamW.new(g.count())
     let updated = p.to_vec()
     let norm = opt.update(mut updated,grad,0.003)

@@ -16,3 +16,7 @@ __pycache__/
 *.tmp
 *.local
 .DS_Store
+*.btr
+*.btp
+*.bta
+*.idx

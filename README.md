@@ -14,6 +14,10 @@ On one RTX 3090, the 116,544-parameter model processed **2.53 million training t
 
 The chart connects [12 logged training batches](benchmarks/gpu-stories-42.log). The validation set uses different stories drawn from the same templates. This measures how well the model learns a narrow distribution.
 
+## Native training sessions
+
+The development branch adds a [persistent CPU and GPU worker](runtime/README.md) for application-supplied documents, BPE, learned memory, per-update controls, optimizer snapshots, readout adapters and inspection. The results below describe the original byte-only benchmark on v0.2.0. Re-run the benchmarks for new workloads.
+
 ## Quick start
 
 The tested platform is **Windows x64** with PowerShell 7, Visual Studio 2022 Build Tools or Visual Studio 2022 with the C++ desktop workload, and a Windows SDK. The bootstrap downloads pinned Blood and LLVM-MinGW archives, checks SHA-256 digests and extracts build tools into `.tools`. It leaves the system PATH unchanged.
@@ -87,7 +91,7 @@ let grad = g.backward(weights,x,4,pred)
 let norm = optimizer.update(mut weights,grad,0.0001)
 ```
 
-See the [library guide](docs/library.md) for the manifest, tensor layout and checkpoint format. BloodTorch implements the gradients for this GPT architecture. General automatic differentiation, distributed training, mixed precision, optimizer resume and a custom-corpus CLI are outside the current version.
+See the [library guide](docs/library.md) for the manifest, tensor layout and checkpoint format. BloodTorch implements the gradients for this GPT architecture. The session worker supports custom corpora and checkpoint resume. General automatic differentiation, distributed training and mixed precision remain outside this version.
 
 ## Inside the implementation
 

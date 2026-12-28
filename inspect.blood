@@ -1,0 +1,110 @@
+namespace bloodtorch
+
+// Mask a head by zeroing just its columns in the output projection of
+// an isolated copy. The original model and the stored optimizer stay intact.
+fn disable_head(mut s: TrainingState, layer: u64, head: u64) fails { std.Malformed } {
+    let g = s.g
+    if layer == g.layers && g.memory && head == 0 {
+        for i in (g.memory_offset()+16*g.width)..g.count() { s.p[i] = 0.0 }
+        return
+    }
+    if layer >= g.layers || head >= g.width/32 { fail std.Malformed { at: layer } }
+    let offset = g.block(layer).out.offset+32*head
+    for i in 0..g.width {
+        for j in 0..32 { s.p[offset+i*g.width+j] = 0.0 }
+    }
+}
+
+priv fn token_name(t: Tokenizer, i: u64) -> str {
+    if i == 256 { return "(end)" }
+    std.text.from_utf8_lossy(t.pieces[i])
+}
+
+priv fn most_likely(p: [f32]) -> u64 {
+    let best: u64 = 0
+    for i in 1..p.len() { if p[i] > p[best] { best = i } }
+    best
+}
+
+priv fn distribution(s: TrainingState, ids: [u64], depth: u64, memory: bool, index: [u64]) -> Vec<f32> {
+    let pred = s.g.forward_prefix(s.p,ids,ids.len(),depth,memory)
+    combine_index(index,ids,ids.len(),mut pred.logits)
+    let start = pred.logits.len()-s.g.vocab
+    let _ = softmax(mut pred.logits,start,s.g.vocab)
+    pred.logits.slice(start,pred.logits.len())
+}
+
+@derive(std.Json)
+priv struct Guess { guess: str, p: f32, part: str }
+@derive(std.Json)
+priv struct Knockout { layer: u64, head: u64, guess: str, p: f32, part: str }
+@derive(std.Json)
+priv struct Top { text: str, p: f32 }
+@derive(std.Json)
+priv struct Scan { tokens: Vec<str>, looks: Vec<f32>, forming: Vec<Guess>, top: Vec<Top>, p: f32, knockouts: Vec<Knockout> }
+
+fn xray(s: TrainingState, index: [u64], prompt: str) -> str fails { std.Malformed } {
+    let all_ids = s.tok.documents([prompt.clone()])
+    let n = std.num.min(all_ids.len(),128)
+    let ids = all_ids[(all_ids.len()-n)..all_ids.len()]
+    let tokens = Vec.new<str>()
+    for id in ids { tokens.push(token_name(s.tok,id)) }
+    let g = s.g
+    let heads = g.width/32
+    let base = g.forward(s.p,ids,n)
+    let looks = zeros(n)
+    let denom = (g.layers+(if g.memory && n > 1 { 1 } else { 0 })).to_f32()
+    for layer in base.layers {
+        for h in 0..heads {
+            for j in 0..n {
+                let idx = ((n-1)*heads+h)*n+j
+                looks[j] = looks[j]+layer.att.probs[idx]/heads.to_f32()/denom
+            }
+        }
+    }
+    if g.memory && n > 1 {
+        let c = memory_cache(g,s.p,base.last.y,n)
+        for j in 0..(n-1) { looks[j] = looks[j]+c.2[(n-1)*n+j]/denom }
+    }
+    let forming = Vec.new<Guess>()
+    for l in 1..=g.layers {
+        let row = distribution(s,ids,l,false,[])
+        let guess = most_likely(row)
+        forming.push(Guess { guess: token_name(s.tok,guess), p: row[guess], part: "" })
+    }
+    let plain = distribution(s,ids,g.layers,true,[])
+    if g.memory {
+        let i = most_likely(plain)
+        forming.push(Guess { guess: token_name(s.tok,i), p: plain[i], part: "Learned memory" })
+    }
+    let full = distribution(s,ids,g.layers,true,index)
+    let answer = most_likely(full)
+    if !index.is_empty() {
+        forming.push(Guess { guess: token_name(s.tok,answer), p: full[answer], part: "Manuals index" })
+    }
+    let top = Vec.new<Top>()
+    let copy = full.clone()
+    for _ in 0..5 {
+        let i = most_likely(copy)
+        top.push(Top { text: token_name(s.tok,i), p: copy[i] })
+        copy[i] = -1.0
+    }
+    let knockouts = Vec.new<Knockout>()
+    for l in 0..forming.len() {
+        let count = if l < g.layers { heads } else { 1 }
+        for h in 0..count {
+            if forming[l].part == "Manuals index" {
+                knockouts.push(Knockout { layer: l+1, head: h+1, guess: token_name(s.tok,most_likely(plain)), p: plain[answer], part: forming[l].part.clone() })
+                continue
+            }
+            let row = {
+                let muted = s.clone()
+                disable_head(mut muted,l,h)?
+                distribution(muted,ids,g.layers,true,index)
+            }
+            knockouts.push(Knockout { layer: l+1, head: h+1, guess: token_name(s.tok,most_likely(row)), p: row[answer], part: forming[l].part.clone() })
+        }
+    }
+    knockouts.sort_by { a,b => if a.p < b.p { Ordering.Less } else if a.p > b.p { Ordering.Greater } else { Ordering.Equal } }
+    std.json.encode(Scan { tokens, looks, forming, top, p: full[answer], knockouts })
+}

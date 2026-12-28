@@ -2,18 +2,18 @@ namespace bloodtorch
 
 // Convert packed [B,T,3,H,32] to three [B,H,T,32] matrices. Rotate
 // adjacent Q,K pairs while transposing. Reverse mode transposes both maps.
-fn pack(mut plan: Plan, w: u64, packed: u64, separate: u64, table: u64, back: bool) {
+fn pack(mut plan: Plan, context: u64, w: u64, packed: u64, separate: u64, table: u64, back: bool) {
     let op = Kernel {}
-    let batch = op.idx("div.u32","%i",128*w)
-    let bh = op.idx("div.u32","%i",4096)
+    let batch = op.idx("div.u32","%i",context*w)
+    let bh = op.idx("div.u32","%i",(context*32))
     let h = op.idx("rem.u32",bh,w/32)
-    let pos = op.idx("rem.u32","%row",128)
-    let row = op.emit("r","mad.lo.u32","$batch, 128, $pos")
+    let pos = op.idx("rem.u32","%row",context)
+    let row = op.emit("r","mad.lo.u32","$batch, $context, $pos")
     let col = op.emit("r","mad.lo.u32","$h, 32, %lane")
     let i = op.emit("r","mad.lo.u32","$row, ${w*3}, $col")
-    let t = op.idx("rem.u32","%i",4096)
+    let t = op.idx("rem.u32","%i",(context*32))
     let c = op.read(table,t)
-    let s = op.read(table+4096,t)
+    let s = op.read(table+(context*32),t)
     if back { s = op.emit("f","neg.f32",s) }
     for j in 0..3 {
         let v = if back { op.read(separate+j*N*w,"%i") } else { op.read(packed+j*w,i) }
@@ -27,13 +27,13 @@ fn pack(mut plan: Plan, w: u64, packed: u64, separate: u64, table: u64, back: bo
     op.finish(mut plan,N*w)
 }
 
-fn permute_heads(mut plan: Plan, w: u64, src: u64, dst: u64, back: bool) {
+fn permute_heads(mut plan: Plan, context: u64, w: u64, src: u64, dst: u64, back: bool) {
     let op = Kernel {}
-    let b = op.idx("div.u32","%i",w*128)
-    let bh = op.idx("div.u32","%i",4096)
+    let b = op.idx("div.u32","%i",w*context)
+    let bh = op.idx("div.u32","%i",(context*32))
     let h = op.idx("rem.u32",bh,w/32)
-    let t = op.idx("rem.u32","%row",128)
-    let r = op.emit("r","mad.lo.u32","$b, 128, $t")
+    let t = op.idx("rem.u32","%row",context)
+    let r = op.emit("r","mad.lo.u32","$b, $context, $t")
     let col = op.emit("r","mad.lo.u32","$h, 32, %lane")
     let i = op.emit("r","mad.lo.u32","$r, $w, $col")
     if back {
@@ -46,14 +46,26 @@ fn permute_heads(mut plan: Plan, w: u64, src: u64, dst: u64, back: bool) {
     op.finish(mut plan,N*w)
 }
 
-// A warp owns 128 masked attention scores or 257 vocabulary logits.
-// In loss mode the last lane group has one live element. Avoid invalid
+// Each warp reduces one complete row of scores or vocabulary logits.
+// The final group may have fewer than 32 active lanes. Avoid invalid
 // loads by redirecting unused lanes to column zero, then mask them out.
-fn probabilities(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64) {
+fn probabilities(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64, width: u64, strict: bool) {
+    prob_kernel(mut plan,data,rows,targets,loss,width,strict,0,false)
+}
+
+fn prob_kernel(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64, width: u64, strict: bool, target_data: u64, frozen: bool) {
     let op = Kernel {}
     let ce = targets != 0
-    let width: u64 = if ce { 257 } else { 128 }
-    let last = if ce { "256" } else { op.idx("rem.u32","%row",128) }
+    if target_data != 0 {
+        let flag = op.read(targets+N+4,"0")
+        op.line("setp.ne.f32 %skip, $flag, 0.0")
+        op.line("@%skip ret")
+    }
+    let last = if ce { "${width-1}" } else { op.idx("rem.u32","%row",width) }
+    if strict {
+        let t = op.emit("r","max.u32","$last, 1")
+        last = op.idx("sub.u32",t,1)
+    }
     let start = op.idx("mul.lo.u32","%row",width)
     let positions = Vec.new<str>()
     let columns = Vec.new<str>()
@@ -63,7 +75,7 @@ fn probabilities(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64) 
         let col = op.idx("add.u32","%lane",j*32)
         let valid = op.emit("p","setp.le.u32","$col, $last")
         let at = op.emit("r","add.u32","$start, $col")
-        if ce && j == 8 { at = op.emit("r","selp.u32","$at, $start, $valid") }
+        if ce && (j+1)*32 > width { at = op.emit("r","selp.u32","$at, $start, $valid") }
         let value = op.read(data,at)
         let masked = op.emit("f","selp.f32","$value, -3.0e38, $valid")
         peak = op.emit("f","max.f32","$peak, $masked")
@@ -83,7 +95,7 @@ fn probabilities(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64) 
     let den = op.sum(sum)
     let inv = op.emit("f","rcp.rn.f32",den)
     let target = "0"
-    if ce {
+    if ce && !frozen {
         let y = op.read(targets,"%row")
         target = op.emit("r","cvt.rzi.u32.f32",y)
         let chosen = op.emit("r","add.u32","$start, $target")
@@ -92,6 +104,9 @@ fn probabilities(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64) 
         let diff = op.minus(top,correct)
         let nll = op.mad(log2,"0.69314718056",diff)
         let mean = op.mul(nll,"0.00048828125")
+        let pos = op.address(loss+1,"%row")
+        op.line("setp.eq.u32 %skip, %lane, 0")
+        op.line("@%skip st.global.f32 $pos, $nll")
         let ptr = op.address(loss,"0")
         op.line("setp.eq.u32 %skip, %lane, 0")
         op.line("@%skip red.global.add.f32 $ptr, $mean")
@@ -100,9 +115,13 @@ fn probabilities(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64) 
     for j in 0..exps.len() {
         let p = op.mul(exps[j],inv)
         if ce {
-            if j == 8 {
-                op.line("setp.ne.u32 %skip, %lane, 0")
+            if (j+1)*32 > width {
+                op.line("setp.gt.u32 %skip, %lane, ${(width-1)%32}")
                 op.line("@%skip ret")
+            }
+            if frozen {
+                op.store(data,positions[j],p)
+                continue
             }
             let hit = op.emit("p","setp.eq.u32","${columns[j]}, $target")
             let delta = op.emit("f","selp.f32","1.0, 0.0, $hit")
@@ -114,13 +133,13 @@ fn probabilities(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64) 
     op.finish(mut plan,rows*32)
 }
 
-fn softmax_back(mut plan: Plan, probs: u64, delta: u64, rows: u64) {
+fn softmax_back(mut plan: Plan, context: u64, probs: u64, delta: u64, rows: u64) {
     let op = Kernel {}
-    let i = op.emit("r","mad.lo.u32","%row, 128, %lane")
+    let i = op.emit("r","mad.lo.u32","%row, $context, %lane")
     let total = "0.0"
     let ps = Vec.new<str>()
     let ds = Vec.new<str>()
-    for j in 0..4 {
+    for j in 0..(context/32) {
         let p = op.read(probs+32*j,i)
         let d = op.read(delta+32*j,i)
         total = op.mad(p,d,total)
@@ -128,7 +147,7 @@ fn softmax_back(mut plan: Plan, probs: u64, delta: u64, rows: u64) {
         ds.push(move d)
     }
     let dot = op.sum(total)
-    for j in 0..4 {
+    for j in 0..(context/32) {
         let z = op.minus(ds[j],dot)
         let g = op.mul(ps[j],z)
         op.store(delta+32*j,i,g)
@@ -139,34 +158,34 @@ fn softmax_back(mut plan: Plan, probs: u64, delta: u64, rows: u64) {
 @derive(Copy)
 struct Heads { q: u64, probs: u64, out: u64 }
 
-fn attend(mut plan: Plan, packed: u64, w: u64, table: u64) -> Heads {
-    let b = 16*(w/32)
+fn attend(mut plan: Plan, context: u64, packed: u64, w: u64, table: u64) -> Heads {
+    let b = (N/context)*(w/32)
     let n = N*w
     let q = plan.reserve(3*n)
-    let scores = plan.reserve(b*128*128)
+    let scores = plan.reserve(b*context*context)
     let y = plan.reserve(n)
     let out = plan.reserve(n)
-    pack(mut plan,w,packed,q,table,false)
-    plan.mm(Matmul { a: q, b: q+n, c: scores, m: 128, n: 128, k: 32, tb: true, batch: b, scale: 0.1767766953 })
-    probabilities(mut plan,scores,b*128,0,0)
-    plan.mm(Matmul { a: scores, b: q+2*n, c: y, m: 128, n: 32, k: 128, batch: b })
-    permute_heads(mut plan,w,y,out,false)
+    pack(mut plan,context,w,packed,q,table,false)
+    plan.mm(Matmul { a: q, b: q+n, c: scores, m: context, n: context, k: 32, tb: true, batch: b, scale: 0.1767766953 })
+    probabilities(mut plan,scores,b*context,0,0,context,false)
+    plan.mm(Matmul { a: scores, b: q+2*n, c: y, m: context, n: 32, k: context, batch: b })
+    permute_heads(mut plan,context,w,y,out,false)
     Heads { q, probs: scores, out }
 }
 
-fn attend_back(mut plan: Plan, a: Heads, w: u64, table: u64, dy: u64) -> u64 {
-    let b = 16*(w/32)
+fn attend_back(mut plan: Plan, context: u64, a: Heads, w: u64, table: u64, dy: u64) -> u64 {
+    let b = (N/context)*(w/32)
     let n = N*w
     let dout = plan.reserve(n)
-    let ds = plan.reserve(b*128*128)
+    let ds = plan.reserve(b*context*context)
     let dq = plan.reserve(3*n)
     let packed = plan.reserve(3*n)
-    permute_heads(mut plan,w,dy,dout,true)
-    plan.mm(Matmul { a: a.probs, b: dout, c: dq+2*n, m: 128, n: 32, k: 128, ta: true, batch: b })
-    plan.mm(Matmul { a: dout, b: a.q+2*n, c: ds, m: 128, n: 128, k: 32, tb: true, batch: b })
-    softmax_back(mut plan,a.probs,ds,b*128)
-    plan.mm(Matmul { a: ds, b: a.q+n, c: dq, m: 128, n: 32, k: 128, batch: b, scale: 0.1767766953 })
-    plan.mm(Matmul { a: ds, b: a.q, c: dq+n, m: 128, n: 32, k: 128, ta: true, batch: b, scale: 0.1767766953 })
-    pack(mut plan,w,packed,dq,table,true)
+    permute_heads(mut plan,context,w,dy,dout,true)
+    plan.mm(Matmul { a: a.probs, b: dout, c: dq+2*n, m: context, n: 32, k: context, ta: true, batch: b })
+    plan.mm(Matmul { a: dout, b: a.q+2*n, c: ds, m: context, n: context, k: 32, tb: true, batch: b })
+    softmax_back(mut plan,context,a.probs,ds,b*context)
+    plan.mm(Matmul { a: ds, b: a.q+n, c: dq, m: context, n: 32, k: context, batch: b, scale: 0.1767766953 })
+    plan.mm(Matmul { a: ds, b: a.q, c: dq+n, m: context, n: 32, k: context, ta: true, batch: b, scale: 0.1767766953 })
+    pack(mut plan,context,w,packed,dq,table,true)
     packed
 }

@@ -64,6 +64,10 @@ fn project_back(x: [f32], p: [f32], d: Dense, dy: [f32], mut dp: [f32]) -> Vec<f
 struct Norm { y: Vec<f32>, unit: Vec<f32>, inv: Vec<f32> }
 
 fn normalize(x: [f32], p: [f32], base: u64, n: u64) -> Norm {
+    normalized(x,p,base,n,0.00001)
+}
+
+fn normalized(x: [f32], p: [f32], base: u64, n: u64, eps: f32) -> Norm {
     let y = zeros(x.len())
     let unit = zeros(x.len())
     let inv = zeros(x.len()/n)
@@ -76,7 +80,7 @@ fn normalize(x: [f32], p: [f32], base: u64, n: u64) -> Norm {
             let a = x[r*n+j]-mean
             variance = variance + a*a
         }
-        inv[r] = 1.0/std.f32.sqrt(variance/n.to_f32()+0.00001)
+        inv[r] = 1.0/std.f32.sqrt(variance/n.to_f32()+eps)
         for j in 0..n {
             let i = r*n+j
             unit[i] = (x[i]-mean)*inv[r]

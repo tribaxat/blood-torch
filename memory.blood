@@ -1,0 +1,58 @@
+namespace bloodtorch
+
+// A hidden state at time t attends to keys strictly before t. Each key
+// votes for its observed continuation (j+1 <= t). The gain starts at zero.
+fn GPT.memory_offset(g: GPT) -> u64 { g.start(g.layers)+2*g.width }
+
+priv fn memory_cache(g: GPT, p: [f32], h: [f32], time: u64) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let base = g.memory_offset()
+    let qk = project(h,p,Dense { offset: base, inputs: g.width, outputs: 16, bias: false })
+    let gain = project(h,p,Dense { offset: base+16*g.width, inputs: g.width, outputs: 1, bias: false })
+    let a = zeros(gain.len()*time)
+    for r in 0..gain.len() {
+        let t = r%time
+        gain[r] = std.f32.tanh(gain[r])
+        if t == 0 { continue }
+        for j in 0..t {
+            a[r*time+j] = dot(qk,r*16,qk,(r-t+j)*16+8,8)*0.35355339059
+        }
+        let _ = softmax(mut a,r*time,t)
+    }
+    (qk,gain,a)
+}
+
+fn memory_forward(g: GPT, p: [f32], h: [f32], ids: [u64], time: u64, mut logits: [f32]) {
+    let c = memory_cache(g,p,h,time)
+    for r in 0..ids.len() {
+        let t = r%time
+        for j in 0..t {
+            let pos = r*g.vocab+ids[r-t+j+1]
+            logits[pos] = logits[pos]+8.0*c.1[r]*c.2[r*time+j]
+        }
+    }
+}
+
+fn memory_back(g: GPT, p: [f32], h: [f32], ids: [u64], time: u64, dlogits: [f32], mut dp: [f32], mut dh: [f32]) {
+    let c = memory_cache(g,p,h,time)
+    let dqk = zeros(c.0.len())
+    let dg = zeros(ids.len())
+    for r in 0..ids.len() {
+        let t = r%time
+        let mean: f32 = 0.0
+        for j in 0..t {
+            let grad = dlogits[r*g.vocab+ids[r-t+j+1]]
+            mean = mean+c.2[r*time+j]*grad
+        }
+        dg[r] = 8.0*mean*(1.0-c.1[r]*c.1[r])
+        for j in 0..t {
+            let past = r-t+j
+            let grad = dlogits[r*g.vocab+ids[past+1]]
+            let delta = 8.0*c.1[r]*c.2[r*time+j]*(grad-mean)*0.35355339059
+            add_scaled(mut dqk,16*r,c.0,16*past+8,8,delta)
+            add_scaled(mut dqk,16*past+8,c.0,16*r,8,delta)
+        }
+    }
+    let base = g.memory_offset()
+    add(mut dh,project_back(h,p,Dense { offset: base, inputs: g.width, outputs: 16, bias: false },dqk,mut dp))
+    add(mut dh,project_back(h,p,Dense { offset: base+16*g.width, inputs: g.width, outputs: 1, bias: false },dg,mut dp))
+}

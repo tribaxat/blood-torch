@@ -1,0 +1,235 @@
+namespace bloodtorch
+
+// Byte-pair encoding. Merge IDs follow the byte alphabet and document marker.
+@derive(Copy, Eq, std.Json)
+struct Merge { left: u64, right: u64 }
+
+struct Tokenizer {
+    merges: Vec<Merge>
+    ranks: Map<u64,u64>
+    external: bool = false, pieces: Vec<Vec<u8>>
+}
+
+fn Tokenizer.vocab(tok: Tokenizer) -> u64 { 257+tok.merges.len() }
+
+priv fn pair_key(a: u64, b: u64) -> u64 { a*65536+b }
+
+fn Tokenizer.restore(merges: [Merge]) -> Tokenizer fails { std.Malformed } {
+    Tokenizer.from_pairs(merges,false)?
+}
+
+fn Tokenizer.from_pairs(merges: [Merge], external: bool) -> Tokenizer fails { std.Malformed } {
+    if merges.len() > (if external { 65279u64 } else { 8192u64 }) { fail std.Malformed { at: 0 } }
+    let pieces = Vec.new<Vec<u8>>()
+    let ranks = Map.new<u64,u64>()
+    for i in 0..256 {
+        let byte = Vec.new<u8>()
+        byte.push(i.to_u8())
+        pieces.push(move byte)
+    }
+    pieces.push(Vec.new<u8>())
+    let total: u64 = 0
+    for m in merges {
+        if m.left >= pieces.len() || m.right >= pieces.len() || m.left == 256 || m.right == 256 {
+            fail std.Malformed { at: pieces.len() }
+        }
+        let key = pair_key(m.left,m.right)
+        total = total+pieces[m.left].len()+pieces[m.right].len()
+        if total > 4194304 || ranks.contains(key) { fail std.Malformed { at: pieces.len() } }
+        ranks.insert(key,pieces.len())
+        let piece = pieces[m.left].clone()
+        for b in pieces[m.right] { piece.push(b) }
+        pieces.push(move piece)
+    }
+    Tokenizer { merges: merges.to_vec(), ranks, pieces, external }
+}
+
+fn Tokenizer.text(tok: Tokenizer, ids: [u64]) -> str fails { std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    for id in ids {
+        if id >= tok.vocab() || out.len()+tok.pieces[id].len() > 67108864 { fail std.Malformed { at: id } }
+        out.push_bytes(tok.pieces[id])
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+// Equivalent groups to optional ASCII space + word, optional space +
+// punctuation, or a single whitespace character. Positions are byte offsets.
+priv fn token_class(c: std.text.Char) -> u64 {
+    if std.text.is_whitespace(c) || (c >= 28 && c <= 31) { return 0 }
+    if c == 95 || std.text.is_alphanumeric(c) { return 1 }
+    2
+}
+
+priv fn word_end(text: str, start: u64) -> u64 {
+    let first = std.text.decode_char(text,start)
+    let i = start+first.len
+    let kind = token_class(first.c)
+    if first.c == 32 && i < text.len() {
+        kind = token_class(std.text.decode_char(text,i).c)
+    }
+    if kind != 0 {
+        while i < text.len() {
+            let next = std.text.decode_char(text,i)
+            if token_class(next.c) != kind { break }
+            i = i+next.len
+        }
+    }
+    i
+}
+
+priv fn raw_ids(word: str) -> Vec<u64> {
+    let ids = Vec.with_capacity<u64>(word.len())
+    for i in 0..word.len() { ids.push(word.byte(i).to_u64()) }
+    ids
+}
+
+priv fn combine(ids: [u64], key: u64, id: u64) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(ids.len())
+    let i: u64 = 0
+    while i < ids.len() {
+        if i+1 < ids.len() && pair_key(ids[i],ids[i+1]) == key {
+            out.push(id)
+            i = i+2
+        } else {
+            out.push(ids[i])
+            i = i+1
+        }
+    }
+    out
+}
+
+priv fn merge_word(tok: Tokenizer, word: str) -> Vec<u64> {
+    let ids = raw_ids(word)
+    while ids.len() > 1 {
+        let rank = tok.vocab()
+        for j in 1..ids.len() {
+            let r = tok.ranks.get(pair_key(ids[j-1],ids[j])) ?? tok.vocab()
+            if r < rank { rank = r }
+        }
+        if rank == tok.vocab() { break }
+        let m = tok.merges[rank-257]
+        ids = combine(ids,pair_key(m.left,m.right),rank)
+    }
+    ids
+}
+
+fn Tokenizer.encode(tok: Tokenizer, text: str) -> Vec<u64> {
+    if tok.merges.is_empty() { return raw_ids(text) }
+    let out = Vec.new<u64>()
+    let start: u64 = 0
+    while start < text.len() {
+        let end = if tok.external { external_end(text,start) } else { word_end(text,start) }
+        for id in merge_word(tok,text[start..end]) { out.push(id) }
+        start = end
+    }
+    out
+}
+
+fn Tokenizer.documents(tok: Tokenizer, docs: [str]) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let cached = Map.new<str,Vec<u64>>()
+    for doc in docs {
+        out.push(256)
+        let start: u64 = 0
+        while start < doc.len() {
+            let end = if tok.external { external_end(doc,start) } else { word_end(doc,start) }
+            let word = doc[start..end]
+            if cached.get_view(word) is .Some(ids) {
+                for id in ids { out.push(id) }
+            } else {
+                let added = merge_word(tok,word)
+                for id in added { out.push(id) }
+                if cached.len() < 32768 { cached.insert(word.clone(),move added) }
+            }
+            start = end
+        }
+    }
+    out
+}
+
+priv struct BpeWord { freq: u64, order: u64, ids: Vec<u64> }
+
+fn Tokenizer.learn(docs: [str], limit: u64) -> Tokenizer fails { std.Malformed } {
+    if limit > 8192 { fail std.Malformed { at: limit } }
+    let words = Vec.new<BpeWord>()
+    let index = Map.new<str,u64>()
+    for doc in docs {
+        let start: u64 = 0
+        while start < doc.len() {
+            let end = word_end(doc,start)
+            let word = doc[start..end]
+            let i = index.get(word) ?? words.len()
+            if i == words.len() {
+                index.insert(word.clone(),i)
+                words.push(BpeWord { freq: 1, order: i, ids: raw_ids(word) })
+            } else {
+                words[i].freq = words[i].freq+1
+            }
+            start = end
+        }
+    }
+    words.sort_by { a,b =>
+        if a.freq == b.freq { a.order.cmp(b.order) } else { b.freq.cmp(a.freq) }
+    }
+    let n = if words.len() > 8000 { 8000 } else { words.len() }
+    let merges = Vec.new<Merge>()
+    for step in 0..limit {
+        let counts = Map.new<u64,u64>()
+        for i in 0..n {
+            let ids = words[i].ids.view_of()
+            for j in 1..ids.len() {
+                let key = pair_key(ids[j-1],ids[j])
+                let count = counts.get(key) ?? 0
+                counts.insert(key,count+words[i].freq)
+            }
+        }
+        // Map iteration is insertion-ordered. A tie goes to the first pair
+        // in the current tokenization of the most frequent words.
+        let freq: u64 = 1
+        let best: u64 = 0
+        for key in counts.keys_view() {
+            let count = counts.get(key) ?? 0
+            if count > freq {
+                freq = count
+                best = key
+            }
+        }
+        if freq < 2 { break }
+        merges.push(Merge { left: best/65536, right: best%65536 })
+        for i in 0..n {
+            let ids = words[i].ids.view_of()
+            let present = for j in 1..ids.len() {
+                if pair_key(ids[j-1],ids[j]) == best { break true }
+            } else { false }
+            if present { words[i].ids = combine(ids,best,257+step) }
+        }
+    }
+    Tokenizer.restore(merges)?
+}
+
+priv fn ext_class(c: std.text.Char) -> u64 {
+    if std.text.is_whitespace(c) { return 0 }
+    if c >= 48 && c <= 57 { return 2 }
+    if std.text.is_alphanumeric(c) { return 1 }
+    3
+}
+
+priv fn external_end(text: str, at: u64) -> u64 {
+    for suffix in ["'s","'t","'re","'ve","'m","'ll","'d"] {
+        if text[at..text.len()].starts_with(suffix) { return at+suffix.len() }
+    }
+    let first = std.text.decode_char(text,at)
+    let i = at+first.len
+    let cls = ext_class(first.c)
+    if first.c == 32 && i < text.len() { cls = ext_class(std.text.decode_char(text,i).c) }
+    let prev = at
+    while i < text.len() {
+        let c = std.text.decode_char(text,i)
+        if ext_class(c.c) != cls { break }
+        prev = i
+        i = i+c.len
+    }
+    if cls == 0 && i < text.len() && prev > at { return prev }
+    i
+}

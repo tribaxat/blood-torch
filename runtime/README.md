@@ -1,0 +1,59 @@
+# BloodTorch training workers
+
+The CPU and CUDA builds expose the same long-lived training session. The host owns the dataset, job queue, controls, energy accounting and evaluation split. Each child owns one predictor and its optimizer. All code in the training and inference path is Blood. The CUDA child also loads the NVIDIA driver and cuBLAS.
+
+Run the following commands in PowerShell after `bootstrap.ps1`.
+
+```powershell
+pwsh -NoProfile -File runtime/build.ps1
+pwsh -NoProfile -File runtime/build.ps1 -Gpu
+```
+
+The outputs are `runs/bloodtorch-cpu.exe` and `runs/bloodtorch-cuda.exe`. Select an alternate directory with `-OutputDirectory`. For CUDA set `BLOODTORCH_CUDA` or pass `-Cuda` with the CUDA toolkit root. Place the cuBLAS DLLs alongside the executable or on the child process PATH. The regular byte training CLI and the standalone GPU benchmark remain separate.
+
+## Example
+
+Run the child in a working directory where the output names are unused. Each line on stdin is one request, each line on stdout is one reply. The literal line `quit` or EOF closes the process. Only the controlling local program should be allowed to send commands or choose filesystem paths.
+
+```powershell
+$docs = @('The red kite is over the hill. Mia picks it up and walks home. ' * 16)
+@(
+  (ConvertTo-Json -Compress -InputObject @{ docs=$docs; seed=42; memory=$true; merges=8 })
+  '{"op":"step","rate":0.002}'
+  '{"op":"save","path":"training.btr","resume":true}'
+  '{"op":"step","rate":0.001}'
+  '{"op":"restore","path":"training.btr"}'
+  '{"op":"save","path":"trained.bt"}'
+  '{"op":"score","docs":["Tom took the blue kite."]}'
+  '{"op":"generate","prompt":"Mia","length":40}'
+  'quit'
+) | .\runs\bloodtorch-cpu.exe
+```
+
+## Session protocol
+
+The opening object requires an array of UTF-8 strings named `docs`. For inference, pass an empty array and `base` pointing at the chosen checkpoint. For a new run, select a supported `size`, `seed`, a BPE merge limit from 0 through 767 and an optional `memory` boolean. The default batch has 16 sequences of length 128. Contexts of 256 and 512 use 8 and 4 rows to preserve 2,048 predictions. The CPU backend defaults to eight independent groups. Its fixed-order gradient reduction precedes one global norm clip and one AdamW update.
+
+| Command | Effect |
+| --- | --- |
+| `stream`, `encode` | Return delivered token IDs or encode new documents with the same token table |
+| `step` | Draw a batch or consume explicit start offsets or packed windows. Return step, average loss, per-row losses and predicted byte count |
+| `context` | Rebuild for a different context while retaining weights and moments |
+| `score`, `read` | Measure bits per original UTF-8 byte through the last partial window, or return four answer losses for each question |
+| `generate`, `xray`, `ablated` | Sample, inspect the next-token distribution or score with a selected head muted |
+| `save`, `restore` | Write an unused file, or restore a resumable snapshot with matching shape and tokenization |
+| `index` | Attach a validated external continuation table. The frozen table participates in scoring only |
+| `adapt`, `load_adapter`, `save_adapter`, `clear_adapter` | Train or manage rank-four, story recall and translation readouts separately from the base |
+| `teacher`, `fit` | Fit a copy using an optional frozen teacher for rehearsal. CUDA uses a second forward-only graph |
+| `projection`, `quiz` | Train and fold a rank-four final attention update, or evaluate exact synthetic completions |
+
+Check [worker.blood](worker.blood) for field names. An invalid request or a failed write terminates the worker. A controller must reject incomplete replies and failed exits. The protocol contains private model data and is intended for a local pipe, never a public endpoint.
+
+## Files and recovery
+
+- BT01 retains the original 257-token inference layout. BT02 adds a memory flag, merge count and ordered merge pairs before the weights. Neither format stores input documents.
+- BTR1 adds the optimizer step, batch RNG position and both moment arrays. BTR2 also stores a moving average for evaluation. Supply the same dataset when resuming. External samplers and training policies must restore their own state.
+- BTP1 is the frozen CPU interchange for converted GPT-2 weights with absolute positions. It uses the first 128 positions, transposed projection matrices and a byte-first vocabulary. The supported head width is divisible by eight. It cannot be used for full-backbone updates.
+- BTA1 stores a vocabulary-restricted translation readout. Ordinary rank-four factors are stored separately in JSON. An external index and adapters must be preserved alongside a base when required.
+
+Floating-point atomic reductions on CUDA can give slightly different trajectories. Exact CPU continuation requires the same worker count, batch selection and optimizer settings.

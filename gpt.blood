@@ -3,7 +3,7 @@ namespace bloodtorch
 // The unmerged Um tokenizer has 256 byte IDs and END=256.
 // The embedding is also the output projection. No learned position table.
 @derive(Copy)
-struct GPT { layers: u64, width: u64, vocab: u64 = 257 }
+struct GPT { layers: u64, width: u64, vocab: u64 = 257, memory: bool = false, absolute_head: u64 = 0, epsilon: f32 = 0.00001 }
 
 struct Block { n1: u64, n2: u64, qkv: Dense, out: Dense, up: Dense, down: Dense }
 
@@ -12,7 +12,7 @@ fn GPT.start(g: GPT, index: u64) -> u64 {
     g.vocab*w + index*(12*w*w+13*w)
 }
 
-fn GPT.count(g: GPT) -> u64 { g.start(g.layers)+2*g.width }
+fn GPT.count(g: GPT) -> u64 { g.memory_offset()+(if g.memory { 17*g.width } else if g.absolute_head != 0 { 128*g.width } else { 0 }) }
 
 fn GPT.block(g: GPT, index: u64) -> Block {
     let w = g.width
@@ -53,6 +53,10 @@ fn GPT.init(g: GPT, seed: u64) -> Vec<f32> {
         normal(mut p,b.down.offset,4*w*w,scaled,mut rng)
     }
     for j in 0..w { p[g.start(g.layers)+j] = 1.0 }
+    if g.memory {
+        let bound: f32 = 1.0/std.f32.sqrt(w.to_f32())
+        for i in 0..(16*w) { p[g.memory_offset()+i] = (2.0*rng.uniform()-1.0)*bound }
+    }
     p
 }
 
@@ -67,44 +71,66 @@ fn add(mut x: [f32], y: [f32]) {
 }
 
 fn GPT.forward(g: GPT, p: [f32], ids: [u64], time: u64) -> Prediction {
-    assert time > 0 && time <= 128 && ids.len()%time == 0
+    g.forward_prefix(p,ids,time,g.layers,true)
+}
+
+fn GPT.forward_prefix(g: GPT, p: [f32], ids: [u64], time: u64, depth: u64, with_memory: bool) -> Prediction {
+    assert depth <= g.layers && (g.absolute_head == 0 || time <= 128)
+    assert time > 0 && time <= 512 && ids.len()%time == 0
     assert p.len() == g.count()
     let w = g.width
     let x = zeros(ids.len()*w)
     for r in 0..ids.len() {
         assert ids[r] < g.vocab
-        for j in 0..w { x[r*w+j] = p[ids[r]*w+j] }
+        for j in 0..w {
+            x[r*w+j] = p[ids[r]*w+j]
+            if g.absolute_head != 0 { x[r*w+j] = x[r*w+j]+p[g.memory_offset()+(r%time)*w+j] }
+        }
     }
     let layers = Vec.new<LayerCache>()
-    for i in 0..g.layers {
+    for i in 0..depth {
         let b = g.block(i)
-        let n1 = normalize(x,p,b.n1,w)
+        let n1 = normalized(x,p,b.n1,w,g.epsilon)
         let qkv = project(n1.y,p,b.qkv)
-        let att = attention(move qkv,w,time)
+        let att = if g.absolute_head == 0 { attention(move qkv,w,time) } else { heads_forward(move qkv,w,time,g.absolute_head,false) }
         add(mut x,project(att.y,p,b.out))
-        let n2 = normalize(x,p,b.n2,w)
+        let n2 = normalized(x,p,b.n2,w,g.epsilon)
         let pre = project(n2.y,p,b.up)
         let slope = zeros(pre.len())
-        let hidden = gelu(pre,mut slope)
+        let hidden = if g.absolute_head == 0 { gelu(pre,mut slope) } else {
+            for j in 0..pre.len() {
+                let z = pre[j]
+                pre[j] = 0.5*z*(1.0+std.f32.tanh(0.7978845608*(z+0.044715*z*z*z)))
+            }
+            pre
+        }
         add(mut x,project(hidden,p,b.down))
         layers.push(LayerCache { n1, att, n2, hidden, slope })
     }
-    let last = normalize(x,p,g.start(g.layers),w)
+    let last = normalized(x,p,g.start(g.layers),w,g.epsilon)
     let logits = project(last.y,p,g.head())
+    if g.memory && with_memory { memory_forward(g,p,last.y,ids,time,mut logits) }
     Prediction { layers, last, logits }
 }
 
 // Turns logits into d(mean cross entropy)/d(logits) for the backward pass.
 fn cross_entropy(mut logits: [f32], targets: [u64], vocab: u64) -> f32 {
+    let losses = zeros(1)
+    cross_entropy_rows(mut logits,targets,vocab,mut losses)
+}
+
+fn cross_entropy_rows(mut logits: [f32], targets: [u64], vocab: u64, mut row_losses: [f32]) -> f32 {
     let total: f64 = 0.0
     let n = targets.len()
-    assert n > 0 && logits.len() == n*vocab
+    assert n > 0 && logits.len() == n*vocab && row_losses.len() > 0 && n%row_losses.len() == 0
+    let width = n/row_losses.len()
     for r in 0..n {
         assert targets[r] < vocab
         let at = r*vocab+targets[r]
         let correct = logits[at]
         let z = softmax(mut logits,r*vocab,vocab)
         total = total+(z-correct).to_f64()
+        row_losses[r/width] = row_losses[r/width]+(z-correct)/width.to_f32()
         logits[at] = logits[at]-1.0
     }
     for i in 0..logits.len() { logits[i] = logits[i]/n.to_f32() }
@@ -124,8 +150,10 @@ fn layer_back(c: LayerCache, b: Block, p: [f32], time: u64, mut dx: [f32], mut d
 }
 
 fn GPT.backward(g: GPT, p: [f32], ids: [u64], time: u64, pred: Prediction) -> Vec<f32> {
+    assert g.absolute_head == 0
     let dp = zeros(p.len())
     let dy = project_back(pred.last.y,p,g.head(),pred.logits,mut dp)
+    if g.memory { memory_back(g,p,pred.last.y,ids,time,pred.logits,mut dp,mut dy) }
     let dx = norm_back(pred.last,p,g.start(g.layers),g.width,dy,mut dp)
     for k in 0..g.layers {
         let i = g.layers-1-k

@@ -1,6 +1,6 @@
 namespace btcli
 
-fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
     let seen = Map.new<str,bool>()
     let valid = bloodtorch.corpus(mut seen,38179,32)
     if args.len() == 2 && (args[0] == "eval" || args[0] == "score") {
@@ -13,13 +13,15 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoErr
         std.sys.Stdio.write_out("reloaded validation=$loss\nsample: ${bloodtorch.sample(saved.g,saved.p,91)}\n")?
         return
     }
-    if (args.len() != 4 && args.len() != 5) || args[0] != "train" {
-        std.sys.Stdio.write_out("bloodtorch train small|medium|large STEPS NEW.bt [SEED]\nbloodtorch eval|score MODEL.bt\n")?
+    if (args.len() < 4 || args.len() > 6) || args[0] != "train" {
+        std.sys.Stdio.write_out("bloodtorch train small|medium|large STEPS NEW.bt [SEED] [WORKERS]\nbloodtorch eval|score MODEL.bt\n")?
         return
     }
     let g = bloodtorch.model(args[1])?
     let steps = std.num.parse_u64(args[2]) ?? 0
-    let seed: u64 = if args.len() == 5 { std.num.parse_u64(args[4]) ?? 0 } else { 42 }
+    let seed: u64 = if args.len() >= 5 { std.num.parse_u64(args[4]) ?? 0 } else { 42 }
+    let workers: u64 = if args.len() == 6 { std.num.parse_u64(args[5]) ?? 0 } else { 4 }
+    if workers == 0 || workers > 8 { fail std.Malformed { at: 5 } }
     if steps == 0 || steps > 1000000 || seed == 0 || seed >= 2147483647 { fail std.Malformed { at: 2 } }
     if std.sys.Fs.exists(args[3])? {
         std.sys.Stdio.write_out("Choose a new checkpoint path. File already exists.\n")?
@@ -31,17 +33,19 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoErr
     let rng = bloodtorch.Random { state: seed }
     let initial = bloodtorch.evaluate(g,p,valid)
     std.sys.Stdio.write_out("BloodTorch CPU size=${args[1]} parameters=${p.len()} seed=$seed batch=16 context=128 train_tokens=${train.len()} validation_tokens=${(valid.len()-1)/128*128}\nstep=0 validation=$initial\n")?
+    let start = std.perf.now_ns()
     for step in 1..=steps {
         let b = bloodtorch.batch(train,mut rng)
-        let pred = g.forward(p,b.x,128)
-        let loss = bloodtorch.cross_entropy(mut pred.logits,b.y,257)
+        let grad = bloodtorch.parallel_gradient(g,p,b.x,b.y,128,workers)
+        let loss = grad.loss
         assert std.f32.is_finite(loss)
-        let grad = g.backward(p,b.x,128,pred)
-        let norm = opt.update(mut p,grad,0.003)
+        let norm = opt.update(mut p,grad.values,0.003)
         if step == 1 || step%25 == 0 || step == steps {
             std.sys.Stdio.write_out("step=$step train=$loss grad_norm=$norm\n")?
         }
     }
+    let ms = (std.perf.now_ns()-start).to_f64()/1000000.0
+    std.sys.Stdio.write_out("workers=$workers training_ms=$ms\n")?
     let final_loss = bloodtorch.evaluate(g,p,valid)
     assert std.f32.is_finite(final_loss)
     std.sys.Fs.write(args[3],bloodtorch.encode(g,p))?
@@ -51,5 +55,5 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoErr
 }
 
 pub fn main() fails { std.sys.IoError, std.Malformed } {
-    provide { std.sys.Host } { run(std.os.args())? }
+    provide { std.sys.Host, std.tasks.PoolTasks } { run(std.os.args())? }
 }

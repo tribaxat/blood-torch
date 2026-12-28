@@ -28,25 +28,29 @@ fn rotate(mut qkv: [f32], width: u64, time: u64, inverse: bool) {
 struct Attention { qkv: Vec<f32>, probs: Vec<f32>, y: Vec<f32> }
 
 fn attention(move qkv: Vec<f32>, w: u64, time: u64) -> Attention {
-    rotate(mut qkv,w,time,false)
+    heads_forward(move qkv,w,time,32,true)
+}
+
+fn heads_forward(move qkv: Vec<f32>, w: u64, time: u64, hd: u64, rotary: bool) -> Attention {
+    if rotary { rotate(mut qkv,w,time,false) }
     let rows = qkv.len()/(3*w)
-    let heads = w/32
+    let heads = w/hd
     let probs = zeros(rows*heads*time)
     let y = zeros(rows*w)
-    let scale: f32 = 1.0/std.f32.sqrt(32.0)
+    let scale: f32 = 1.0/std.f32.sqrt(hd.to_f32())
     for r in 0..rows {
         let t = r%time
         for h in 0..heads {
-            let q = r*3*w + h*32
+            let q = r*3*w + h*hd
             let start = (r*heads+h)*time
             for j in 0..=t {
-                let k = (r-t+j)*3*w + w + h*32
-                probs[start+j] = dot(qkv,q,qkv,k,32)*scale
+                let k = (r-t+j)*3*w + w + h*hd
+                probs[start+j] = dot(qkv,q,qkv,k,hd)*scale
             }
             let _ = softmax(mut probs,start,t+1)
             for j in 0..=t {
-                let v = (r-t+j)*3*w + 2*w + h*32
-                add_scaled(mut y,r*w+h*32,qkv,v,32,probs[start+j])
+                let v = (r-t+j)*3*w + 2*w + h*hd
+                add_scaled(mut y,r*w+h*hd,qkv,v,hd,probs[start+j])
             }
         }
     }

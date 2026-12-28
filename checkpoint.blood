@@ -1,0 +1,103 @@
+namespace bloodtorch
+
+// BT01 is unchanged. BT02 adds the vocabulary and learned memory. BTR1
+// also holds both AdamW moments, step counter and batch RNG position.
+// No training documents, file paths or application data are serialized.
+fn checkpoint(s: TrainingState, resume: bool) -> Vec<u8> {
+    assert s.p.len() == s.g.count() && s.g.vocab == s.tok.vocab()
+    if !resume && !s.g.memory && s.g.vocab == 257 { return encode(s.g,s.inference()) }
+    let b = std.bytes.Bytes.new()
+    b.push_str(if resume && !s.average.is_empty() { "BTR2" } else if resume { "BTR1" } else { "BT02" })
+    b.push_u32_le(s.g.layers.to_u32())
+    b.push_u32_le(s.g.width.to_u32())
+    b.push_u32_le(if s.g.memory { 1 } else { 0 })
+    b.push_u32_le(s.tok.merges.len().to_u32())
+    for m in s.tok.merges {
+        b.push_u32_le(m.left.to_u32())
+        b.push_u32_le(m.right.to_u32())
+    }
+    let source = if resume { s.p.view_of() } else { s.inference() }
+    for w in source { b.push_u32_le(w.to_bits()) }
+    if resume {
+        b.push_u64_le(s.opt.step)
+        b.push_u64_le(s.rng.state)
+        for x in s.opt.first { b.push_u32_le(x.to_bits()) }
+        for x in s.opt.second { b.push_u32_le(x.to_bits()) }
+        for x in s.average { b.push_u32_le(x.to_bits()) }
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn read_vector(mut r: std.bytes.Reader, n: u64, nonnegative: bool) -> Vec<f32> fails { std.Malformed } {
+    let v = zeros(n)
+    for i in 0..n {
+        let x = std.f32.from_bits(r.u32_le() ?? 0x7fc00000)
+        if !std.f32.is_finite(x) || (nonnegative && x < 0.0) { fail std.Malformed { at: r.pos() } }
+        v[i] = x
+    }
+    v
+}
+
+fn restore_training(bytes: [u8], seed: u64, resume: bool) -> TrainingState fails { std.Malformed } {
+    if bytes.len() < 12 || seed == 0 || seed >= 2147483647 { fail std.Malformed { at: 0 } }
+    let r = std.bytes.Reader.new(bytes)
+    let magic = r.u32_le() ?? 0
+    let old = magic == 0x31305442
+    let averaged = magic == 0x32525442
+    let full = magic == 0x31525442 || averaged
+    if (!old && !full && magic != 0x32305442) || (resume && !full) { fail std.Malformed { at: 0 } }
+    let layers = (r.u32_le() ?? 0).to_u64()
+    let width = (r.u32_le() ?? 0).to_u64()
+    let flags: u32 = if old { 0 } else { r.u32_le() ?? 2 }
+    let n: u64 = if old { 0 } else { (r.u32_le() ?? 8193).to_u64() }
+    if (layers != 2 && layers != 4 && layers != 6) || width != 32*layers || flags > 1 || n > 8192 {
+        fail std.Malformed { at: 4 }
+    }
+    let g = GPT { layers, width, vocab: 257+n, memory: flags == 1 }
+    let expected = n*8+g.count()*4+(if full { 16+(if averaged {12u64} else {8u64})*g.count() } else { 0 })
+    if r.remaining() != expected { fail std.Malformed { at: r.pos() } }
+    let pairs = Vec.new<Merge>()
+    for _ in 0..n {
+        let a = (r.u32_le() ?? 0).to_u64()
+        let b = (r.u32_le() ?? 0).to_u64()
+        pairs.push(Merge { left: a, right: b })
+    }
+    let tok = Tokenizer.restore(pairs)?
+    let p = read_vector(mut r,g.count(),false)?
+    if !full { return TrainingState { g, p, tok, average: Vec.new<f32>(), rng: Random { state: seed }, opt: AdamW.new(g.count()) } }
+    let step = r.u64_le() ?? 0
+    let state = r.u64_le() ?? 0
+    if state == 0 || state >= 2147483647 || step > 1000000000000 { fail std.Malformed { at: r.pos() } }
+    let first = read_vector(mut r,g.count(),false)?
+    let second = read_vector(mut r,g.count(),true)?
+    let average = if averaged { read_vector(mut r,g.count(),false)? } else { Vec.new<f32>() }
+    if !resume && averaged { p = average.clone() }
+    if !resume { return TrainingState { g, p, tok, average: Vec.new<f32>(), rng: Random { state: seed }, opt: AdamW.new(g.count()) } }
+    TrainingState { g,p,tok,average,rng: Random { state },opt: AdamW { step,first,second } }
+}
+
+// Frozen GPT-2 inference interchange. Only the first 128 absolute positions
+// are needed for this worker. Input tensors have already been transposed
+// and the vocabulary reordered into byte, marker, then merge order.
+fn frozen_model(bytes: [u8], seed: u64) -> TrainingState fails { std.Malformed } {
+    let r = std.bytes.Reader.new(bytes)
+    if (r.u32_le() ?? 0) != 0x31505442 { fail std.Malformed { at: 0 } }
+    let layers = (r.u32_le() ?? 0).to_u64()
+    let width = (r.u32_le() ?? 0).to_u64()
+    let hd = (r.u32_le() ?? 0).to_u64()
+    let eps = std.f32.from_bits(r.u32_le() ?? 0)
+    let n = (r.u32_le() ?? 0).to_u64()
+    if layers == 0 || layers > 128 || width == 0 || width > 4096 || hd == 0 || hd%8 != 0 || width%hd != 0 ||
+        !std.f32.is_finite(eps) || eps <= 0.0 || n > 65279 || seed == 0 || seed >= 2147483647 { fail std.Malformed { at: 4 } }
+    let g = GPT { layers,width,vocab: 257+n,absolute_head: hd,epsilon: eps }
+    if g.count() > 130000000 || r.remaining() != 8*n+4*g.count() { fail std.Malformed { at: 8 } }
+    let pairs = Vec.new<Merge>()
+    for _ in 0..n {
+        let left = (r.u32_le() ?? 0).to_u64()
+        let right = (r.u32_le() ?? 0).to_u64()
+        pairs.push(Merge { left,right })
+    }
+    let tok = Tokenizer.from_pairs(pairs,true)?
+    let p = read_vector(mut r,g.count(),false)?
+    TrainingState { g,p,tok,average: Vec.new<f32>(),opt: AdamW.new(0),rng: Random { state: seed } }
+}

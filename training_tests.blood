@@ -1,0 +1,128 @@
+namespace bloodtorch
+
+test "BPE honors weighted frequency, first occurrence, spaces and Unicode bytes" {
+    let docs = ["ab ab ab!", "aba! aaa", "café Ča 4... café", "👩‍🔬🩸!?   aa _50\n", "ab ab ab!"]
+    let t = Tokenizer.learn(docs,16)?
+    assert t.vocab() == 267
+    let a = t.encode(docs[0])
+    assert a.len() == 4 && a[0] == 257 && a[1] == 258 && a[2] == 258 && a[3] == 33
+    let b = t.encode(docs[2])
+    assert b.len() == 11 && b[0] == 265 && b[7] == 266
+    for doc in docs { assert t.text(t.encode(doc))? == doc }
+    assert t.documents(["","ab"])[1] == 256
+}
+
+test "memory starts silent, uses only earlier keys and learns repeated targets" {
+    let plain = model("small")?
+    let g = GPT { memory: true, ..plain }
+    let p = g.init(7)
+    let x: [u64; 6] = [256,3,5,3,4,3]
+    let y: [u64; 6] = [3,5,3,4,3,5]
+    let initial = plain.forward(plain.init(7),x,6)
+    let quiet = g.forward(p,x,6)
+    for i in 0..quiet.logits.len() { assert quiet.logits[i] == initial.logits[i] }
+    let gain = g.memory_offset()+16*64
+    p[gain] = 0.1
+    let a = g.forward(p,x,6)
+    let b = g.forward(p,[256,3,5,3,4,2],6)
+    for i in 0..(5*257) { assert a.logits[i] == b.logits[i] }
+    let grad = gradient(g,p,x,y,6)
+    let ranges = [g.memory_offset(),g.memory_offset()+512,gain,g.count()]
+    for i in 0..3 {
+        let pos = ranges[i]
+        for j in ranges[i]..ranges[i+1] {
+            if std.f32.abs(grad.values[j]) > std.f32.abs(grad.values[pos]) { pos = j }
+        }
+        let w = p[pos]
+        p[pos] = w+0.001
+        let hi = objective(g,p,x,y,6)
+        p[pos] = w-0.001
+        let lo = objective(g,p,x,y,6)
+        p[pos] = w
+        assert std.f32.abs(grad.values[pos]) > 0.00001
+        assert std.f32.abs((hi-lo)/0.002-grad.values[pos]) < 0.001
+    }
+}
+
+test "parallel gradient has correct weighting for uneven groups" {
+    provide { std.tasks.PoolTasks } {
+        let g = model("small")?
+        let p = g.init(23)
+        let x: [u64; 9] = [256,4,5,6,7,8,9,2,3]
+        let y: [u64; 9] = [4,5,6,7,8,9,2,3,4]
+        let a = gradient(g,p,x,y,3)
+        let b = parallel_gradient(g,p,x,y,3,2)
+        assert std.f32.abs(a.loss-b.loss) < 0.00001
+        for i in 0..p.len() { assert std.f32.abs(a.values[i]-b.values[i]) < 0.00001 }
+    }
+}
+
+test "BTR1 exactly resumes RNG and both optimizer moments, BT02 starts a new run" {
+    provide { std.tasks.PoolTasks } {
+        let tok = Tokenizer.learn(["one two three one two three"],8)?
+        let a = TrainingState.new("small",move tok,true,77)?
+        let ids = Vec.new<u64>()
+        for i in 0..800 { ids.push(i%a.g.vocab) }
+        let _ = a.advance(ids,0.003,2)?
+        let b = restore_training(checkpoint(a,true),1,true)?
+        let c = restore_training(checkpoint(a,false),1,false)?
+        assert c.opt.step == 0 && c.rng.state == 1 && c.g.memory
+        assert c.tok.vocab() == a.tok.vocab()
+        assert b.opt.step == 1 && b.rng.state == a.rng.state
+        let la = a.advance(ids,0.001,2)?
+        let lb = b.advance(ids,0.001,2)?
+        assert la == lb
+        for i in 0..a.p.len() { assert a.p[i] == b.p[i] }
+    }
+}
+
+test "rank four and causal recall factors receive correct gradients on a frozen base" {
+    let g = model("small")?
+    let p = g.init(73)
+    let ids: [u64; 6] = [256,3,7,3,9,3]
+    let targets: [u64; 6] = [3,7,3,9,3,9]
+    let pred = g.forward(p,ids,6)
+    let a = Adapter.new(g,true,42)
+    let initial = pred.logits.clone()
+    a.apply(ids,6,pred.last.y,mut initial)
+    for i in 0..initial.len() { assert initial[i] == pred.logits[i] }
+    let keys = 4*(g.width+g.vocab)
+    let gain = keys+4*g.vocab
+    a.factors[gain+3] = 0.05
+    a.factors[4*g.width+4*9] = 0.1
+    let dy = pred.logits.clone()
+    a.apply(ids,6,pred.last.y,mut dy)
+    let _ = cross_entropy(mut dy,targets,g.vocab)
+    let grad = a.backward(ids,6,pred.last.y,dy)
+    let ranges = [0u64,4*g.width,keys,gain,a.factors.len()]
+    for k in 0..4 {
+        let i = ranges[k]
+        for j in ranges[k]..ranges[k+1] {
+            if std.f32.abs(grad[j]) > std.f32.abs(grad[i]) { i = j }
+        }
+        let hi = pred.logits.clone()
+        let lo = pred.logits.clone()
+        let v = a.factors[i]
+        a.factors[i] = v+0.001
+        a.apply(ids,6,pred.last.y,mut hi)
+        a.factors[i] = v-0.001
+        a.apply(ids,6,pred.last.y,mut lo)
+        a.factors[i] = v
+        let estimate = (cross_entropy(mut hi,targets,g.vocab)-cross_entropy(mut lo,targets,g.vocab))/0.002
+        assert std.f32.abs(estimate-grad[i]) < 0.001
+    }
+}
+
+test "resumable averages keep both predictors and inference uses the average" {
+    let tok = Tokenizer.restore([])?
+    let state = TrainingState.new("small",move tok,false,73)?
+    let before = state.p[0]
+    state.smooth(1.0)
+    state.p[0] = before+1.0
+    state.smooth(0.125)
+    let saved = restore_training(checkpoint(state,true),1,true)?
+    let predict = decode(checkpoint(state,false))?
+    assert saved.p[0] == state.p[0]
+    assert saved.inference()[0] == predict.p[0]
+    assert std.f32.abs(predict.p[0]-before-0.125) < 0.00001
+}

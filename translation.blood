@@ -1,0 +1,134 @@
+namespace bloodtorch
+
+// Vocabulary-restricted residual readout over the last sixteen normalized
+// input embeddings. The frozen predictor's other logits remain unchanged.
+struct Translation { targets: Vec<u64>, center: Vec<f32>, readout: Vec<f32> }
+
+fn Translation.new(g: GPT, p: [f32], move targets: Vec<u64>) -> Translation fails { std.Malformed } {
+    if targets.is_empty() || targets.len() > 256 { fail std.Malformed { at: 0 } }
+    for i in 0..targets.len() {
+        if targets[i] >= g.vocab || (i > 0 && targets[i] <= targets[i-1]) { fail std.Malformed { at: i } }
+    }
+    let center = zeros(g.width)
+    for i in 0..g.vocab { add_scaled(mut center,0,p,i*g.width,g.width,1.0/g.vocab.to_f32()) }
+    let readout = zeros(targets.len()*16*g.width)
+    Translation { targets,center,readout }
+}
+
+fn Translation.features(t: Translation, p: [f32], ids: [u64], time: u64, row: u64, mut dest: [f32]) {
+    let w = t.center.len()
+    let n = std.num.min(16,row%time+1)
+    for j in 0..n {
+        let start = ids[row-j]*w
+        let sq: f32 = 0.0
+        for k in 0..w {
+            let v = p[start+k]-t.center[k]
+            sq = sq+v*v
+        }
+        let norm = std.f32.max(1e-12,std.f32.sqrt(sq))
+        for k in 0..w { dest[k*16+15-j] = (p[start+k]-t.center[k])/norm }
+    }
+}
+
+fn Translation.apply(t: Translation, g: GPT, p: [f32], ids: [u64], time: u64, mut y: [f32]) {
+    let n = 16*g.width
+    let tmp = zeros(n)
+    for i in 0..ids.len() {
+        if i%time == 0 { for j in 0..n { tmp[j] = 0.0 } }
+        t.features(p,ids,time,i,mut tmp)
+        for j in 0..t.targets.len() {
+            let at = i*g.vocab+t.targets[j]
+            y[at] = y[at]+dot(tmp,0,t.readout,j*n,n)
+        }
+    }
+}
+
+fn Translation.pack(t: Translation) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("BTA1")
+    b.push_u32_le(t.targets.len().to_u32())
+    for id in t.targets { b.push_u32_le(id.to_u32()) }
+    for x in t.readout { b.push_u32_le(x.to_bits()) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn Translation.load(g: GPT, p: [f32], bytes: [u8]) -> Translation fails { std.Malformed } {
+    let r = std.bytes.Reader.new(bytes)
+    if (r.u32_le() ?? 0) != 0x31415442 { fail std.Malformed { at: 0 } }
+    let count = (r.u32_le() ?? 0).to_u64()
+    if count > 256 || r.remaining() != count*(4+64*g.width) { fail std.Malformed { at: count } }
+    let targets = Vec.new<u64>()
+    for _ in 0..count { targets.push((r.u32_le() ?? 0).to_u64()) }
+    let t = Translation.new(g,p,move targets)?
+    t.readout = read_vector(mut r,t.readout.len(),false)?
+    t
+}
+
+fn train_translation(mut s: TrainingState, lines: [str], rate: f32, units: u64) -> f32 fails { std.Malformed } {
+    if lines.is_empty() || lines.len() > 1024 || rate <= 0.0 || rate > 0.1 || units == 0 || units > 256 {
+        fail std.Malformed { at: 0 }
+    }
+    let ids = Vec.new<Vec<u64>>()
+    let spans = Vec.new<u64>()
+    let labels = Vec.new<u64>()
+    let words = Set.new<u64>()
+    for line in lines {
+        let cut = (line.find("Spanish:") ?? line.len())+8
+        if cut >= line.len() { fail std.Malformed { at: cut } }
+        let seq = s.tok.documents([line[0..cut].clone()])
+        let answer = s.tok.encode(line[cut..line.len()])
+        if seq.len()+answer.len() > 128 || answer.len() == 0 { fail std.Malformed { at: cut } }
+        spans.push(seq.len()-1)
+        for i in 0..answer.len() {
+            labels.push(answer[i])
+            words.insert(answer[i])
+            if i+1 < answer.len() { seq.push(answer[i]) }
+        }
+        ids.push(move seq)
+    }
+    let targets = Vec.new<u64>()
+    for k in 0..s.g.vocab { if words.contains(k) { targets.push(k) } }
+    let t = Translation.new(s.g,s.p,move targets)?
+    let dim = 16*s.g.width
+    if labels.len()*dim > 80000000 { fail std.Malformed { at: dim } }
+    let features = zeros(labels.len()*dim)
+    let classes = Vec.new<u64>()
+    let scores = Vec.new<f32>()
+    let size = t.targets.len()
+    for i in 0..ids.len() {
+        let pred = s.g.forward(s.p,ids[i],ids[i].len())
+        for row in spans[i]..ids[i].len() {
+            let at = classes.len()
+            let x = zeros(dim)
+            t.features(s.p,ids[i],ids[i].len(),row,mut x)
+            for k in 0..dim { features[at*dim+k] = x[k] }
+            let start = row*s.g.vocab
+            for j in 0..size {
+                if t.targets[j] == labels[at] { classes.push(j) }
+                let offset = start+t.targets[j]
+                scores.push(pred.logits[offset])
+                pred.logits[offset] = -1e30
+            }
+            scores.push(softmax(mut pred.logits,start,s.g.vocab))
+        }
+    }
+    let opt = AdamW.new(t.readout.len())
+    let loss: f32 = 0.0
+    for _ in 0..units {
+        let y = scores.clone()
+        for i in 0..labels.len() {
+            for j in 0..size {
+                let pos = i*(size+1)+j
+                y[pos] = y[pos]+dot(features,i*dim,t.readout,j*dim,dim)
+            }
+        }
+        loss = cross_entropy(mut y,classes,size+1)
+        let grad = zeros(t.readout.len())
+        for i in 0..labels.len() {
+            for j in 0..size { add_scaled(mut grad,j*dim,features,i*dim,dim,y[i*(size+1)+j]) }
+        }
+        let _ = opt.apply(mut t.readout,grad,rate,0.999,0.01,false)
+    }
+    s.translation = .Some(move t)
+    loss
+}
