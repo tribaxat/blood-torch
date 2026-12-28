@@ -25,8 +25,10 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | Archived baseline | `test-baseline.ps1` |
 | Tracked files, links and a clean build | `candidate.ps1`*, which tests the committed `HEAD` only |
 | External package use | `consumer.ps1 -Revision <sha>`, which needs a pushed revision |
+| Both examples from new projects | `examples.ps1 -Revision <sha>`, or `-Local` before a push |
+| Operator and dtype rules of the [compatibility matrix](../docs/compatibility.md) | `compatibility.ps1` |
 
-CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `compatibility.ps1`, `cuda-tensors.ps1`, `cuda-tensors-benchmark.ps1`, `decode.ps1`, `gpt-benchmark.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. `compatibility.ps1` is the exception: it runs on the CPU in a few seconds and asserts the rows of [the compatibility matrix](../docs/compatibility.md), but the owner has not put it in CI. Run it after a change to a refusal or a dtype rule. Read the script and its protocol before starting one.
+CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `cuda-tensors.ps1`, `cuda-tensors-benchmark.ps1`, `decode.ps1`, `gpt-benchmark.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one.
 
 ## Rules
 
