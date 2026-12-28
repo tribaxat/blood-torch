@@ -1,6 +1,6 @@
 # Reverse-mode tape
 
-This API is unreleased and is not used by the GPT library, the workers or any file format. It builds on [CPU tensors](tensor.md). Only `add` and `mul` of same-shape tensors exist, to fix the semantics that later operators reuse.
+This API is unreleased and is not used by the GPT library, the workers or any file format. It builds on [CPU tensors](tensor.md). `add` and `mul` of same-shape tensors and the five view operations below exist, to fix the semantics that later operators reuse.
 
 ```blood
 let ps = bloodtorch.ParamSet.new()
@@ -75,7 +75,7 @@ A node is a `TapeOp` variant. It names its parents by `Var` and holds its own at
 
 | Issue | Needed | Fits as |
 | --- | --- | --- |
-| #28 views, broadcast, reductions, matmul | Layout changes, axes, two saved inputs | `View { src, layout }`, `Broadcast { src, shape }`, `Sum { src, axes }`, `MatMul { a, b }`. `Layout` is `Copy`. Matmul saves its parents, which are already nodes. The shapes of the contributions are checked by the same scratch allocation. |
+| #28 views, broadcast, reductions, matmul | Layout changes, axes, two saved inputs | Views are done: `View { src, layout }` covers reshape, permute, transpose, slice and broadcast. Part B adds `Sum { src, axes }`, `MatMul { a, b }` and broadcasting arithmetic. Matmul saves its parents, which are already nodes. The shapes of the contributions are checked by the same scratch allocation. |
 | #29 classifier | Relu, softmax cross-entropy with integer labels | `Relu { x }` reads the value of `x`. `CrossEntropy { logits, labels: Vec<u64>, probs }` owns the labels and refers to the probabilities as a node. `TapeOp` does not derive `Copy`, so owned payloads are allowed. |
 | #32 GPT | Layer norm, GELU, attention softmax, embedding gather, dropout | Statistics and masks are extra nodes. `Embedding { table, ids: Vec<u64> }` scatters into the table's gradient. A parameter used twice, as in tied embeddings, already sums. |
 
@@ -93,3 +93,58 @@ pwsh -NoProfile -File verify/tensor.ps1
 ```
 
 `tape_tests.blood` holds the semantics tests. They cover hand-calculated values for a shared parameter, accumulation and reset, seeds and refusals, optimizer steps between graphs, each hole in the table above with a control, inference, allocation-free refusals and the resident-size test.
+
+## View nodes
+
+`t.reshape(ps, x, shape)`, `t.permute(ps, x, axes)`, `t.transpose(ps, x, a, b)`, `t.slice(ps, x, axis, start, end)` and `t.broadcast(ps, x, shape)` follow the rules of [views](tensor.md#views-slicing-and-broadcasting). A refusal arrives as `TapeError.Tensor { error }` (for example `Reshape`, `Range`, `Permutation`, `Broadcast`, `Axis`) before anything is pushed, so the tape is unchanged.
+
+**A view node materializes.** A tape node owns its value as a `Tensor`, which is always contiguous and sole owner of its storage, so a node cannot alias its source. The node holds a copy of the viewed elements, in row-major order, and the `Layout` it was read through. Cost: forward time and memory of one output tensor per view node, also for a transpose and a reshape, and the expanded size for a broadcast (a `[1,768]` row stretched to `[4096,768]` holds 4096 rows). The source is not copied twice: a parameter leaf still reads the set, and the node is the only new allocation. A recording and an inference tape both pay this. A graph that wants fewer copies should apply a view to the smallest tensor, and broadcast as late as possible. Because the node is contiguous, a reshape after a permute is always valid, where `TensorView.reshape` of the strided view would be refused. Aliasing nodes would need a borrow from the tape into itself, which the ownership rules do not allow without making every node a holder of its source.
+
+**One backward rule.** The gradient of a view node is the output gradient added, element by element, to the source position the layout names: `src_grad[layout.position(index)] += g[index]`, for every index of the output. This is the transpose of the forward copy and gives each case its rule:
+
+| Operation | Effect of the rule |
+| --- | --- |
+| reshape, permute, transpose | A bijection, so each source element receives one value. |
+| slice | Only the selected region is written. The rest of the source gradient stays 0. An empty slice writes nothing. |
+| broadcast | Output elements on a stretched axis share one position, so their gradients add: the backward sums over the stretched axes. Stretching a length-1 axis to 0 sums nothing and gives 0. |
+
+The scratch gradient of a node is allocated before the pass and added to the set at the end, as for `add` and `mul`, so the stale-parameter check, atomic writes and seed validation apply unchanged. Chained views are separate nodes and the rule is applied once per node.
+
+## Checking a gradient
+
+`GradCheck` (in `gradcheck.blood`) compares the gradient of any scalar function of a `ParamSet` with central finite differences. Any later operator can use it.
+
+```blood
+let ps = bloodtorch.ParamSet.new()
+let w = ps.add(bloodtorch.Tensor.zeros([2,3])?)?
+let report = (bloodtorch.GradCheck {}).run(mut ps, { (mut p: bloodtorch.ParamSet, grad: bool) -> f32 =>
+    my_loss(mut p, grad) ?? std.f32.NAN })
+assert report.ok()
+```
+
+`my_loss(ps, grad)` builds a fresh tape over `ps` and returns the scalar value. When `grad` is true it also runs `backward` or `backward_with`, which adds the gradient into `ps`. When `grad` is false it only returns the value (an inference tape is enough) and must not touch gradients. A closure cannot name a failure, so a failed forward pass returns NaN, and NaN fails every element.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `step` | 0.01 | Each element moves by `step * max(1, abs(x))` in both directions. |
+| `abs_tol`, `rel_tol` | 0.001, 0.005 | An element passes when `abs(analytic - numeric) <= abs_tol + rel_tol * max(abs(analytic), abs(numeric))`. |
+| `kink` | 0.25 | Slope jump that marks a nondifferentiable point. |
+
+**Why these numbers.** The function is evaluated in FP32 (epsilon 1.2e-7). The rounding error of the quotient is about `epsilon * abs(loss) / (2 * step)`, which is 3e-4 for a loss of 100, inside `abs_tol`. The truncation error of the central difference is `step^2 / 6 * f'''`, zero for the linear view rules and about 1e-4 for a cubic with coefficients near 1. A smaller step makes rounding dominate, a larger one makes truncation dominate. Scale test inputs to magnitude about 1 and the loss to at most about 100, or widen the tolerances. The tolerance resolves relative errors of about 1%: a gradient scaled by 1.02 fails and one scaled by 1.002 passes (tested). A wrong rule is normally off by 100% of an element.
+
+**Nondifferentiable points.** The checker also forms the two one-sided slopes. If they differ by more than `kink`, the element is counted in `kinks` and any analytic value between the one-sided slopes, widened by the tolerance, passes. This is the subgradient of `abs` or `relu` at 0 (any value in `[-1, 1]` or `[0, 1]`), and a value outside fails. A differentiable function with curvature above `kink / (2 * step)` (12.5 at the default) is also treated this way, and then the check is wider by that curvature times `step`: use a smaller `step` for such a function. A kink nearer to the point than `step` is seen, a kink farther away is not.
+
+Every element is checked, in all parameters, with 2 evaluations of the function each. The checker zeroes all gradients before and after the check, restores each value exactly, and returns a `GradReport` with `checked`, `kinks`, `failures` and, for the first failing element, `slot`, `index`, `analytic` and `numeric`. A report with `checked == 0` is `ok()`: assert the count when it matters.
+
+## Adding an operator (part B)
+
+An operator is added without touching an existing variant or rule:
+
+1. Add one variant to `TapeOp`, naming its parents by `Var` and keeping attributes inline.
+2. Add one arm to the reachability `match` in `backward_with`, marking the parents live, and one arm to the backward `match`, which takes the node's gradient with `tape_take` and adds into `grads[parent.at]`.
+3. Write the forward function and the rule in a new file. A `priv fn T.f` method is visible to its own file only, so such a file uses `tape_check`, `tape_operand` and `tape_push` from `tape.blood`, as `tape_views.blood` does.
+4. Test the rule alone against hand values and with `GradCheck`, and add a case to the tied-weights comparison when it takes part in a branch.
+
+## Views and the checker: tests
+
+`tape_views_tests.blood` checks every view rule against `GradCheck` and against hand-calculated gradients for rank 0, empty axes, length-1 axes and chains. It compares a graph with a tied weight (used as a transposed copy, a stretched row and directly) with the sum of its three paths run alone, refuses wrong seeds and stale parameters with no write and no allocation, shows that refused views leave the tape alone, and measures that an inference view allocates one output and no op. The checker is shown to pass a right gradient and to fail a gradient that drops a stretched copy, repeats one, or is off by 2%, to accept subgradients at a kink and refuse values outside, to fail on NaN and to leave values and gradients as it found them.

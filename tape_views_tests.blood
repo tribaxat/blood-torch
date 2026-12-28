@@ -1,0 +1,395 @@
+namespace bloodtorch
+
+// Dyadic values (multiples of 1/4), so sums of a few products are exact in f32.
+priv fn gv_fill(shape: [u64], salt: u64) -> Tensor fails { TensorError } {
+    let t = Tensor.zeros(shape)?
+    let w = t.values_mut()
+    for i in 0..w.len() { w[i] = ((i*5+salt)%9).to_f32()*0.25-1.0 }
+    t
+}
+
+priv fn gv_nums(xs: [f32], shape: [u64]) -> Tensor fails { TensorError } {
+    let d = Vec.new<f32>()
+    for x in xs { d.push(x) }
+    Tensor.from_vec(move d,shape)?
+}
+
+priv fn gv_grad_is(ps: ParamSet, shape: [u64], want: [f32]) -> bool {
+    let g = ps.grad(ParamId { at: 0 })
+    if g.layout().shape() != shape { return false }
+    let v = g.values()
+    if v.len() != want.len() { return false }
+    for i in 0..v.len() { if v[i] != want[i] { return false } }
+    true
+}
+
+// Parameter of each case, in slot 0.
+priv fn gv_param(case: u64) -> Tensor fails { TensorError } {
+    match case {
+        1 => gv_fill([2,3,4],3)?,
+        3 => gv_fill([4,3],3)?,
+        4 => gv_fill([2,1,3],3)?,
+        5 => gv_fill([],3)?,
+        6 => gv_fill([0,3],3)?,
+        7 => gv_fill([1,3],3)?,
+        _ => gv_fill([2,3],3)?,
+    }
+}
+
+// One view chain per case, applied to the parameter. Cases 9 to 12 are branches of one tied weight.
+priv fn gv_apply(mut t: GradTape, ps: ParamSet, x: Var, case: u64) -> Var fails { TapeError, TensorError } {
+    match case {
+        0 => t.reshape(ps,x,[3,2])?,
+        1 => t.permute(ps,x,[2,0,1])?,
+        2 => t.transpose(ps,x,0,1)?,
+        3 => t.slice(ps,x,1,1,3)?,
+        4 => t.broadcast(ps,x,[2,4,3])?,
+        5 => t.broadcast(ps,x,[2,2])?,
+        6 => t.reshape(ps,x,[3,0])?,
+        7 => t.transpose(ps,x,0,1)?,
+        8 => t.slice(ps,t.broadcast(ps,t.transpose(ps,x,0,1)?,[4,3,2])?,1,1,3)?,
+        _ => gv_tied(mut t,ps,x,case)?,
+    }
+}
+
+// Three paths of the weight [2,3] into shape [6]: transposed, a stretched row, plain.
+// Case 9 is their sum, 10 to 12 each path alone.
+priv fn gv_tied(mut t: GradTape, ps: ParamSet, x: Var, case: u64) -> Var fails { TapeError, TensorError } {
+    let k1 = t.input(gv_fill([6],1)?)
+    let k2 = t.input(gv_fill([6],2)?)
+    let u = t.mul(ps,t.reshape(ps,t.transpose(ps,x,0,1)?,[6])?,k1)?
+    let row = t.broadcast(ps,t.slice(ps,x,0,1,2)?,[2,3])?
+    let v = t.mul(ps,t.reshape(ps,row,[6])?,k2)?
+    let p = t.reshape(ps,t.param(ps,ParamId { at: 0 })?,[6])?
+    match case {
+        10 => u,
+        11 => v,
+        12 => p,
+        _ => t.add(ps,t.add(ps,u,v)?,p)?,
+    }
+}
+
+// The scalar sum(y*c) of a case. With grad it also adds its gradient, whose seed is c.
+priv fn gv_loss(mut ps: ParamSet, grad: bool, case: u64) -> f32 fails { TapeError, TensorError } {
+    let t = GradTape.new(grad)
+    let y = gv_apply(mut t,ps,t.param(ps,ParamId { at: 0 })?,case)?
+    let c = gv_fill(t.value(ps,y).layout().shape(),7)?
+    let sum: f64 = {
+        let v = t.value(ps,y).values()
+        let w = c.values()
+        let s: f64 = 0.0
+        for i in 0..v.len() { s = s+(v[i]*w[i]).to_f64() }
+        s
+    }
+    if grad { t.backward_with(mut ps,y,c)? }
+    sum.to_f32()
+}
+
+// Backward of one case with a hand-written seed. Returns the set holding the gradient.
+priv fn gv_hand(move w: Tensor, case: u64, seed: Tensor) -> ParamSet fails { TapeError, TensorError } {
+    let ps = ParamSet.new()
+    let id = ps.add(move w)?
+    let t = GradTape.new(true)
+    let y = gv_apply(mut t,ps,t.param(ps,id)?,case)?
+    assert t.value(ps,y).layout().shape() == seed.layout().shape()
+    t.backward_with(mut ps,y,seed)?
+    ps
+}
+
+priv fn gv_checked(case: u64) -> GradReport fails { TapeError, TensorError } {
+    let ps = ParamSet.new()
+    let _ = ps.add(gv_param(case)?)?
+    (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => gv_loss(mut p,g,case) ?? std.f32.NAN })
+}
+
+test "every view rule matches central finite differences" {
+    let sizes: [u64] = [6,24,6,12,6,1,0,3,6,6,6,6,6,6]
+    for case in 0..14 {
+        let r = gv_checked(case)?
+        assert r.ok() && r.checked == sizes[case] && r.kinks == 0
+    }
+}
+
+test "view rules give hand-calculated gradients" {
+    let w6: [f32] = [1.0,2.0,3.0,4.0,5.0,6.0]
+    // Reshape: the flat order is kept.
+    let a = gv_hand(gv_nums(w6,[2,3])?,0,gv_nums([10.0,20.0,30.0,40.0,50.0,60.0],[3,2])?)?
+    assert gv_grad_is(a,[2,3],[10.0,20.0,30.0,40.0,50.0,60.0])
+    // Transpose: grad[i][j] = seed[j][i].
+    let b = gv_hand(gv_nums(w6,[2,3])?,2,gv_nums([10.0,20.0,30.0,40.0,50.0,60.0],[3,2])?)?
+    assert gv_grad_is(b,[2,3],[10.0,30.0,50.0,20.0,40.0,60.0])
+    // Permute [2,0,1] of shape [2,3,4], here on a [2,3,4] tensor of ones with a seed of 1..24.
+    let ones = Tensor.from_vec(Vec.filled<f32>(24,1.0),[2,3,4])?
+    let s: Vec<f32> = Vec.new<f32>()
+    for i in 0..24 { s.push((i+1).to_f32()) }
+    let c = gv_hand(move ones,1,Tensor.from_vec(move s,[4,2,3])?)?
+    // y[a,b,c] = w[b,c,a], so grad[b,c,a] = seed[a,b,c] = a*6+b*3+c+1.
+    let want: Vec<f32> = Vec.new<f32>()
+    for b in 0..2 { for cc in 0..3 { for a in 0..4 { want.push((a*6+b*3+cc+1).to_f32()) } } }
+    assert gv_grad_is(c,[2,3,4],want.view_of())
+    // Slice axis 1, 1..3 of [4,3]: only the selected columns receive a gradient.
+    let d = gv_hand(gv_fill([4,3],3)?,3,gv_nums([1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0],[4,2])?)?
+    assert gv_grad_is(d,[4,3],[0.0,1.0,2.0, 0.0,3.0,4.0, 0.0,5.0,6.0, 0.0,7.0,8.0])
+    // Broadcast [2,1,3] to [2,4,3]: the four stretched copies add up.
+    let s2: Vec<f32> = Vec.new<f32>()
+    for i in 0..24 { s2.push((i+1).to_f32()) }
+    let e = gv_hand(gv_nums(w6,[2,1,3])?,4,Tensor.from_vec(move s2,[2,4,3])?)?
+    // Row a, column k: sum over j of 12a + 3j + k + 1 = 48a + 4k + 22.
+    assert gv_grad_is(e,[2,1,3],[22.0,26.0,30.0,70.0,74.0,78.0])
+}
+
+test "a broadcast over a leading axis and a length-1 axis sums both" {
+    let ps = ParamSet.new()
+    let w = ps.add(gv_nums([1.0,2.0,3.0],[3,1])?)?
+    let t = GradTape.new(true)
+    let y = t.broadcast(ps,t.param(ps,w)?,[2,3,2])?
+    assert t.value(ps,y).at([1,2,1]) == 3.0 && t.value(ps,y).at([0,0,1]) == 1.0
+    let s: Vec<f32> = Vec.new<f32>()
+    for i in 0..12 { s.push((i+1).to_f32()) }
+    t.backward_with(mut ps,y,Tensor.from_vec(move s,[2,3,2])?)?
+    // w[r] collects 4 elements: rows r=0: 1+2+7+8, r=1: 3+4+9+10, r=2: 5+6+11+12.
+    assert gv_grad_is(ps,[3,1],[18.0,26.0,34.0])
+}
+
+test "rank 0, empty and length-1 axes" {
+    // Scalar to [2,2]: the gradient is the sum of the seed and keeps shape [].
+    let a = gv_hand(gv_nums([3.0],[])?,5,gv_nums([1.0,2.0,3.0,4.0],[2,2])?)?
+    assert gv_grad_is(a,[],[10.0])
+    // Scalar reshaped to [1,1].
+    let ps = ParamSet.new()
+    let w = ps.add(gv_nums([3.0],[])?)?
+    let t = GradTape.new(true)
+    let y = t.reshape(ps,t.param(ps,w)?,[1,1])?
+    assert t.value(ps,y).at([0,0]) == 3.0
+    t.backward_with(mut ps,y,gv_nums([5.0],[1,1])?)?
+    assert gv_grad_is(ps,[],[5.0])
+    // An empty tensor reshaped and transposed: nothing to propagate, the gradient keeps its shape.
+    let e = gv_hand(gv_param(6)?,6,Tensor.zeros([3,0])?)?
+    assert gv_grad_is(e,[0,3],[])
+    // Empty slices of a vector write nothing, at the start, the middle and the end.
+    for at in [0u64,2,4] {
+        let p = ParamSet.new()
+        let v = p.add(gv_nums([1.0,2.0,3.0,4.0],[4])?)?
+        let t2 = GradTape.new(true)
+        let z = t2.slice(p,t2.param(p,v)?,0,at,at)?
+        assert t2.value(p,z).layout().shape() == [0]
+        t2.backward_with(mut p,z,Tensor.zeros([0])?)?
+        assert gv_grad_is(p,[4],[0.0,0.0,0.0,0.0])
+    }
+    // Stretching a length-1 axis to 0 sums nothing.
+    let q = ParamSet.new()
+    let m = q.add(gv_nums([1.0,2.0,3.0],[1,3])?)?
+    let t3 = GradTape.new(true)
+    let o = t3.broadcast(q,t3.param(q,m)?,[0,3])?
+    t3.backward_with(mut q,o,Tensor.zeros([0,3])?)?
+    assert gv_grad_is(q,[1,3],[0.0,0.0,0.0])
+    // Length-1 axes: [1,3] to [3,1] to [3,2].
+    let b = gv_hand(gv_nums([1.0,2.0,3.0],[1,3])?,7,gv_nums([4.0,5.0,6.0],[3,1])?)?
+    assert gv_grad_is(b,[1,3],[4.0,5.0,6.0])
+    let c = ParamSet.new()
+    let k = c.add(gv_nums([1.0,2.0,3.0],[3,1])?)?
+    let t4 = GradTape.new(true)
+    let r = t4.broadcast(c,t4.param(c,k)?,[3,2])?
+    t4.backward_with(mut c,r,gv_nums([1.0,2.0,3.0,4.0,5.0,6.0],[3,2])?)?
+    assert gv_grad_is(c,[3,1],[3.0,7.0,11.0])
+}
+
+test "chained views propagate through every node" {
+    let ps = ParamSet.new()
+    let w = ps.add(gv_nums([1.0,2.0,3.0,4.0,5.0,6.0],[2,3])?)?
+    let t = GradTape.new(true)
+    // Transpose, then rows 1..3, then a leading stretch, then flatten.
+    let y1 = t.transpose(ps,t.param(ps,w)?,0,1)?
+    let y2 = t.slice(ps,y1,0,1,3)?
+    let y3 = t.broadcast(ps,y2,[2,2,2])?
+    let y4 = t.reshape(ps,y3,[8])?
+    let got = t.value(ps,y4).values()
+    let want: [f32] = [2.0,5.0,3.0,6.0,2.0,5.0,3.0,6.0]
+    for i in 0..8 { assert got[i] == want[i] }
+    t.backward_with(mut ps,y4,gv_nums([1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0],[8])?)?
+    // The broadcast adds blocks: [6,8,10,12]. The slice puts them in rows 1 and 2 of [3,2].
+    assert gv_grad_is(ps,[2,3],[0.0,6.0,10.0,0.0,8.0,12.0])
+    // A second pass on the kept graph adds again.
+    t.backward_with(mut ps,y4,gv_nums([1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0],[8])?)?
+    assert gv_grad_is(ps,[2,3],[0.0,12.0,20.0,0.0,16.0,24.0])
+}
+
+test "a branched graph with tied weights equals the sum of its separate paths" {
+    let whole = ParamSet.new()
+    let _ = whole.add(gv_param(9)?)?
+    let _ = gv_loss(mut whole,true,9)?
+    let parts = ParamSet.new()
+    let _ = parts.add(gv_param(9)?)?
+    for case in [10u64,11,12] { let _ = gv_loss(mut parts,true,case)? }
+    let a = whole.grad(ParamId { at: 0 }).values()
+    let b = parts.grad(ParamId { at: 0 }).values()
+    // Dyadic data: the two summation orders agree exactly.
+    for i in 0..6 { assert a[i] == b[i] }
+    // Control: every path matters, and a path alone is not the whole.
+    let one = ParamSet.new()
+    let _ = one.add(gv_param(9)?)?
+    let _ = gv_loss(mut one,true,10)?
+    let c = one.grad(ParamId { at: 0 }).values()
+    let mut_diff = { let d = false; for i in 0..6 { if a[i] != c[i] { d = true } }; d }
+    assert mut_diff
+    let r = gv_checked(9)?
+    assert r.ok() && r.checked == 6
+}
+
+test "invalid seeds and stale parameters write no gradient" {
+    let ps = ParamSet.new()
+    let w = ps.add(gv_nums([1.0,2.0,3.0,4.0,5.0,6.0],[2,3])?)?
+    let t = GradTape.new(true)
+    let y = t.transpose(ps,t.param(ps,w)?,0,1)?
+    // [2,3] has the right count and the wrong shape.
+    let bad: [Tensor] = [gv_nums([1.0,1.0,1.0,1.0,1.0,1.0],[2,3])?,gv_nums([1.0,1.0,1.0,1.0,1.0,1.0],[6])?,
+        gv_nums([1.0,1.0,1.0,1.0,1.0,1.0],[3,2,1])?,gv_nums([1.0],[])?,Tensor.zeros([3,0])?]
+    let good = gv_nums([1.0,1.0,1.0,1.0,1.0,1.0],[3,2])?
+    let c0 = std.perf.heap_allocs()
+    for s in bad {
+        let r: Option<TapeError> = try { t.backward_with(mut ps,y,s)?; Option.None } catch { e => .Some(e) }
+        assert r == Option.Some(TapeError.SeedShape)
+        assert gv_grad_is(ps,[2,3],[0.0,0.0,0.0,0.0,0.0,0.0])
+    }
+    // No scratch gradient is built for a refused seed.
+    assert std.perf.heap_allocs() == c0
+    t.backward_with(mut ps,y,good)?
+    assert gv_grad_is(ps,[2,3],[1.0,1.0,1.0,1.0,1.0,1.0])
+    // A parameter written after recording is refused before any write, view or not.
+    ps.zero_grad()
+    ps.set(w,[0,0],9.0)
+    let stale: Option<TapeError> = try { t.backward_with(mut ps,y,good)?; Option.None } catch { e => .Some(e) }
+    assert stale == Option.Some(TapeError.Stale { param: w })
+    assert gv_grad_is(ps,[2,3],[0.0,0.0,0.0,0.0,0.0,0.0])
+}
+
+test "a refused view leaves the tape unchanged" {
+    let ps = ParamSet.new()
+    let w = ps.add(gv_nums([1.0,2.0,3.0,4.0,5.0,6.0],[2,3])?)?
+    let t = GradTape.new(true)
+    let x = t.param(ps,w)?
+    let n = t.len()
+    let r1: Option<TapeError> = try { let _ = t.reshape(ps,x,[4])?; Option.None } catch { e => .Some(e) }
+    assert r1 == Option.Some(TapeError.Tensor { error: TensorError.Reshape { from: 6, to: 4 } })
+    let r2: Option<TapeError> = try { let _ = t.slice(ps,x,0,1,3)?; Option.None } catch { e => .Some(e) }
+    assert r2 == Option.Some(TapeError.Tensor { error: TensorError.Range { axis: 0, start: 1, end: 3, len: 2 } })
+    let r3: Option<TapeError> = try { let _ = t.permute(ps,x,[0,0])?; Option.None } catch { e => .Some(e) }
+    assert r3 == Option.Some(TapeError.Tensor { error: TensorError.Permutation })
+    let r4: Option<TapeError> = try { let _ = t.broadcast(ps,x,[3,3])?; Option.None } catch { e => .Some(e) }
+    assert r4 == Option.Some(TapeError.Tensor { error: TensorError.Broadcast { axis: 0 } })
+    let r5: Option<TapeError> = try { let _ = t.transpose(ps,x,0,2)?; Option.None } catch { e => .Some(e) }
+    assert r5 == Option.Some(TapeError.Tensor { error: TensorError.Axis { axis: 2, rank: 2 } })
+    let r6: Option<TapeError> = try { let _ = t.reshape(ps,Var { at: 9 },[6])?; Option.None } catch { e => .Some(e) }
+    assert r6 == Option.Some(TapeError.UnknownVar)
+    assert t.len() == n && t.ops() == n
+    // Control: the valid forms work on the same node.
+    let y = t.reshape(ps,x,[3,2])?
+    assert t.len() == n+1 && t.value(ps,y).at([2,1]) == 6.0
+}
+
+test "inference views keep no op and do not copy the parameter twice" {
+    let ps = ParamSet.new()
+    let w = ps.add(Tensor.zeros([256,256])?)?
+    let off = GradTape.new(false)
+    let x = off.param(ps,w)?
+    let b0 = std.perf.heap_bytes()
+    let y = off.transpose(ps,x,0,1)?
+    let grown = std.perf.heap_bytes()-b0
+    // One output of 256 KiB, not a second copy, and no op.
+    assert grown >= 262144 && grown < 327680 && off.ops() == 0
+    ps.set(w,[3,5],2.0)
+    // The view is a copy made at the time: the parameter is read where it is, but the node is not live.
+    assert off.value(ps,y).at([5,3]) == 0.0
+    let again = off.transpose(ps,x,0,1)?
+    assert off.value(ps,again).at([5,3]) == 2.0
+    let seed = Tensor.zeros([256,256])?
+    let r: Option<TapeError> = try { off.backward_with(mut ps,y,seed)?; Option.None } catch { e => .Some(e) }
+    assert r == Option.Some(TapeError.NotRecording)
+}
+
+// sum(broadcast(w,[2,3])*c) for w of shape [3] and c = 1..6, written without the tape. Its gradient is
+// [(k+1)+(k+4)], the sum over the stretched axis. mode 1 forgets the second copy and mode 2 takes the last twice.
+// The gradient is scaled by `scale`.
+priv fn gv_by_hand(mut ps: ParamSet, grad: bool, mode: u64, scale: f32) -> f32 {
+    let s: f64 = 0.0
+    let g = ps.grads[0].values_mut()
+    let w = ps.values[0].values()
+    for r in 0..2 { for k in 0..3 { s = s+(w[k]*(r*3+k+1).to_f32()).to_f64() } }
+    if grad {
+        for k in 0..3 {
+            let want = match mode { 0 => (k+1).to_f32()+(k+4).to_f32(), 1 => (k+1).to_f32(), _ => 2.0*(k+4).to_f32() }
+            g[k] = scale*want
+        }
+    }
+    s.to_f32()
+}
+
+priv fn gv_run_by_hand(mode: u64, scale: f32) -> GradReport fails { TapeError, TensorError } {
+    let ps = ParamSet.new()
+    let _ = ps.add(gv_nums([0.5,-1.5,2.0],[3])?)?
+    (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => gv_by_hand(mut p,g,mode,scale) })
+}
+
+test "the checker passes the right gradient and catches wrong rules" {
+    let right = gv_run_by_hand(0,1.0)?
+    assert right.ok() && right.checked == 3 && right.kinks == 0
+    // Dropping a stretched copy is wrong at the first element: analytic 1, numeric 5.
+    let lost = gv_run_by_hand(1,1.0)?
+    assert !lost.ok() && lost.failures == 3 && lost.slot == 0 && lost.index == 0
+    assert lost.analytic == 1.0 && lost.numeric > 4.99 && lost.numeric < 5.01
+    // The wrong copy twice fails too, at 2*4 against 5.
+    let twice = gv_run_by_hand(2,1.0)?
+    assert !twice.ok() && twice.failures == 3
+    // Resolution: a 2% error is seen, a 0.2% error is within the tolerance of 1e-3 + 0.5%.
+    assert !gv_run_by_hand(0,1.02)?.ok()
+    assert gv_run_by_hand(0,1.002)?.ok()
+    assert !gv_run_by_hand(0,-1.0)?.ok()
+}
+
+// sum|w| written by hand, with the gradient `slope` at every element.
+priv fn gv_abs(mut ps: ParamSet, grad: bool, slope: f32) -> f32 {
+    let g = ps.grads[0].values_mut()
+    let w = ps.values[0].values()
+    let s: f32 = 0.0
+    for k in 0..w.len() {
+        s = s+(if w[k] < 0.0 { -w[k] } else { w[k] })
+        if grad { g[k] = slope }
+    }
+    s
+}
+
+priv fn gv_run_abs(x: f32, slope: f32) -> GradReport fails { TapeError, TensorError } {
+    let ps = ParamSet.new()
+    let _ = ps.add(gv_nums([x],[1])?)?
+    (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => gv_abs(mut p,g,slope) })
+}
+
+test "the checker accepts any slope between the sides of a kink and nothing else" {
+    // At 0, |w| has slopes -1 and 1. Any value between is a valid subgradient.
+    for slope in [0.0f32,0.5,-1.0,1.0] {
+        let r = gv_run_abs(0.0,slope)?
+        assert r.ok() && r.kinks == 1
+    }
+    assert !gv_run_abs(0.0,2.0)?.ok()
+    assert !gv_run_abs(0.0,-1.5)?.ok()
+    // Away from the kink the slope is exact: 1 passes, 0.5 fails, and nothing is counted as a kink.
+    let fine = gv_run_abs(0.5,1.0)?
+    assert fine.ok() && fine.kinks == 0
+    let off = gv_run_abs(0.5,0.5)?
+    assert !off.ok() && off.kinks == 0
+    // A kink nearer than the step is still seen: the step is relative to max(1,|w|).
+    let near = gv_run_abs(0.004,0.0)?
+    assert near.ok() && near.kinks == 1
+}
+
+test "the checker fails on NaN, restores values and leaves gradients zero" {
+    let ps = ParamSet.new()
+    let id = ps.add(gv_nums([1.0,-2.0,0.25],[3])?)?
+    let r = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => std.f32.NAN })
+    assert !r.ok() && r.failures == 3 && r.checked == 3
+    assert ps.value(id).at([0]) == 1.0 && ps.value(id).at([1]) == -2.0 && ps.value(id).at([2]) == 0.25
+    assert gv_grad_is(ps,[3],[0.0,0.0,0.0])
+    // The same holds after a passing run on a stored gradient: it is cleared, not kept.
+    let right = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => gv_by_hand(mut p,g,0,1.0) })
+    assert gv_grad_is(ps,[3],[0.0,0.0,0.0]) && ps.value(id).at([1]) == -2.0
+}

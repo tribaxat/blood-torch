@@ -65,7 +65,8 @@ enum TapeOp {
     Input,
     Leaf { slot: u64, shape: Layout, edits: u64, digest: u64 },
     Add { a: Var, b: Var },
-    Mul { a: Var, b: Var }
+    Mul { a: Var, b: Var },
+    View { src: Var, layout: Layout }
 }
 
 // FNV-1a over the bit patterns. It catches a replaced tensor whose edit
@@ -115,6 +116,11 @@ priv fn GradTape.push(mut t: GradTape, move value: Tensor, move op: TapeOp, slot
     if t.record { t.ops.push(move op) }
     Var { at: t.vals.len()-1 }
 }
+
+// What operators in other files use: a priv method is visible to its own file only.
+priv fn tape_check(t: GradTape, ps: ParamSet, v: Var) fails { TapeError } { t.check(ps,v)? }
+priv fn tape_operand(t: GradTape, ps: ParamSet, v: Var) -> view Tensor from { t, ps } { t.operand(ps,v) }
+priv fn tape_push(mut t: GradTape, move value: Tensor, move op: TapeOp) -> Var { t.push(move value,move op,18446744073709551615) }
 
 // A constant. It never receives a gradient.
 fn GradTape.input(mut t: GradTape, move x: Tensor) -> Var { t.push(move x,.Input,18446744073709551615) }
@@ -187,6 +193,7 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
         if live[i] {
             match t.ops[i] {
                 .Add { a, b } | .Mul { a, b } => { live[a.at] = true; live[b.at] = true },
+                .View { src, .. } => live[src.at] = true,
                 _ => (),
             }
         }
@@ -220,6 +227,10 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
                     let g = tape_take(mut grads,i)?
                     grads[a.at].add_product(g,t.operand(ps,b))
                     grads[b.at].add_product(g,t.operand(ps,a))
+                },
+                .View { src, layout } => {
+                    let g = tape_take(mut grads,i)?
+                    tape_scatter(mut grads[src.at],g,layout)
                 },
                 _ => (),
             }

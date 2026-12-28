@@ -1,0 +1,82 @@
+namespace bloodtorch
+
+// Views on the tape. See docs/autograd.md. A view node owns a contiguous copy
+// of its result and records the layout it was read through. Backward adds each
+// output gradient to the source position of that element, so broadcast sums
+// and slice touches only the region it selected.
+
+// Copies the view, with the layout it was read through.
+priv fn tape_copy(v: TensorView) -> (Tensor, Layout) fails { TapeError } {
+    let out = try { v.to_tensor()? } catch { e => fail TapeError.Tensor { error: e } }
+    (out, v.layout())
+}
+
+// Adds g, row-major over the view, to the storage positions the layout names.
+// Two output elements on one position (broadcast) add up. Positions outside
+// the layout (the rest of a slice) are not written.
+priv fn tape_scatter(mut d: Tensor, g: Tensor, l: Layout) {
+    let x = d.values_mut()
+    let s = g.values()
+    let index: [u64; 8] = [0,0,0,0,0,0,0,0]
+    for n in 0..l.count {
+        let at = l.position(index[0..l.rank])
+        x[at] = x[at]+s[n]
+        let k = l.rank
+        while k > 0 {
+            k = k-1
+            index[k] = index[k]+1
+            if index[k] < l.dims[k] { break }
+            index[k] = 0
+        }
+    }
+}
+
+priv fn tape_push_view(mut t: GradTape, x: Var, move out: Tensor, layout: Layout) -> Var {
+    tape_push(mut t,move out,TapeOp.View { src: x, layout })
+}
+
+// A refusal comes from the view operation, before anything is pushed.
+fn GradTape.reshape(mut t: GradTape, ps: ParamSet, x: Var, shape: [u64]) -> Var fails { TapeError } {
+    tape_check(t,ps,x)?
+    let made = {
+        let v = try { tape_operand(t,ps,x).view().reshape(shape)? } catch { e => fail TapeError.Tensor { error: e } }
+        tape_copy(v)?
+    }
+    tape_push_view(mut t,x,move made.0,made.1)
+}
+
+fn GradTape.permute(mut t: GradTape, ps: ParamSet, x: Var, axes: [u64]) -> Var fails { TapeError } {
+    tape_check(t,ps,x)?
+    let made = {
+        let v = try { tape_operand(t,ps,x).view().permute(axes)? } catch { e => fail TapeError.Tensor { error: e } }
+        tape_copy(v)?
+    }
+    tape_push_view(mut t,x,move made.0,made.1)
+}
+
+fn GradTape.transpose(mut t: GradTape, ps: ParamSet, x: Var, a: u64, b: u64) -> Var fails { TapeError } {
+    tape_check(t,ps,x)?
+    let made = {
+        let v = try { tape_operand(t,ps,x).view().transpose(a,b)? } catch { e => fail TapeError.Tensor { error: e } }
+        tape_copy(v)?
+    }
+    tape_push_view(mut t,x,move made.0,made.1)
+}
+
+fn GradTape.slice(mut t: GradTape, ps: ParamSet, x: Var, axis: u64, start: u64, end: u64) -> Var fails { TapeError } {
+    tape_check(t,ps,x)?
+    let made = {
+        let v = try { tape_operand(t,ps,x).view().slice(axis,start,end)? } catch { e => fail TapeError.Tensor { error: e } }
+        tape_copy(v)?
+    }
+    tape_push_view(mut t,x,move made.0,made.1)
+}
+
+fn GradTape.broadcast(mut t: GradTape, ps: ParamSet, x: Var, shape: [u64]) -> Var fails { TapeError } {
+    tape_check(t,ps,x)?
+    let made = {
+        let v = try { tape_operand(t,ps,x).view().broadcast(shape)? } catch { e => fail TapeError.Tensor { error: e } }
+        tape_copy(v)?
+    }
+    tape_push_view(mut t,x,move made.0,made.1)
+}
