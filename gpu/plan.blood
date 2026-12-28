@@ -10,7 +10,7 @@ struct Matmul {
 }
 enum Command { Clear { at: u64, n: u64 }, Product(Matmul), Launch { id: u64, threads: u64 } }
 struct Plan {
-    targets: u64 = 2048, slots: u64 = 0, source: str = "", commands: Vec<Command>, kernels: u64 = 0
+    accumulating: bool = false, targets: u64 = 2048, slots: u64 = 0, source: str = "", commands: Vec<Command>, kernels: u64 = 0
 }
 
 fn Plan.reserve(mut plan: Plan, n: u64) -> u64 {

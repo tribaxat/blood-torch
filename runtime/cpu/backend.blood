@@ -1,12 +1,12 @@
 namespace bloodtorch
 
 bundle TrainingHost = { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks }
-struct Backend { workers: u64, context: u64 }
+struct Backend { workers: u64, context: u64, accumulated: Vec<f32> }
 
 fn cuda_backend() -> bool { false }
 
-fn open_backend(s: TrainingState, context: u64, rows: u64, workers: u64) -> Backend needs { TrainingHost } fails { std.Malformed } {
-    Backend { workers, context }
+fn open_backend(s: TrainingState, context: u64, rows: u64, workers: u64, accumulating: bool) -> Backend needs { TrainingHost } fails { std.Malformed } {
+    Backend { workers, context, accumulated: if accumulating { zeros(s.g.count()) } else { Vec.new<f32>() } }
 }
 
 fn backend_name() -> str needs { TrainingHost } fails { std.Malformed } { "cpu" }
@@ -18,6 +18,23 @@ fn Backend.learn(mut engine: Backend, mut s: TrainingState, b: Batch, rate: f32,
     let _ = s.opt.apply(mut s.p,grad.values,rate,0.95,decay,true)
     for i in 0..losses.len() { losses[i] = grad.rows[i] }
     grad.loss
+}
+
+fn Backend.micro(mut engine: Backend, mut s: TrainingState, b: Batch, mask: [f32], first: bool,
+    divisor: u64, rate: f32, decay: f32) -> (f64,f32) needs { TrainingHost } fails { std.Malformed } {
+    let part = masked_chunk(s.g,s.p,b,mask,engine.context,engine.workers)?
+    for i in 0..engine.accumulated.len() {
+        let x = part.1[i]
+        engine.accumulated[i] = if first { x } else { engine.accumulated[i]+x }
+    }
+    if divisor == 0 { return (part.0,0.0) }
+    for i in 0..engine.accumulated.len() {
+        let x = engine.accumulated[i]/divisor.to_f32()
+        if !std.f32.is_finite(x) { fail std.Malformed { at: i } }
+        engine.accumulated[i] = x
+    }
+    let norm = s.opt.apply(mut s.p,engine.accumulated,rate,0.95,decay,true)
+    (part.0,norm)
 }
 
 fn Backend.download(engine: Backend, mut s: TrainingState) needs { TrainingHost } fails { std.Malformed } {}

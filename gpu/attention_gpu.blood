@@ -95,7 +95,11 @@ fn prob_kernel(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64, wi
     let den = op.sum(sum)
     let inv = op.emit("f","rcp.rn.f32",den)
     let target = "0"
+    let scale = "0"
     if ce && !frozen {
+        scale = if plan.accumulating { op.read(targets+plan.targets+7,"%row") } else {
+            op.emit("f","div.rn.f32","1.0, ${plan.targets}.0")
+        }
         let y = op.read(targets,"%row")
         target = op.emit("r","cvt.rzi.u32.f32",y)
         let chosen = op.emit("r","add.u32","$start, $target")
@@ -103,7 +107,7 @@ fn prob_kernel(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64, wi
         let log2 = op.emit("f","lg2.approx.f32",den)
         let diff = op.minus(top,correct)
         let nll = op.mad(log2,"0.69314718056",diff)
-        let mean = op.mul(nll,op.emit("f","div.rn.f32","1.0, ${plan.targets}.0"))
+        let mean = op.mul(nll,scale)
         let pos = op.address(loss+1,"%row")
         op.line("setp.eq.u32 %skip, %lane, 0")
         op.line("@%skip st.global.f32 $pos, $nll")
@@ -126,7 +130,7 @@ fn prob_kernel(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64, wi
             let hit = op.emit("p","setp.eq.u32","${columns[j]}, $target")
             let delta = op.emit("f","selp.f32","1.0, 0.0, $hit")
             let g = op.minus(p,delta)
-            p = op.mul(g,op.emit("f","div.rn.f32","1.0, ${plan.targets}.0"))
+            p = op.mul(g,scale)
         }
         op.store(data,positions[j],p)
     }

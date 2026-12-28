@@ -10,6 +10,14 @@ struct MemoryPlan {
     host_teacher: u64, rows: u64, context: u64, groups: u64, cuda_supported: bool
 }
 
+fn MemoryPlan.accumulating(m: MemoryPlan) -> MemoryPlan {
+    let n = m.rows*m.context
+    let extra = aligned_bytes(3*n+7)-aligned_bytes(2*n+5)
+    MemoryPlan { gradient: 2*m.gradient, cpu_gradients: m.cpu_gradients+m.parameters,
+        cpu_peak: m.cpu_peak+m.parameters+4*n, host_staging: m.host_staging+4*(n+2),
+        scratch: m.scratch+extra+aligned_bytes(m.parameters/4)-m.parameters, ..m }
+}
+
 fn MemoryPlan.workspace(m: MemoryPlan) -> u64 {
     m.parameters+m.gradient+m.optimizer+m.activations+m.attention+m.logits+m.scratch
 }

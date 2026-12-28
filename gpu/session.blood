@@ -2,7 +2,7 @@ namespace bloodtorch
 
 // A long-lived graph on the current device. The caller owns its lifetime
 // and the host checkpoint. Download only at a control or scoring boundary.
-struct GpuTrainer { d: Device, buffers: Buffers, g: GPT, context: u64, targets: u64, step: u64 }
+struct GpuTrainer { d: Device, buffers: Buffers, g: GPT, context: u64, targets: u64, step: u64, accumulating: bool = false }
 
 fn GpuTrainer.open(g: GPT, p: [f32], opt: AdamW, context: u64) -> GpuTrainer
     needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
@@ -11,16 +11,21 @@ fn GpuTrainer.open(g: GPT, p: [f32], opt: AdamW, context: u64) -> GpuTrainer
 
 fn GpuTrainer.open_batch(g: GPT, p: [f32], opt: AdamW, rows: u64, context: u64) -> GpuTrainer
     needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    GpuTrainer.open_mode(g,p,opt,rows,context,false)?
+}
+
+fn GpuTrainer.open_mode(g: GPT, p: [f32], opt: AdamW, rows: u64, context: u64, accumulating: bool) -> GpuTrainer
+    needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
     if !g.batch_error(rows,context,true).is_empty() { fail std.Malformed { at: rows } }
     let count = g.count()
     if p.len() != count || opt.first.len() != count || opt.second.len() != count {
         fail std.Malformed { at: 0 }
     }
     let _ = device_name()?
-    let plan = Plan { targets: rows*context, commands: Vec.new<Command>() }
+    let plan = Plan { accumulating, targets: rows*context, commands: Vec.new<Command>() }
     let buffers = training_graph_at(mut plan,g,context)
     let d = prepare(plan)?
-    let trainer = GpuTrainer { d, buffers, g, context, targets: rows*context, step: opt.step }
+    let trainer = GpuTrainer { d, buffers, g, context, accumulating, targets: rows*context, step: opt.step }
     d.put(buffers.table,rotation_table(context))?
     trainer.restore(p,opt)?
     trainer
@@ -57,6 +62,12 @@ fn GpuTrainer.update(mut s: GpuTrainer, batch_data: Batch, rate: f32, decay: f32
     packet.push(rate)
     packet.push(-decay)
     packet.push(if distill { 1.0 } else { 0.0 })
+    if s.accumulating {
+        if distill { fail std.Malformed { at: 0 } }
+        packet.push(1.0)
+        packet.push(1.0/s.targets.to_f32())
+        for _ in 0..s.targets { packet.push(1.0) }
+    }
     s.d.put(s.buffers.input,packet)?
     s.d.step()?
     let losses = zeros(s.targets+1)
@@ -68,7 +79,39 @@ fn GpuTrainer.update(mut s: GpuTrainer, batch_data: Batch, rate: f32, decay: f32
         rows[i] = sum/s.context.to_f32()
     }
     s.step = s.step+1
-    losses[0]
+    if s.accumulating { losses[0]/s.targets.to_f32() } else { losses[0] }
+}
+
+// mask contains one FP32 zero or one per slot. Return the unnormalized
+// loss and (on the final packet only) the pre-clip norm.
+fn GpuTrainer.micro(mut s: GpuTrainer, b: Batch, mask: [f32], first: bool, divisor: u64, rate: f32, decay: f32)
+    -> (f32,f32) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    if !s.accumulating || b.x.len() != s.targets || b.y.len() != s.targets || mask.len() != s.targets ||
+        !(rate >= 0.00001 && rate <= 0.1) || !std.f32.is_finite(decay) { fail std.Malformed { at: 0 } }
+    for i in 0..s.targets {
+        if b.x[i] >= s.g.vocab || b.y[i] >= s.g.vocab || !(mask[i] == 0.0 || mask[i] == 1.0) {
+            fail std.Malformed { at: i }
+        }
+    }
+    let packet = input_row(b,s.step+1)
+    packet.push(rate)
+    packet.push(-decay)
+    packet.push(0.0)
+    packet.push(if first { 1.0 } else { 0.0 })
+    packet.push(if divisor == 0 { 0.0 } else { 1.0/divisor.to_f32() })
+    for valid in mask { packet.push(valid) }
+    s.d.put(s.buffers.input,packet)?
+    s.d.step()?
+    let value = zeros(1)
+    s.d.get(s.buffers.loss,mut value)?
+    let loss = value[0]
+    if !std.f32.is_finite(loss) { fail std.Malformed { at: s.step } }
+    if divisor == 0 { return (loss,0.0) }
+    s.d.get(s.buffers.norm,mut value)?
+    let norm = std.f32.sqrt(value[0])
+    if !std.f32.is_finite(norm) { fail std.Malformed { at: s.step } }
+    s.step = s.step+1
+    (loss,norm)
 }
 
 fn GpuTrainer.close(s: GpuTrainer) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {

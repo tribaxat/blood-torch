@@ -158,11 +158,39 @@ fn times_in_place(mut plan: Plan, x: u64, y: u64, count: u64) {
     op.finish(mut plan,count)
 }
 
-fn optimize(mut plan: Plan, count: u64, dp: u64, coeff: u64, norm: u64) -> (u64,u64) {
+// The optional graph keeps the sum on device across replays. The first
+// packet replaces the old sum. A positive reciprocal commits the update.
+fn accumulate_gradients(mut plan: Plan, count: u64, dp: u64, coeff: u64) {
+    let accum = plan.reserve(count)
+    let op = Kernel {}
+    let reset = op.read(coeff+5,"0")
+    let inv = op.read(coeff+6,"0")
+    let first = op.emit("p","setp.ne.f32","$reset, 0.0")
+    let old = op.read(accum,"%i")
+    let base = op.emit("f","selp.f32","0.0, $old, $first")
+    let partial = op.read(dp,"%i")
+    let sum = op.plus(base,partial)
+    op.store(accum,"%i",sum)
+    op.line("setp.eq.f32 %skip, $inv, 0.0")
+    op.line("@%skip ret")
+    let grad = op.mul(sum,inv)
+    op.store(dp,"%i",grad)
+    op.finish(mut plan,count)
+}
+
+fn commit_only(mut op: Kernel, coeff: u64) {
+    let inv = op.read(coeff+6,"0")
+    op.line("setp.eq.f32 %skip, $inv, 0.0")
+    op.line("@%skip ret")
+}
+
+fn optimize(mut plan: Plan, count: u64, dp: u64, coeff: u64, norm: u64, loss: u64) -> (u64,u64) {
+    if plan.accumulating { accumulate_gradients(mut plan,count,dp,coeff) }
     let m = plan.reserve(count)
     let v = plan.reserve(count)
     plan.clear(norm,1)
     let red = Kernel {}
+    if plan.accumulating { commit_only(mut red,coeff) }
     let grad = red.read(dp,"%i")
     let sq = red.mul(grad,grad)
     let total = red.sum(sq)
@@ -172,7 +200,15 @@ fn optimize(mut plan: Plan, count: u64, dp: u64, coeff: u64, norm: u64) -> (u64,
     red.finish(mut plan,count)
 
     let op = Kernel {}
+    if plan.accumulating { commit_only(mut op,coeff) }
     let ss = op.read(norm,"0")
+    if plan.accumulating {
+        let sum = op.read(loss,"0")
+        op.line("testp.finite.f32 %skip, $ss")
+        op.line("@!%skip ret")
+        op.line("testp.finite.f32 %skip, $sum")
+        op.line("@!%skip ret")
+    }
     let len = op.emit("f","sqrt.rn.f32",ss)
     let den = op.plus(len,"0.000001")
     let inv = op.emit("f","rcp.rn.f32",den)

@@ -5,8 +5,8 @@ struct Backend { trainer: GpuTrainer, teacher: Option<Teacher> = .None }
 
 fn cuda_backend() -> bool { true }
 
-fn open_backend(s: TrainingState, context: u64, rows: u64, workers: u64) -> Backend needs { TrainingHost } fails { std.Malformed } {
-    Backend { trainer: GpuTrainer.open_batch(s.g,s.p,s.opt,rows,context)? }
+fn open_backend(s: TrainingState, context: u64, rows: u64, workers: u64, accumulating: bool) -> Backend needs { TrainingHost } fails { std.Malformed } {
+    Backend { trainer: GpuTrainer.open_mode(s.g,s.p,s.opt,rows,context,accumulating)? }
 }
 
 fn backend_name() -> str needs { TrainingHost } fails { std.Malformed } { device_name()? }
@@ -16,6 +16,13 @@ fn Backend.learn(mut engine: Backend, mut s: TrainingState, b: Batch, rate: f32,
     let loss = engine.trainer.update(b,rate,decay,false,mut losses)?
     s.opt.step = engine.trainer.step
     loss
+}
+
+fn Backend.micro(mut engine: Backend, mut s: TrainingState, b: Batch, mask: [f32], first: bool,
+    divisor: u64, rate: f32, decay: f32) -> (f64,f32) needs { TrainingHost } fails { std.Malformed } {
+    let result = engine.trainer.micro(b,mask,first,divisor,rate,decay)?
+    s.opt.step = engine.trainer.step
+    (result.0.to_f64(),result.1)
 }
 
 fn Backend.download(engine: Backend, mut s: TrainingState) needs { TrainingHost } fails { std.Malformed } {

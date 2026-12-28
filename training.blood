@@ -1,5 +1,48 @@
 namespace bloodtorch
 
+// Return sums so chunks of different lengths share a single denominator.
+fn masked_chunk(g: GPT, p: [f32], b: Batch, mask: [f32], ctx: u64, workers: u64)
+    -> (f64,Vec<f32>) needs { std.tasks.Tasks } fails { std.Malformed } {
+    if b.x.len() != b.y.len() || b.x.len() != mask.len() || mask.is_empty() ||
+        ctx == 0 || mask.len()%ctx != 0 || workers == 0 || workers > 8 ||
+        !g.batch_error(mask.len()/ctx,ctx,false).is_empty() { fail std.Malformed { at: 0 } }
+    for i in 0..mask.len() {
+        if !(mask[i] == 0.0 || mask[i] == 1.0) || b.x[i] >= g.vocab || b.y[i] >= g.vocab { fail std.Malformed { at: i } }
+    }
+    let rows = mask.len()/ctx
+    let count = std.num.min(rows,workers)
+    let groups = Vec.new<u64>()
+    for i in 0..count { groups.push(i) }
+    let chunks = std.tasks.par_map(groups) { i =>
+        let lo = i*rows/count*ctx
+        let hi = (i+1)*rows/count*ctx
+        let ids = b.x[lo..hi]
+        let pred = g.forward(p,ids,ctx)
+        let loss: f64 = 0.0
+        for j in lo..hi {
+            let pos = (j-lo)*g.vocab
+            if mask[j] == 0.0 {
+                for k in pos..(pos+g.vocab) { pred.logits[k] = 0.0 }
+            } else {
+                let at = pos+b.y[j]
+                let gold = pred.logits[at]
+                let z = softmax(mut pred.logits,pos,g.vocab)
+                loss = loss+(z-gold).to_f64()
+                pred.logits[at] = pred.logits[at]-1.0
+            }
+        }
+        (loss,g.backward(p,ids,ctx,pred))
+    }
+    let total: f64 = 0.0
+    let dp = zeros(p.len())
+    for part in chunks {
+        total = total+part.0
+        add(mut dp,part.1)
+    }
+    if !std.f64.is_finite(total) { fail std.Malformed { at: 0 } }
+    (total,dp)
+}
+
 struct Gradient { loss: f32, values: Vec<f32>, rows: Vec<f32> }
 
 fn gradient(g: GPT, p: [f32], x: [u64], y: [u64], time: u64) -> Gradient {
