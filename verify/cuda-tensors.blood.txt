@@ -856,7 +856,9 @@ fn tape_refusals(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch
     let h0 = hits(c)
     let zero = bloodtorch.Tensor.zeros([3,3])?
     ps.set(w,[0,0],5.0)
+    c.limit(c.live())    // No byte may be allocated: an allocation would be OutOfMemory, not Stale.
     let stale = try { bloodtorch.CudaTape.backward(mut c,tape,mut ps,root)?; false } catch { bloodtorch.TapeError.Stale { param } => param == w, _ => false }
+    c.limit(std.u64.MAX)
     note(mut t,"a parameter written after recording is TapeError.Stale before any device work",stale && same(ps.grad(w),zero) && c.live() == live && hits(c) == h0,"none")?
     let ps2 = bloodtorch.ParamSet.new()
     let w2 = ps2.add(data([3,3],401)?)?
@@ -870,6 +872,22 @@ fn tape_refusals(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch
     let wo = other.add(data([3,3],402)?)?
     let digest = try { bloodtorch.CudaTape.backward(mut c,tape2,mut other,r2)?; false } catch { bloodtorch.TapeError.Stale { param } => param == wo, _ => false }
     note(mut t,"a replaced set with equal edit count is TapeError.Stale",digest && same(other.grad(wo),zero) && c.live() == live2 && hits(c) == h2,"none")?
+    c.limit(c.live())
+    let unk_p = try { bloodtorch.CudaTape.backward(mut c,tape2,mut bloodtorch.ParamSet.new(),r2)?; false } catch { bloodtorch.TapeError.UnknownParam => true, _ => false }
+    c.limit(std.u64.MAX)
+    note(mut t,"UnknownParam is refused before any allocation (a budget of zero extra bytes)",unk_p,"none")?
+    // A parameter edited after recording but outside the graph of the root is not refused.
+    let ps5 = bloodtorch.ParamSet.new()
+    let a5 = ps5.add(data([2],410)?)?
+    let b5 = ps5.add(data([2],411)?)?
+    let t5 = bloodtorch.CudaTape.new()
+    let va5 = bloodtorch.CudaTape.param(mut c,mut t5,ps5,a5)?
+    let vb5 = bloodtorch.CudaTape.param(mut c,mut t5,ps5,b5)?
+    let r5a = bloodtorch.CudaTape.reduce(mut c,mut t5,va5,[0],false,.Sum)?
+    ps5.set(b5,[0],7.0)
+    let unrelated = try { bloodtorch.CudaTape.backward(mut c,t5,mut ps5,r5a)?; true } catch { _ => false }
+    note(mut t,"a parameter edited outside the graph of the root is not Stale",unrelated && ps5.grad(a5).at([0]) == 1.0 && ps5.grad(b5).at([0]) == 0.0,"backward+add_f32")?
+    bloodtorch.CudaTape.clear(mut c,mut t5)?
     let empty = bloodtorch.ParamSet.new()
     // The edit count is exact: writing back the same value is Stale too, as on the CPU tape.
     let rewrite = ps2.value(w2).at([0,0])

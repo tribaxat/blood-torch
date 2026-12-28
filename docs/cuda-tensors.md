@@ -74,7 +74,7 @@ provide { bloodtorch.Cuda } {
 
 It keeps these guarantees of the CPU tape, and the check exercises each:
 
-- **Refusals come before any work.** The order is `UnknownVar` (a `Var` out of range, which a `Var` of a longer tape also is), `CudaError.ForeignTensor` (a tape that holds a tensor of another context), `SeedShape`, `UnknownParam` and `Stale`, then `NonScalarRoot` for `backward`. None allocates, launches or writes a gradient. A parameter is stale when its shape, its edit count or the digest of its values differs from the leaf. Writing back the same value is stale too.
+- **Refusals come before any work.** The order is `UnknownVar` (a `Var` out of range, which a `Var` of a longer tape also is), then `NonScalarRoot` for `backward` (it reads the length of the root first), then `CudaError.ForeignTensor` (a tape that holds a tensor of another context), `SeedShape`, `UnknownParam` and `Stale`. Only parameters that feed the root are checked for staleness. None allocates, launches or writes a gradient. A parameter is stale when its shape, its edit count or the digest of its values differs from the leaf. Writing back the same value is stale too.
 - **A refused operation leaves nothing behind.** A shape error, an unsupported op or an allocation that fails pushes no node and frees what it made.
 - **Failures leave the gradients as they were.** Backward makes its scratch in a pool that is freed on every exit. The gradients are read back first and added to the set last. Tested by shrinking the budget with `CudaContext.limit` until backward fails at each allocation in turn.
 - **Constants get no gradient.** A node that no parameter feeds has no buffer and no rule, so backward launches nothing for it.
@@ -94,7 +94,7 @@ Not supported on the tape, so not claimed: subtract, divide, mean, max, relu, ge
 
 ## Unsupported requests
 
-Each is refused before any device memory is allocated or written, and leaves `live()` unchanged.
+Each leaves `live()` unchanged. Except for the two allocation rows, each is refused before any device memory is allocated or written.
 
 | Request | Result |
 | --- | --- |
@@ -119,11 +119,11 @@ Fixed before the runs. Add and multiply must equal the CPU bit for bit, NaNs cou
 pwsh -NoProfile -File verify/cuda-tensors.ps1
 ```
 
-It needs an NVIDIA GPU and fails with a message without one. It builds a program against the CUDA sources, compares 177 cases with the CPU operators and the CPU tape, and writes `raw.txt` and `results.json` to a new folder in `runs/`. On the machine below the program runs in 0.4 s and the whole script, with the compile, takes about 8 s. The record has the revision, GPU, driver, compute capability, toolchain, program and library hashes, tolerances and the dispatch per case (`add_f32`, `mul_f32`, `sum_f32`, `cublasSgemm_v2`, or `none`). A backward case lists the kernels it launched, as `backward+add_f32+...`. A case passes only if `launched` counted the launch, so a result computed on the CPU and uploaded fails. Cases that fail before a launch or have an empty result are `none`. The script also refuses to start when the GPU load is 40% or more, and names a missing driver or CUDA toolkit. It measures no timings except the run total and must not be quoted as a benchmark. Run it alone on the GPU.
+It needs an NVIDIA GPU and fails with a message without one. It builds a program against the CUDA sources, compares 179 cases with the CPU operators and the CPU tape, and writes `raw.txt` and `results.json` to a new folder in `runs/`. On the machine below the program runs in 0.5 s and the whole script, with the compile, takes about 9 s. The record has the revision, GPU, driver, compute capability, toolchain, program and library hashes, tolerances and the dispatch per case (`add_f32`, `mul_f32`, `sum_f32`, `cublasSgemm_v2`, or `none`). A backward case lists the kernels it launched, as `backward+add_f32+...`. A case passes only if `launched` counted the launch, so a result computed on the CPU and uploaded fails. Cases that fail before a launch or have an empty result are `none`. The script also refuses to start when the GPU load is 40% or more, and names a missing driver or CUDA toolkit. It measures no timings except the run total and must not be quoted as a benchmark. Run it alone on the GPU.
 
 Cases of the operators: full-mantissa sums at every block size from 32 to 1024 threads and a cancelling sum, a tensor of another context, contiguous, transposed, sliced, stride-0 and broadcast inputs, scalars, odd and empty shapes, 129 and 1,000,003 elements, NaN, infinities and signed zeros, the refusals above, 100 repeated round trips, 200 operator cycles with exact accounting, a missing device, and an allocation refused by the limit and by the driver.
 
-Cases of the tape: 21 graphs, each with its forward value, its gradients against the CPU tape, a second pass that must double them exactly and the return of every byte. They cover a parameter used twice by add and mul, broadcast of a row, a leading axis and a middle axis, sums with and without kept axes, an empty operand, 5000 elements summed into one gradient, constants that are transposed, sliced and broadcast, the same parameter uploaded twice, products of every supported layout (transposed, sliced, outer, empty inner axis, 128 by 256 by 64, a parameter by itself, a chain of two products) and a linear model with a transposed batch. Then five training steps against the CPU loop (weights within 2^-16), every refusal of the tape with its proof of no launch, no allocation and no gradient, constants, and backward under budgets that make it fail (at least 4 times required, 34 on the recorded run), each followed by an exact return of memory. A missing device is covered by the context cases: `open(1)` and `open(2^32)` are `NoDevice`.
+Cases of the tape: 21 graphs, each with its forward value, its gradients against the CPU tape, a second pass that must double them exactly and the return of every byte. They cover a parameter used twice by add and mul, broadcast of a row, a leading axis and a middle axis, sums with and without kept axes, an empty operand, 5000 elements summed into one gradient, constants that are transposed, sliced and broadcast, the same parameter uploaded twice, products of every supported layout (transposed, sliced, outer, empty inner axis, 128 by 256 by 64, a parameter by itself, a chain of two products) and a linear model with a transposed batch. Then five training steps against the CPU loop (weights within 2^-16), every refusal of the tape with its proof of no launch, no allocation and no gradient (including a stale or unknown parameter under a budget of zero extra bytes, and an edit outside the root's graph that is not refused), constants, and backward under budgets that make it fail (at least 4 times required, 34 on the recorded run), each followed by an exact return of memory. A missing device is covered by the context cases: `open(1)` and `open(2^32)` are `NoDevice`.
 
 ## Measuring
 
@@ -135,7 +135,7 @@ Not part of CI and not a check. It writes the raw timing windows (`windows.csv`)
 
 ## Evidence
 
-Verified on one RTX 3090 (sm_86), driver 621.14, CUDA 13 toolchain, device index 0: 177 cases, no failure, no byte left at close. See the folder the script writes. Nine hand mutations of the tape in a scratch copy (swapped operands of the product rule, a matrix product without its transpose, gradients for constants, no edit-count check, no cleanup, no accumulation, no sum rule, no unbroadcast, no seed check) were each caught.
+Verified on one RTX 3090 (sm_86), driver 621.14, CUDA 13 toolchain, device index 0: 179 cases, no failure, no byte left at close. See the folder the script writes. Nine hand mutations of the tape in a scratch copy (swapped operands of the product rule, a matrix product without its transpose, gradients for constants, no edit-count check, no cleanup, no accumulation, no sum rule, no unbroadcast, no seed check) were each caught.
 
 Unverified:
 
