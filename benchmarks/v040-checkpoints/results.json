@@ -1,0 +1,218 @@
+{
+  "tag": "v0.4.0",
+  "tag_commit": "78e945f70a8cfef61e4a02e851f8f205cb92520f",
+  "revision": "82d12d8de4ccea10cfe46c977e705d1472ce23e8",
+  "clean_checkout": true,
+  "checks": [
+    {
+      "case": "BT01",
+      "check": "file bytes (sha256)",
+      "match": true,
+      "old": "6AA37E617B96008AA56829175C4B9CA09A26819D0C2E073DEDDC27C2DFD569FD",
+      "current": "6AA37E617B96008AA56829175C4B9CA09A26819D0C2E073DEDDC27C2DFD569FD"
+    },
+    {
+      "case": "BT01",
+      "check": "load, score (7.62862846792448 bits/byte), generate",
+      "match": true,
+      "old": "  ",
+      "current": "  "
+    },
+    {
+      "case": "BT02",
+      "check": "file bytes (sha256)",
+      "match": true,
+      "old": "3791E9326A9FB0689F301C091BB5D11B9F731F5DEFE3576739865A064D6B7B3E",
+      "current": "3791E9326A9FB0689F301C091BB5D11B9F731F5DEFE3576739865A064D6B7B3E"
+    },
+    {
+      "case": "BT02",
+      "check": "load, score (4.18526918154656 bits/byte), generate",
+      "match": true,
+      "old": "  ",
+      "current": "  "
+    },
+    {
+      "case": "BTR1",
+      "check": "file bytes (sha256)",
+      "match": true,
+      "old": "9F7C8F8EEC45355C02BFBADC7B039D1BAF2E65F3F34B85E5F6F5E4549B8F262B",
+      "current": "9F7C8F8EEC45355C02BFBADC7B039D1BAF2E65F3F34B85E5F6F5E4549B8F262B"
+    },
+    {
+      "case": "BTR1",
+      "check": "load, score (4.18526918154656 bits/byte), generate",
+      "match": true,
+      "old": "  ",
+      "current": "  "
+    },
+    {
+      "case": "BTR1",
+      "check": "resume step 2 loss (4.732746)",
+      "match": true,
+      "old": "4.732746",
+      "current": "4.732746"
+    },
+    {
+      "case": "BTR1",
+      "check": "resume step 2 file (sha256)",
+      "match": true,
+      "old": "FC86CC53417B1A4C1AB5FD478C905C987440DF2FC445B52DCA0A8E6385709BEB",
+      "current": "FC86CC53417B1A4C1AB5FD478C905C987440DF2FC445B52DCA0A8E6385709BEB"
+    },
+    {
+      "case": "BTR2",
+      "check": "file bytes (sha256)",
+      "match": true,
+      "old": "DB17690C64615A8FE0D31B46D514E4B15D87307CA726C661C410DC6DE3ED15EC",
+      "current": "DB17690C64615A8FE0D31B46D514E4B15D87307CA726C661C410DC6DE3ED15EC"
+    },
+    {
+      "case": "BTR2",
+      "check": "load, score (4.18526918154656 bits/byte), generate",
+      "match": true,
+      "old": "  ",
+      "current": "  "
+    },
+    {
+      "case": "BTR2",
+      "check": "resume step 2 loss (4.732746)",
+      "match": true,
+      "old": "4.732746",
+      "current": "4.732746"
+    },
+    {
+      "case": "BTR2",
+      "check": "resume step 2 file (sha256)",
+      "match": true,
+      "old": "FB01F97DC757D11E4B27CDFE29458D17B61C1F62687CA2FA1FA1D5A08513FF11",
+      "current": "FB01F97DC757D11E4B27CDFE29458D17B61C1F62687CA2FA1FA1D5A08513FF11"
+    },
+    {
+      "case": "BT03",
+      "check": "file bytes (sha256)",
+      "match": true,
+      "old": "AB2EC340523814E64E40B3C38D4420D726FB926E57D999E0F9C5F7C96876C366",
+      "current": "AB2EC340523814E64E40B3C38D4420D726FB926E57D999E0F9C5F7C96876C366"
+    },
+    {
+      "case": "BT03",
+      "check": "load, score (4.34768675930765 bits/byte), generate",
+      "match": true,
+      "old": "  ",
+      "current": "  "
+    },
+    {
+      "case": "BTR3",
+      "check": "file bytes (sha256)",
+      "match": true,
+      "old": "7885191B0A07BCADE4B3D47B8F1ED9957B4BF893E3C2E6E164844B3AD621BFDA",
+      "current": "7885191B0A07BCADE4B3D47B8F1ED9957B4BF893E3C2E6E164844B3AD621BFDA"
+    },
+    {
+      "case": "BTR3",
+      "check": "load, score (4.34768675930765 bits/byte), generate",
+      "match": true,
+      "old": "  ",
+      "current": "  "
+    },
+    {
+      "case": "BTR3",
+      "check": "resume step 2 loss (5.13002)",
+      "match": true,
+      "old": "5.13002",
+      "current": "5.13002"
+    },
+    {
+      "case": "BTR3",
+      "check": "resume step 2 file (sha256)",
+      "match": true,
+      "old": "790036AE86C85A87720DCB40D8F7E508A8EC6E5486693068AF621AD3F924B30A",
+      "current": "790036AE86C85A87720DCB40D8F7E508A8EC6E5486693068AF621AD3F924B30A"
+    },
+    {
+      "case": "BTR3 rows 4",
+      "check": "file bytes (sha256)",
+      "match": true,
+      "old": "A4185547F8E741D8A77629FBF1F8A1C50CFC922BF6AE3186842F7276D3E7482C",
+      "current": "A4185547F8E741D8A77629FBF1F8A1C50CFC922BF6AE3186842F7276D3E7482C"
+    },
+    {
+      "case": "BTR3 rows 4",
+      "check": "load, score (4.34783960888861 bits/byte), generate",
+      "match": true,
+      "old": "  ",
+      "current": "  "
+    },
+    {
+      "case": "BTR3 rows 4",
+      "check": "resume step 2 loss (5.130516)",
+      "match": true,
+      "old": "5.130516",
+      "current": "5.130516"
+    },
+    {
+      "case": "BTR3 rows 4",
+      "check": "resume step 2 file (sha256)",
+      "match": true,
+      "old": "489C630B0CCD8467F4295DE42049DBDD33C1C5C14B0E0D02D65F314EB8D5D374",
+      "current": "489C630B0CCD8467F4295DE42049DBDD33C1C5C14B0E0D02D65F314EB8D5D374"
+    },
+    {
+      "case": "CLI BT01",
+      "check": "file bytes (sha256)",
+      "match": true,
+      "old": "AF58C4599CE35A303C060E951C5133459CEC5C70A9E1BC4D54B908CCC8C75C01",
+      "current": "AF58C4599CE35A303C060E951C5133459CEC5C70A9E1BC4D54B908CCC8C75C01"
+    },
+    {
+      "case": "CLI BT01",
+      "check": "score (validation=4.1427197)",
+      "match": true,
+      "old": "validation=4.1427197",
+      "current": "validation=4.1427197"
+    },
+    {
+      "case": "CLI BT01",
+      "check": "eval (loss and sample)",
+      "match": true,
+      "old": "reloaded validation=4.1427197\nsample: ???& O?A?y-",
+      "current": "reloaded validation=4.1427197\nsample: ???& O?A?y-"
+    },
+    {
+      "case": "CLI BT01",
+      "check": "worker loads CLI file (score)",
+      "match": true,
+      "old": "6.37251340635995",
+      "current": "6.37251340635995"
+    },
+    {
+      "case": "CLI BT03",
+      "check": "file bytes (sha256)",
+      "match": true,
+      "old": "56737547F779BAA3B636E1EEA11DAF1F794EC8E5B55281D32580ADA96E3C3B1B",
+      "current": "56737547F779BAA3B636E1EEA11DAF1F794EC8E5B55281D32580ADA96E3C3B1B"
+    },
+    {
+      "case": "CLI BT03",
+      "check": "score (validation=4.7664294)",
+      "match": true,
+      "old": "validation=4.7664294",
+      "current": "validation=4.7664294"
+    },
+    {
+      "case": "CLI BT03",
+      "check": "eval (loss and sample)",
+      "match": true,
+      "old": "reloaded validation=4.7664294\nsample: ???!???5??$????????????y??????0??????????V???T??Y?????D????J????????1i???X????^?7(U8?3???2??????????c??X0????\\?=??????2???Ic??D???f??zA???NG???uF??????32t??5?????????????>?^?B?????]?????????W?;?????L?}U???[?R???8?????????Cs??{???????????,??",
+      "current": "reloaded validation=4.7664294\nsample: ???!???5??$????????????y??????0??????????V???T??Y?????D????J????????1i???X????^?7(U8?3???2??????????c??X0????\\?=??????2???Ic??D???f??zA???NG???uF??????32t??5?????????????>?^?B?????]?????????W?;?????L?}U???[?R???8?????????Cs??{???????????,??"
+    },
+    {
+      "case": "CLI BT03",
+      "check": "worker loads CLI file (score)",
+      "match": true,
+      "old": "7.30785416675446",
+      "current": "7.30785416675446"
+    }
+  ]
+}
