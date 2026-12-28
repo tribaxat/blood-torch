@@ -10,6 +10,12 @@ Train GPTs in [Blood](https://github.com/anomalyco/blood) on CPU or CUDA. Use th
 
 [Quick start](#quick-start) · [Library example](#use-the-library) · [Worker benchmarks](runtime/README.md#worker-benchmark) · [PyTorch comparison](GPU.md) · [Configuration](docs/configuration.md)
 
+## BloodTorch ecosystem
+
+BloodTorch provides the native training library. Five companion projects have separate roadmaps for [graph compilation](https://github.com/tribaxat/fusekiln), [model conversion](https://github.com/tribaxat/glyphraft), [local inference](https://github.com/tribaxat/hearthwit), [application packaging](https://github.com/tribaxat/stowfinch) and [serving](https://github.com/tribaxat/queuehelm). They are in planning. The current installation and CLI remain self-contained.
+
+See [project responsibilities and dependencies](docs/ecosystem.md) or start with the [v1.0 roadmap](https://github.com/tribaxat/blood-torch/issues/2).
+
 ## Try BloodTorch 0.4.0
 
 From the [v0.4.0 source](https://github.com/tribaxat/blood-torch/tree/v0.4.0), follow the quick start and try a [custom GPT shape](docs/configuration.md#model-shapes), [estimate its memory](docs/memory.md) and train it with a [versioned file](docs/snapshots.md).
