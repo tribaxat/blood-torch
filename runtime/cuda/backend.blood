@@ -12,6 +12,9 @@ fn open_backend(s: TrainingState, context: u64, rows: u64, workers: u64, accumul
 fn Backend.skipped(engine: Backend) -> bool { engine.trainer.skipped }
 fn Backend.mma(engine: Backend) -> u64 { engine.trainer.executed }
 
+fn Backend.profile(mut engine: Backend, enabled: bool) { engine.trainer.profile = enabled }
+fn Backend.elapsed(engine: Backend) -> f32 { engine.trainer.elapsed_ms }
+
 fn backend_name() -> str needs { TrainingHost } fails { std.Malformed } { device_name()? }
 
 fn Backend.learn(mut engine: Backend, mut s: TrainingState, b: Batch, rate: f32, decay: f32, mut losses: [f32]) -> f32

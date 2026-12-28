@@ -239,6 +239,9 @@ fn advance(mut job: Job, req: std.json.Cursor) -> str needs { TrainingHost } fai
     let decay: f32 = if req.bool_or("full",false)? { 0.1 } else { 0.05 }
     let ema = req.f64_or("ema",0.0)?.to_f32()
     if !(ema >= 0.0 && ema <= 1.0) { fail std.Malformed { at: 0 } }
+    let profile = req.bool_or("profile",false)?
+    if profile && !cuda_backend() { return "{\"error\":\"requires_cuda\"}" }
+    job.backend.profile(profile)
     let loss = job.backend.learn(mut job.state,b,rate,decay,mut rows) ?? {
         if !job.backend.skipped() { fail std.Malformed { at: job.state.opt.step } }
         job.state.rng.state = saved_rng
@@ -248,7 +251,8 @@ fn advance(mut job: Job, req: std.json.Cursor) -> str needs { TrainingHost } fai
         job.backend.weights(mut job.state)?
         job.state.smooth(ema)
     }
-    "{\"loss\":$loss,\"targets\":$targets,\"context\":$ctx,\"step\":${job.state.opt.step},\"mma_products\":${job.backend.mma()},\"rows\":${std.json.encode(rows)},\"bytes\":$bytes}"
+    let extra = if profile { "\"compute_ms\":${job.backend.elapsed()}," } else { "" }
+    "{${extra}\"loss\":$loss,\"targets\":$targets,\"context\":$ctx,\"step\":${job.state.opt.step},\"mma_products\":${job.backend.mma()},\"rows\":${std.json.encode(rows)},\"bytes\":$bytes}"
 }
 
 fn measure(s: TrainingState, index: [u64], ctx: u64, docs: [str]) -> str needs { std.tasks.Tasks } fails { std.Malformed } {

@@ -3,6 +3,7 @@ namespace bloodtorch
 // A long-lived graph on the current device. The caller owns its lifetime
 // and the host checkpoint. Download only at a control or scoring boundary.
 struct GpuTrainer {
+    profile: bool = false, elapsed_ms: f32 = 0.0,
     precision: Precision = Precision {}, products: u64 = 0, executed: u64 = 0, skipped: bool = false,
     d: Device, buffers: Buffers, g: GPT, context: u64, targets: u64, step: u64, accumulating: bool = false }
 
@@ -95,7 +96,7 @@ fn GpuTrainer.update(mut s: GpuTrainer, batch_data: Batch, rate: f32, decay: f32
         for _ in 0..s.targets { packet.push(1.0) }
     }
     s.d.put(s.buffers.input,packet)?
-    s.d.step()?
+    if s.profile { s.elapsed_ms = s.d.timed_step()? } else { s.d.step()? }
     let losses = zeros(s.targets+1)
     s.d.get(s.buffers.loss,mut losses)?
     s.check_product_status(losses[0])?
