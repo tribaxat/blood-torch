@@ -28,3 +28,15 @@ jobs:
         run: |
           ./runtime/build.ps1
           ./verify/resume.ps1
+      - name: Install the published tag outside the workspace
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          $env:PATH = "$PWD\.tools\bin;$env:PATH"
+          $consumer = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'bloodtorch-consumer')
+          Copy-Item examples/one-step/main.blood -Destination $consumer.FullName
+          Set-Location $consumer.FullName
+          'Package { name: "demo", entry: "demo.main" }' | Set-Content package.blood -Encoding ascii
+          blood pkg add "github:$env:GITHUB_REPOSITORY@$env:GITHUB_REF_NAME" --name bloodtorch --caps Scheduler
+          if ($LASTEXITCODE) { throw 'Package install failed' }
+          blood check
+          if ($LASTEXITCODE) { throw 'External package check failed' }

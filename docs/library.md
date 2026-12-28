@@ -7,11 +7,13 @@ The package name is `bloodtorch`. [The consumer package](../examples/one-step/pa
 From an existing Blood 0.0.25 package with Git installed, run the following commands.
 
 ```powershell
-blood pkg add github:tribaxat/blood-torch@v0.3.0 --name bloodtorch
+blood pkg add github:tribaxat/blood-torch@v0.3.1 --name bloodtorch --caps Scheduler
 blood check
 ```
 
-Commit the generated `package.lock` to keep the resolved revision pinned. The basic CPU example requires no host capability grants. The CPU CLI lives in [its own workspace member](../cli/main.blood). For direct GPU calls, use the [CUDA consumer example](../runtime/README.md#in-process-cuda-api). The [worker protocol](../runtime/README.md#session-protocol) supports applications written in other languages.
+Commit the generated `package.lock` to keep the resolved revision pinned. Blood checks the parallel CPU routines when importing the package. If you installed v0.3.0 without the flag, add `caps: [.Scheduler]` to the `bloodtorch` dependency in `package.blood` and run `blood check` again. This grants task scheduling. File and console access stay with the [CPU CLI](../cli/main.blood).
+
+For direct GPU calls, use the [CUDA consumer example](../runtime/README.md#in-process-cuda-api). The [worker protocol](../runtime/README.md#session-protocol) supports applications written in other languages.
 
 ## Local dependency
 
@@ -27,7 +29,7 @@ In `app/package.blood`, declare the path relative to the app.
 Package {
     name: "app"
     entry: "app.main"
-    deps: [Dep { name: "bloodtorch", source: .Path { path: "../blood-torch" } }]
+    deps: [Dep { name: "bloodtorch", source: .Path { path: "../blood-torch" }, caps: [.Scheduler] }]
 }
 ```
 

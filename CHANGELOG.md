@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.1](https://github.com/tribaxat/blood-torch/compare/v0.3.0...v0.3.1) — 2026-12-28
+
+- Corrected the [GitHub installation command](docs/library.md#install-from-github) to include `--caps Scheduler`. Blood 0.0.25 requires this grant for the parallel CPU routines, including when an application only uses the sequential example.
+- Added a release check that installs the published tag into a new package and checks the example outside the repository workspace. The training implementation and checkpoint formats are unchanged from v0.3.0.
+
 ## [0.3.0](https://github.com/tribaxat/blood-torch/compare/v0.2.0...v0.3.0) — 2026-12-28
 
 ### Train on your own documents

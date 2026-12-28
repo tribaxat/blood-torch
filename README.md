@@ -6,7 +6,7 @@
 
 Train small GPTs in [Blood](https://github.com/anomalyco/blood) on CPU or CUDA. Use the library in your own program, run the command-line trainer or stream requests to a worker that keeps the model and optimizer in memory. **Training needs no Python or PyTorch.**
 
-**New in v0.3.0** — train on your own UTF-8 documents, learn BPE merges, enable a memory head, fit adapters and resume training from an optimizer snapshot. The [worker guide](runtime/README.md) includes a complete example. The [changelog](CHANGELOG.md) covers compatibility with v0.2.0.
+**New in v0.3** — train on your own UTF-8 documents, learn BPE merges, enable a memory head, fit adapters and resume training from an optimizer snapshot. The [worker guide](runtime/README.md) includes a complete example. The [changelog](CHANGELOG.md) covers compatibility with v0.2.0.
 
 [Quick start](#quick-start) · [Library example](#use-the-library) · [Worker benchmarks](runtime/README.md#worker-benchmark) · [PyTorch comparison](GPU.md) · [Configuration](docs/configuration.md)
 
@@ -73,10 +73,11 @@ These results cover one machine and one fixed workload. The [benchmark report](G
 
 ## Use the library
 
-From another Blood 0.0.25 package with Git available, install the CPU library with the package manager.
+From another Blood 0.0.25 package with Git available, install the CPU library with the package manager. The scheduler grant lets the library run parallel CPU tasks. Blood checks this grant even when your program only calls the sequential API.
 
 ```powershell
-blood pkg add github:tribaxat/blood-torch@v0.3.0 --name bloodtorch
+blood pkg add github:tribaxat/blood-torch@v0.3.1 --name bloodtorch --caps Scheduler
+blood check
 ```
 
 The [one-step example](examples/one-step/main.blood) is a second package in the [workspace](workspace.blood). It imports `bloodtorch`, trains on the bytes of `ABCD` and checks that the loss on the same sequence decreases. Run it after building with `.\runs\one-step.exe`.
