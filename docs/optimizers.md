@@ -15,7 +15,7 @@ ps.zero_grad()                 // explicit: step never clears gradients
 
 ## Settings
 
-`Optimizer.new(ps, kind, schedule, decay, clip, beta2)` fails with `BadConfig` for a negative or nonfinite rate or decay, a clip limit that is not above zero, `warmup > total`, or `beta2` outside `[0, 1)`. The same check runs at every `step`, so a field edited afterwards is refused before anything changes.
+`Optimizer.new(ps, kind, schedule, decay, clip, beta2)` fails with `BadConfig` for a negative or nonfinite rate or decay, a clip limit that is not above zero, `warmup > total`, or `beta2` outside `[0, 1)`. The same check runs at every `step`, so a field edited afterwards is refused before anything changes. This includes `kind` (refused with `Mismatch`, because the moments were sized for the kind the optimizer was made with) and a `steps` at 10^12 or more (refused with `BadConfig`, so the counter never passes the limit). `save` applies the same limit as `load`.
 
 | Setting | Meaning |
 | --- | --- |
@@ -25,7 +25,7 @@ ps.zero_grad()                 // explicit: step never clears gradients
 | `clip` | `.Some(max_norm)` scales all gradients by `min(1, max_norm/(norm + 1e-6))`, with `norm` the global norm over the entries that are not frozen. `.None` does not clip. |
 | `beta2` | Second moment rate of AdamW. Ignored by SGD. The first moment rate 0.9 and epsilon 1e-8 are fixed by `AdamW.apply`. |
 
-`Schedule.rate(step)` is the rate for the update after `step` updates. `Linear` gives `peak*(step+1)/warmup` while `step < warmup`, then falls in a straight line from `peak` at `step = warmup` to `floor` at `step = total`, and stays at `floor`. `opt.steps` counts completed updates and is the only schedule state.
+`Schedule.rate(step)` is the rate for the update after `step` updates. `Linear` gives `peak*((step+1)/warmup)` while `step < warmup`, then falls in a straight line from `peak` at `step = warmup` to `floor` at `step = total`, and stays at `floor`. `opt.steps` counts completed updates and is the only schedule state.
 
 AdamW is not a second implementation. `step` scales the gradient by the clip factor and calls `AdamW.apply` on each entry with clipping off. Because `g*clip*1.0` equals `g*clip`, the result is bit for bit that of one `AdamW.apply` over the joined vector with clipping on. A test checks this over three updates, with the Um defaults and with other settings.
 

@@ -25,7 +25,7 @@ fn Schedule.rate(s: Schedule, step: u64) -> f32 {
     match s {
         .Constant { rate } => rate,
         .Linear { peak, warmup, total, floor } => {
-            if step < warmup { peak*(step+1).to_f32()/warmup.to_f32() }
+            if step < warmup { peak*((step+1).to_f32()/warmup.to_f32()) }
             else if step >= total { floor }
             else { peak-(peak-floor)*(step-warmup).to_f32()/(total-warmup).to_f32() }
         },
@@ -53,6 +53,7 @@ struct Optimizer {
     priv names: Vec<str>,
     priv shapes: Vec<Vec<u64>>,
     priv frozen: Vec<bool>,
+    priv made: OptimKind,
     priv states: Vec<AdamW>
 }
 
@@ -69,7 +70,7 @@ priv fn optim_shape(ps: ParamSet, i: u64) -> Vec<u64> {
 
 fn Optimizer.new(ps: ParamSet, kind: OptimKind, schedule: Schedule, decay: f32, clip: Option<f32>, beta2: f32) -> Optimizer fails { OptimError } {
     if !optim_config_ok(kind,schedule,decay,clip,beta2) { fail OptimError.BadConfig }
-    let o = Optimizer { kind, schedule, decay, clip, beta2, steps: 0, names: Vec.new<str>(), shapes: Vec.new<Vec<u64>>(), frozen: Vec.new<bool>(), states: Vec.new<AdamW>() }
+    let o = Optimizer { kind, schedule, decay, clip, beta2, steps: 0, made: kind, names: Vec.new<str>(), shapes: Vec.new<Vec<u64>>(), frozen: Vec.new<bool>(), states: Vec.new<AdamW>() }
     for i in 0..ps.values.len() {
         o.names.push(ps.names[i].clone())
         o.shapes.push(optim_shape(ps,i))
@@ -81,8 +82,13 @@ fn Optimizer.new(ps: ParamSet, kind: OptimKind, schedule: Schedule, decay: f32, 
 
 fn Optimizer.fits(o: Optimizer, ps: ParamSet) -> bool {
     if o.names.len() != ps.values.len() { return false }
+    // The moments were sized for the kind the optimizer was made with.
+    if o.kind != o.made { return false }
     for i in 0..o.names.len() {
-        if o.names[i] != ps.names[i] || o.shapes[i] != optim_shape(ps,i) { return false }
+        if o.names[i] != ps.names[i] { return false }
+        let dims = ps.values[i].layout().shape()
+        if o.shapes[i].len() != dims.len() { return false }
+        for k in 0..dims.len() { if o.shapes[i][k] != dims[k] { return false } }
     }
     true
 }
@@ -99,6 +105,7 @@ fn Optimizer.freeze(mut o: Optimizer, id: ParamId, frozen: bool) fails { OptimEr
 fn Optimizer.step(mut o: Optimizer, mut ps: ParamSet) -> f32 fails { OptimError } {
     if !o.fits(ps) { fail OptimError.Mismatch }
     if !optim_config_ok(o.kind,o.schedule,o.decay,o.clip,o.beta2) { fail OptimError.BadConfig }
+    if o.steps >= optim_max_steps() { fail OptimError.BadConfig }
     let rate = o.schedule.rate(o.steps)
     let squared: f64 = 0.0
     for i in 0..o.frozen.len() {
@@ -133,7 +140,7 @@ fn Optimizer.step(mut o: Optimizer, mut ps: ParamSet) -> f32 fails { OptimError 
         if !o.frozen[i] {
             let w = ps.values[i].values_mut()
             for k in 0..w.len() { w[k] = values[i][k] }
-            if o.kind == .Adamw { o.states[i] = states[i].clone() }
+            if o.kind == .Adamw { let fresh = std.mem.replace(mut states[i],AdamW.new(0)); let _ = std.mem.replace(mut o.states[i],fresh) }
         }
     }
     o.steps = o.steps+1
@@ -147,7 +154,8 @@ priv fn optim_max_steps() -> u64 { 1000000000000 }
 
 fn Optimizer.save(o: Optimizer, ps: ParamSet) -> Vec<u8> fails { OptimError } {
     if !o.fits(ps) { fail OptimError.Mismatch }
-    let b = std.bytes.Bytes.with_capacity(64)
+    if o.steps > optim_max_steps() { fail OptimError.BadConfig }
+    let b =std.bytes.Bytes.with_capacity(64)
     b.push_u32_le(optim_magic())
     b.push_u32_le(Optimizer.format_version())
     b.push_byte(if o.kind == .Adamw { 1 } else { 0 })

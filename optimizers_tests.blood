@@ -476,3 +476,33 @@ test "a load that does not match or is malformed is refused without changes" {
     other.load(ps,bytes)?
     assert other.save(ps)? == bytes
 }
+
+test "the last warmup rate is exactly the peak for any peak and warmup" {
+    let peaks: [f32] = [0.1,0.3,0.001,1.7,0.00033,10000000000.0]
+    let warmups: [u64] = [1,2,3,5,7,10,100,1000]
+    for p in peaks {
+        for w in warmups {
+            let s = Schedule.Linear { peak: p, warmup: w, total: w+37, floor: p*0.1 }
+            assert s.rate(w-1) == p && s.rate(w) == p
+            for i in 0..w { assert s.rate(i) <= p && s.rate(i) > 0.0 }
+        }
+    }
+}
+
+test "a kind or counter edited after construction is refused, not trapped" {
+    let ps = ParamSet.new()
+    let a = ps.register("a",optim_tensor([1.0],[1])?)?
+    optim_grad(mut ps,a,[1.0])
+    let o = optim_sgd(ps,0.1,0.0,.None)?
+    o.kind = .Adamw
+    assert optim_refusal(mut o,mut ps) == .Some(OptimError.Mismatch)
+    assert optim_save_refusal(o,ps) == .Some(OptimError.Mismatch)
+    assert optim_same(ps,a,[1.0]) && o.steps == 0
+    o.kind = .Sgd
+    o.steps = 18446744073709551615
+    assert optim_refusal(mut o,mut ps) == .Some(OptimError.BadConfig)
+    assert optim_same(ps,a,[1.0]) && o.steps == 18446744073709551615
+    // A counter that load would refuse is refused by save too.
+    o.steps = 2000000000000
+    assert optim_save_refusal(o,ps) == .Some(OptimError.BadConfig)
+}
