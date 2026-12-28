@@ -7,7 +7,6 @@ enum TapeError {
     NotRecording,
     UnknownVar,
     UnknownParam,
-    Shape,
     NonScalarRoot { len: u64 },
     SeedShape,
     Stale { param: ParamId }
@@ -66,6 +65,13 @@ enum TapeOp {
     Leaf { slot: u64, shape: Layout, edits: u64, digest: u64 },
     Add { a: Var, b: Var },
     Mul { a: Var, b: Var },
+    Sub { a: Var, b: Var },
+    Div { a: Var, b: Var },
+    // axes is a bit mask over the axes of src.
+    Sum { src: Var, axes: u64 },
+    Mean { src: Var, axes: u64 },
+    Max { src: Var, axes: u64 },
+    MatMul { a: Var, b: Var },
     View { src: Var, layout: Layout }
 }
 
@@ -77,8 +83,6 @@ priv fn tape_digest(v: [f32]) -> u64 {
     for x in v { h = (h ^ x.to_bits().to_u64())*1099511628211 }
     h
 }
-
-priv fn tape_same_shape(a: Tensor, b: Tensor) -> bool { a.layout().shape() == b.layout().shape() }
 
 // Values are owned by the tape. A parameter is not copied: its leaf records
 // the slot, edit count and digest, and reads the set when needed.
@@ -133,26 +137,6 @@ fn GradTape.param(mut t: GradTape, ps: ParamSet, id: ParamId) -> Var fails { Tap
     t.push(tape_zeros([0])?,op,id.at)
 }
 
-priv fn GradTape.binary(mut t: GradTape, ps: ParamSet, a: Var, b: Var, mul: bool) -> Var fails { TapeError } {
-    t.check(ps,a)?
-    t.check(ps,b)?
-    let out = {
-        let x = t.operand(ps,a)
-        let y = t.operand(ps,b)
-        if !tape_same_shape(x,y) { fail TapeError.Shape }
-        let out = tape_zeros(x.layout().shape())?
-        let o = out.values_mut()
-        let p = x.values()
-        let q = y.values()
-        for i in 0..o.len() { o[i] = if mul { p[i]*q[i] } else { p[i]+q[i] } }
-        out
-    }
-    t.push(move out,if mul { TapeOp.Mul { a, b } } else { TapeOp.Add { a, b } },18446744073709551615)
-}
-
-fn GradTape.add(mut t: GradTape, ps: ParamSet, a: Var, b: Var) -> Var fails { TapeError } { t.binary(ps,a,b,false)? }
-fn GradTape.mul(mut t: GradTape, ps: ParamSet, a: Var, b: Var) -> Var fails { TapeError } { t.binary(ps,a,b,true)? }
-
 fn GradTape.value(t: GradTape, ps: ParamSet, v: Var) -> view Tensor from { t, ps } {
     assert v.at < t.vals.len()
     if t.leaf_slot(v) is .Some(slot) { assert slot < ps.values.len() }
@@ -163,13 +147,6 @@ priv fn Tensor.add_from(mut d: Tensor, g: Tensor) {
     let x = d.values_mut()
     let s = g.values()
     for i in 0..x.len() { x[i] = x[i]+s[i] }
-}
-
-priv fn Tensor.add_product(mut d: Tensor, g: Tensor, other: Tensor) {
-    let x = d.values_mut()
-    let s = g.values()
-    let w = other.values()
-    for i in 0..x.len() { x[i] = x[i]+s[i]*w[i] }
 }
 
 // Leaves the slot empty. A node's gradient is final once it is passed on.
@@ -192,7 +169,8 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
         let i = root.at-k
         if live[i] {
             match t.ops[i] {
-                .Add { a, b } | .Mul { a, b } => { live[a.at] = true; live[b.at] = true },
+                .Add { a, b } | .Mul { a, b } | .Sub { a, b } | .Div { a, b } | .MatMul { a, b } => { live[a.at] = true; live[b.at] = true },
+                .Sum { src, .. } | .Mean { src, .. } | .Max { src, .. } => live[src.at] = true,
                 .View { src, .. } => live[src.at] = true,
                 _ => (),
             }
@@ -220,13 +198,40 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
             match t.ops[i] {
                 .Add { a, b } => {
                     let g = tape_take(mut grads,i)?
-                    grads[a.at].add_from(g)
-                    grads[b.at].add_from(g)
+                    tape_unbroadcast(mut grads[a.at],g,false)?
+                    tape_unbroadcast(mut grads[b.at],g,false)?
+                },
+                .Sub { a, b } => {
+                    let g = tape_take(mut grads,i)?
+                    tape_unbroadcast(mut grads[a.at],g,false)?
+                    tape_unbroadcast(mut grads[b.at],g,true)?
                 },
                 .Mul { a, b } => {
                     let g = tape_take(mut grads,i)?
-                    grads[a.at].add_product(g,t.operand(ps,b))
-                    grads[b.at].add_product(g,t.operand(ps,a))
+                    tape_back_mul(mut grads[a.at],g,t.operand(ps,b))?
+                    tape_back_mul(mut grads[b.at],g,t.operand(ps,a))?
+                },
+                .Div { a, b } => {
+                    let g = tape_take(mut grads,i)?
+                    tape_back_div_a(mut grads[a.at],g,t.operand(ps,b))?
+                    tape_back_div_b(mut grads[b.at],g,t.operand(ps,Var { at: i }),t.operand(ps,b))?
+                },
+                .Sum { src, axes } => {
+                    let g = tape_take(mut grads,i)?
+                    tape_back_fold(mut grads,src.at,g,axes,false)?
+                },
+                .Mean { src, axes } => {
+                    let g = tape_take(mut grads,i)?
+                    tape_back_fold(mut grads,src.at,g,axes,true)?
+                },
+                .Max { src, axes } => {
+                    let g = tape_take(mut grads,i)?
+                    tape_back_max(mut grads[src.at],g,t.operand(ps,src),t.operand(ps,Var { at: i }),axes)?
+                },
+                .MatMul { a, b } => {
+                    let g = tape_take(mut grads,i)?
+                    tape_back_matmul_a(mut grads[a.at],g,t.operand(ps,b))?
+                    tape_back_matmul_b(mut grads[b.at],g,t.operand(ps,a))?
                 },
                 .View { src, layout } => {
                     let g = tape_take(mut grads,i)?

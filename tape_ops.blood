@@ -1,0 +1,218 @@
+namespace bloodtorch
+
+// Arithmetic with broadcasting, reductions and matrix products on the tape.
+// See docs/autograd.md. Each forward call runs the operator of operators.blood
+// on views of its operands, so the node's one allocation is its result and no
+// operand is copied. A refusal comes from that operator, before anything is
+// pushed. Each backward rule is expressed with the same operators.
+
+priv fn tape_binary(mut t: GradTape, ps: ParamSet, a: Var, b: Var, op: Arith) -> Var fails { TapeError } {
+    tape_check(t,ps,a)?
+    tape_check(t,ps,b)?
+    let out = {
+        let x = tape_operand(t,ps,a).view()
+        let y = tape_operand(t,ps,b).view()
+        try {
+            match op {
+                .Add => x.add(y)?,
+                .Sub => x.sub(y)?,
+                .Mul => x.mul(y)?,
+                .Div => x.div(y)?,
+            }
+        } catch { e => fail TapeError.Tensor { error: e } }
+    }
+    tape_push(mut t,move out,match op {
+        .Add => TapeOp.Add { a, b },
+        .Sub => TapeOp.Sub { a, b },
+        .Mul => TapeOp.Mul { a, b },
+        .Div => TapeOp.Div { a, b },
+    })
+}
+
+// NumPy broadcasting of both operands, as TensorView.add and the others.
+// Incompatible shapes give TapeError.Tensor { Broadcast { axis } }.
+fn GradTape.add(mut t: GradTape, ps: ParamSet, a: Var, b: Var) -> Var fails { TapeError } { tape_binary(mut t,ps,a,b,.Add)? }
+fn GradTape.sub(mut t: GradTape, ps: ParamSet, a: Var, b: Var) -> Var fails { TapeError } { tape_binary(mut t,ps,a,b,.Sub)? }
+fn GradTape.mul(mut t: GradTape, ps: ParamSet, a: Var, b: Var) -> Var fails { TapeError } { tape_binary(mut t,ps,a,b,.Mul)? }
+fn GradTape.div(mut t: GradTape, ps: ParamSet, a: Var, b: Var) -> Var fails { TapeError } { tape_binary(mut t,ps,a,b,.Div)? }
+
+// Bit i is set for axis i. Called after the operator accepted the axes.
+priv fn tape_axes(axes: [u64]) -> u64 {
+    let mask: u64 = 0
+    for a in axes { mask = mask | (1 << a) }
+    mask
+}
+
+fn GradTape.sum(mut t: GradTape, ps: ParamSet, x: Var, axes: [u64], keep: bool) -> Var fails { TapeError } {
+    tape_check(t,ps,x)?
+    let out = try { tape_operand(t,ps,x).view().sum(axes,keep)? } catch { e => fail TapeError.Tensor { error: e } }
+    tape_push(mut t,move out,TapeOp.Sum { src: x, axes: tape_axes(axes) })
+}
+
+fn GradTape.mean(mut t: GradTape, ps: ParamSet, x: Var, axes: [u64], keep: bool) -> Var fails { TapeError } {
+    tape_check(t,ps,x)?
+    let out = try { tape_operand(t,ps,x).view().mean(axes,keep)? } catch { e => fail TapeError.Tensor { error: e } }
+    tape_push(mut t,move out,TapeOp.Mean { src: x, axes: tape_axes(axes) })
+}
+
+fn GradTape.max(mut t: GradTape, ps: ParamSet, x: Var, axes: [u64], keep: bool) -> Var fails { TapeError } {
+    tape_check(t,ps,x)?
+    let out = try { tape_operand(t,ps,x).view().max(axes,keep)? } catch { e => fail TapeError.Tensor { error: e } }
+    tape_push(mut t,move out,TapeOp.Max { src: x, axes: tape_axes(axes) })
+}
+
+fn GradTape.matmul(mut t: GradTape, ps: ParamSet, a: Var, b: Var) -> Var fails { TapeError } {
+    tape_check(t,ps,a)?
+    tape_check(t,ps,b)?
+    let out = {
+        let x = tape_operand(t,ps,a).view()
+        let y = tape_operand(t,ps,b).view()
+        try { x.matmul(y)? } catch { e => fail TapeError.Tensor { error: e } }
+    }
+    tape_push(mut t,move out,TapeOp.MatMul { a, b })
+}
+
+// d += g, or d -= g. Both have the same number of elements.
+priv fn tape_accumulate(mut d: Tensor, g: Tensor, neg: bool) {
+    let x = d.values_mut()
+    let s = g.values()
+    if neg { for i in 0..x.len() { x[i] = x[i]-s[i] } } else { for i in 0..x.len() { x[i] = x[i]+s[i] } }
+}
+
+// The sum, over the axes of g that d's shape stretched, added to d (or taken
+// from it). g has the shape of the result and d the shape of an operand. With
+// no stretched axis g is added as it is. Otherwise one temporary of d's size.
+priv fn tape_unbroadcast(mut d: Tensor, g: Tensor, neg: bool) fails { TapeError } {
+    let gl = g.layout()
+    let dl = d.layout()
+    let lead = gl.rank-dl.rank
+    let axes: [u64; 8] = [0,0,0,0,0,0,0,0]
+    let n: u64 = 0
+    for i in 0..gl.rank {
+        if (i < lead || dl.dims[i-lead] == 1) && gl.dims[i] != 1 { axes[n] = i; n = n+1 }
+    }
+    if n == 0 { tape_accumulate(mut d,g,neg); return }
+    let s = try { g.view().sum(axes[0..n],true)? } catch { e => fail TapeError.Tensor { error: e } }
+    tape_accumulate(mut d,s,neg)
+}
+
+// d += g*other, for the operand that is multiplied by `other`. The product has
+// the shape of the result. Without broadcasting nothing is allocated.
+priv fn tape_back_mul(mut d: Tensor, g: Tensor, other: Tensor) fails { TapeError } {
+    let shape = g.layout().shape()
+    if d.layout().shape() == shape && other.layout().shape() == shape {
+        let x = d.values_mut()
+        let s = g.values()
+        let w = other.values()
+        for i in 0..x.len() { x[i] = x[i]+s[i]*w[i] }
+        return
+    }
+    let p = try { g.view().mul(other.view())? } catch { e => fail TapeError.Tensor { error: e } }
+    tape_unbroadcast(mut d,p,false)?
+}
+
+// Division follows IEEE 754, so a zero divisor gives infinity or NaN here too.
+// a/b: da = g/b.
+priv fn tape_back_div_a(mut d: Tensor, g: Tensor, b: Tensor) fails { TapeError } {
+    let q = try { g.view().div(b.view())? } catch { e => fail TapeError.Tensor { error: e } }
+    tape_unbroadcast(mut d,q,false)?
+}
+
+// a/b: db = -g*a/b^2, written as -(g*out)/b with the node's own value out.
+priv fn tape_back_div_b(mut d: Tensor, g: Tensor, out: Tensor, b: Tensor) fails { TapeError } {
+    let q = try { g.view().mul(out.view())?.view().div(b.view())? } catch { e => fail TapeError.Tensor { error: e } }
+    tape_unbroadcast(mut d,q,true)?
+}
+
+// Axes set in the mask, in ascending order, and how many.
+priv fn tape_axis_list(mask: u64, rank: u64) -> ([u64; 8], u64) {
+    let axes: [u64; 8] = [0,0,0,0,0,0,0,0]
+    let n: u64 = 0
+    for i in 0..rank { if (mask >> i) & 1 == 1 { axes[n] = i; n = n+1 } }
+    (axes, n)
+}
+
+// The shape of src with the reduced axes set to 1.
+priv fn tape_kept(l: Layout, mask: u64) -> [u64; 8] {
+    let ks = l.dims
+    for i in 0..l.rank { if (mask >> i) & 1 == 1 { ks[i] = 1 } }
+    ks
+}
+
+// Sum and mean: each element of src receives the gradient of its group, the
+// mean one divided by the group size. The gradient of src is replaced by its
+// sum with the stretched g, so the one temporary is the size of src.
+priv fn tape_back_fold(mut grads: Vec<Tensor>, at: u64, g: Tensor, mask: u64, mean: bool) fails { TapeError } {
+    let l = grads[at].layout()
+    if l.len() == 0 { return }
+    let ks = tape_kept(l,mask)
+    let group: u64 = 1
+    for i in 0..l.rank { if (mask >> i) & 1 == 1 { group = group*l.dims[i] } }
+    let next = try {
+        let h = if mean {
+            let c = Tensor.zeros([])?
+            c.set([],group.to_f32())
+            g.view().div(c.view())?
+        } else { g }
+        let spread = h.view().reshape(ks[0..l.rank])?.broadcast(l.shape())?
+        grads[at].view().add(spread)?
+    } catch { e => fail TapeError.Tensor { error: e } }
+    let old = tape_swap(mut grads,at,move next)?
+    Tensor.release(move old)
+}
+
+// Puts a tensor in the slot and returns the one that was there.
+priv fn tape_swap(mut grads: Vec<Tensor>, i: u64, move t: Tensor) -> Tensor fails { TapeError } {
+    try { std.Vec.replace(mut grads,i,move t)? } catch { std.NotFound { .. } => fail TapeError.UnknownVar }
+}
+
+// 1.0 where an element of src is its group's maximum, else 0.0. A group whose
+// maximum is NaN has its NaN elements marked. peak is the maximum of each group
+// stretched over the shape of src.
+priv fn tape_ties(src: Tensor, peak: TensorView) -> Tensor fails { TensorError } {
+    let l = peak.layout()
+    let m = peak.storage()
+    let out = Tensor.zeros(src.layout().shape())?
+    let o = out.values_mut()
+    let s = src.values()
+    let index: [u64; 8] = [0,0,0,0,0,0,0,0]
+    let at = l.offset
+    for n in 0..s.len() {
+        let p = m[at]
+        if s[n] == p || (s[n] != s[n] && p != p) { o[n] = 1.0 }
+        at = tape_next(mut index,at,l)
+    }
+    out
+}
+
+// Max: the gradient of a group is divided evenly between the elements that
+// tie for the maximum (as PyTorch amax), and the others get 0. Temporaries:
+// two of the size of src (the marks and their product) and two of the size of g.
+priv fn tape_back_max(mut d: Tensor, g: Tensor, src: Tensor, out: Tensor, mask: u64) fails { TapeError } {
+    let l = d.layout()
+    if l.len() == 0 { return }
+    let ks = tape_kept(l,mask)
+    let list = tape_axis_list(mask,l.rank)
+    let c = try {
+        let marks = tape_ties(src,out.view().reshape(ks[0..l.rank])?.broadcast(l.shape())?)?
+        let count = marks.view().sum(list.0[0..list.1],true)?
+        let share = g.view().reshape(ks[0..l.rank])?.div(count.view())?
+        marks.view().mul(share.view())?
+    } catch { e => fail TapeError.Tensor { error: e } }
+    tape_accumulate(mut d,c,false)
+}
+
+// C = A*B: dA = dC*B^T and dB = A^T*dC, summed over the batch axes that were
+// stretched. The transposes are views, so neither operand is copied. One
+// temporary of the size of dC with the batch of the product.
+priv fn tape_back_matmul_a(mut d: Tensor, g: Tensor, b: Tensor) fails { TapeError } {
+    let r = b.layout().rank
+    let p = try { g.view().matmul(b.view().transpose(r-2,r-1)?)? } catch { e => fail TapeError.Tensor { error: e } }
+    tape_unbroadcast(mut d,p,false)?
+}
+
+priv fn tape_back_matmul_b(mut d: Tensor, g: Tensor, a: Tensor) fails { TapeError } {
+    let r = a.layout().rank
+    let p = try { a.view().transpose(r-2,r-1)?.matmul(g.view())? } catch { e => fail TapeError.Tensor { error: e } }
+    tape_unbroadcast(mut d,p,false)?
+}

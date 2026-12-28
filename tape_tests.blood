@@ -232,7 +232,7 @@ test "refusals leave the tape and the set unchanged" {
     let c = t.input(flat_tensor([1.0,2.0,3.0])?)
     let n = t.len()
     let shape: Option<TapeError> = try { let _ = t.add(ps,av,c)?; Option.None } catch { e => .Some(e) }
-    assert shape == Option.Some(TapeError.Shape) && t.len() == n && t.ops() == n
+    assert shape == Option.Some(TapeError.Tensor { error: TensorError.Broadcast { axis: 0 } }) && t.len() == n && t.ops() == n
     let unknown: Option<TapeError> = try { let _ = t.mul(ps,av,Var { at: 99 })?; Option.None } catch { e => .Some(e) }
     assert unknown == Option.Some(TapeError.UnknownVar) && t.len() == n
     let pair = flat_tensor([1.0,1.0])?

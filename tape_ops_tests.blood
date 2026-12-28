@@ -1,0 +1,559 @@
+namespace bloodtorch
+
+// Backward rules of the arithmetic, reduction and matmul nodes. Fixtures are
+// multiples of 1/4 (gv_fill, tape_views_tests.blood), so hand values are exact.
+
+// Positive, so that every case may divide by it.
+priv fn tg_pos(shape: [u64], salt: u64) -> Tensor fails { TensorError } {
+    let t = gv_fill(shape,salt)?
+    let w = t.values_mut()
+    for i in 0..w.len() { w[i] = w[i]+2.0 }
+    t
+}
+
+// Pairwise different multiples of 1/16, at least 1/16 apart, so that no
+// maximum is within a finite-difference step of another element.
+priv fn tg_distinct(shape: [u64], salt: u64) -> Tensor fails { TensorError } {
+    let t = Tensor.zeros(shape)?
+    let w = t.values_mut()
+    for i in 0..w.len() { w[i] = ((i*37+salt)%101).to_f32()*0.0625-3.0 }
+    t
+}
+
+// Cases 0 to 31: add, sub, mul, div (case/8) on shape pair case%8, x in slot 0 and y in slot 1.
+// Cases 32 to 55: sum, mean, max ((case-32)/8) on configuration (case-32)%8, x in slot 0.
+// Cases 56 to 66: matmul on configuration case-56.
+priv fn tg_x(case: u64) -> Tensor fails { TensorError } {
+    if case < 32 {
+        return match case%8 {
+            0 | 1 => gv_fill([2,3],3)?,
+            2 => gv_fill([3,1],3)?,
+            3 => gv_fill([],3)?,
+            4 => gv_fill([5,1,3],3)?,
+            5 => gv_fill([0,3],3)?,
+            6 => gv_fill([1,3],3)?,
+            _ => gv_fill([1],3)?,
+        }
+    }
+    if case < 56 {
+        return match (case-32)%8 {
+            0 | 1 | 5 => tg_distinct([2,3,4],5)?,
+            2 => tg_distinct([5],5)?,
+            3 => tg_distinct([],5)?,
+            4 => tg_distinct([3,1],5)?,
+            6 => tg_distinct([3,4],5)?,
+            _ => tg_distinct([0,3],5)?,
+        }
+    }
+    match case-56 {
+        0 | 9 => gv_fill([2,3],3)?,
+        1 | 10 => gv_fill([2,2,3],3)?,
+        2 => gv_fill([2,3],3)?,
+        3 => gv_fill([2,1,2,3],3)?,
+        4 => gv_fill([3,2],3)?,
+        5 => gv_fill([2,1],3)?,
+        6 => gv_fill([5,7],3)?,
+        7 => gv_fill([0,3],3)?,
+        _ => gv_fill([2,0],3)?,
+    }
+}
+
+priv fn tg_y(case: u64) -> Tensor fails { TensorError } {
+    if case < 32 {
+        return match case%8 {
+            0 => tg_pos([2,3],6)?,
+            1 | 5 => tg_pos([3],6)?,
+            2 => tg_pos([1,4],6)?,
+            3 => tg_pos([2,2],6)?,
+            4 => tg_pos([4,1],6)?,
+            6 => tg_pos([0,3],6)?,
+            _ => tg_pos([1],6)?,
+        }
+    }
+    match case-56 {
+        0 | 1 | 4 => gv_fill([3,4],6)?,
+        2 => gv_fill([2,3,4],6)?,
+        3 => gv_fill([1,3,3,2],6)?,
+        5 => gv_fill([1,3],6)?,
+        6 => gv_fill([7,3],6)?,
+        7 => gv_fill([3,2],6)?,
+        8 => gv_fill([0,3],6)?,
+        9 => gv_fill([3,0],6)?,
+        _ => gv_fill([2,4,3],6)?,
+    }
+}
+
+priv fn tg_make(case: u64) -> ParamSet fails { TapeError, TensorError } {
+    let ps = ParamSet.new()
+    let _ = ps.add(tg_x(case)?)?
+    if case < 32 || case >= 56 { let _ = ps.add(tg_y(case)?)? }
+    ps
+}
+
+// Axes of each reduction configuration, as a bit mask.
+priv fn tg_mask(cfg: u64) -> u64 {
+    match cfg { 0 => 2, 1 => 5, 2 => 1, 3 => 0, 4 => 2, 5 => 7, 6 => 1, _ => 2 }
+}
+
+priv fn tg_fold(mut t: GradTape, ps: ParamSet, x: Var, axes: [u64], keep: bool, kind: u64) -> Var fails { TapeError } {
+    match kind { 0 => t.sum(ps,x,axes,keep)?, 1 => t.mean(ps,x,axes,keep)?, _ => t.max(ps,x,axes,keep)? }
+}
+
+priv fn tg_node(mut t: GradTape, ps: ParamSet, case: u64) -> Var fails { TapeError, TensorError } {
+    let x = t.param(ps,ParamId { at: 0 })?
+    if case < 32 {
+        let y = t.param(ps,ParamId { at: 1 })?
+        return match case/8 { 0 => t.add(ps,x,y)?, 1 => t.sub(ps,x,y)?, 2 => t.mul(ps,x,y)?, _ => t.div(ps,x,y)? }
+    }
+    if case < 56 {
+        let cfg = (case-32)%8
+        let src = if cfg == 6 { t.transpose(ps,x,0,1)? } else { x }
+        let list = tape_axis_list(tg_mask(cfg),8)
+        return tg_fold(mut t,ps,src,list.0[0..list.1],cfg == 1 || cfg == 4,(case-32)/8)?
+    }
+    let y = t.param(ps,ParamId { at: 1 })?
+    let a = if case == 60 { t.transpose(ps,x,0,1)? } else { x }
+    let b = if case == 66 { t.transpose(ps,y,1,2)? } else { y }
+    t.matmul(ps,a,b)?
+}
+
+// sum(node*c) for a fixed c. With grad it also adds the gradient, whose seed is c.
+priv fn tg_loss(mut ps: ParamSet, grad: bool, case: u64) -> f32 fails { TapeError, TensorError } {
+    let t = GradTape.new(grad)
+    let y = tg_node(mut t,ps,case)?
+    let c = gv_fill(t.value(ps,y).layout().shape(),7)?
+    let sum: f64 = {
+        let v = t.value(ps,y).values()
+        let w = c.values()
+        let s: f64 = 0.0
+        for i in 0..v.len() { s = s+(v[i]*w[i]).to_f64() }
+        s
+    }
+    if grad { t.backward_with(mut ps,y,c)? }
+    sum.to_f32()
+}
+
+priv fn tg_elements(ps: ParamSet) -> u64 {
+    let n: u64 = 0
+    for i in 0..ps.len() { n = n+ps.value(ParamId { at: i }).values().len() }
+    n
+}
+
+test "every rule matches central finite differences" {
+    for case in 0..67 {
+        let ps = tg_make(case)?
+        let n = tg_elements(ps)
+        let r = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => tg_loss(mut p,g,case) ?? std.f32.NAN })
+        assert r.ok() && r.checked == n && r.kinks == 0
+    }
+}
+
+priv fn tg_grad_is(ps: ParamSet, slot: u64, shape: [u64], want: [f32]) -> bool {
+    let g = ps.grad(ParamId { at: slot })
+    if g.layout().shape() != shape { return false }
+    let v = g.values()
+    if v.len() != want.len() { return false }
+    for i in 0..v.len() { if v[i] != want[i] { return false } }
+    true
+}
+
+// Backward of one two-operand case, with a hand-written seed. The operands become slots 0 and 1.
+priv fn tg_hand(move x: Tensor, move y: Tensor, case: u64, seed: Tensor) -> ParamSet fails { TapeError, TensorError } {
+    let ps = ParamSet.new()
+    let _ = ps.add(move x)?
+    let _ = ps.add(move y)?
+    let t = GradTape.new(true)
+    let out = tg_node(mut t,ps,case)?
+    assert t.value(ps,out).layout().shape() == seed.layout().shape()
+    t.backward_with(mut ps,out,seed)?
+    ps
+}
+
+priv fn tg_hand_fold(move x: Tensor, axes: [u64], keep: bool, kind: u64, seed: Tensor) -> ParamSet fails { TapeError, TensorError } {
+    let ps = ParamSet.new()
+    let _ = ps.add(move x)?
+    let t = GradTape.new(true)
+    let out = tg_fold(mut t,ps,t.param(ps,ParamId { at: 0 })?,axes,keep,kind)?
+    assert t.value(ps,out).layout().shape() == seed.layout().shape()
+    t.backward_with(mut ps,out,seed)?
+    ps
+}
+
+test "arithmetic rules give hand-calculated gradients with broadcasting on both sides" {
+    // x [2,1] and y [1,3] meet in [2,3]. The seed is [[1,2,3],[4,5,6]].
+    let seed: [f32] = [1.0,2.0,3.0,4.0,5.0,6.0]
+    let x: [f32] = [1.0,2.0]
+    let add = tg_hand(gv_nums(x,[2,1])?,gv_nums([10.0,20.0,30.0],[1,3])?,0,gv_nums(seed,[2,3])?)?
+    assert tg_grad_is(add,0,[2,1],[6.0,15.0]) && tg_grad_is(add,1,[1,3],[5.0,7.0,9.0])
+    let sub = tg_hand(gv_nums(x,[2,1])?,gv_nums([10.0,20.0,30.0],[1,3])?,8,gv_nums(seed,[2,3])?)?
+    assert tg_grad_is(sub,0,[2,1],[6.0,15.0]) && tg_grad_is(sub,1,[1,3],[-5.0,-7.0,-9.0])
+    // dx[r] = sum over c of seed*y, dy[c] = sum over r of seed*x.
+    let mul = tg_hand(gv_nums(x,[2,1])?,gv_nums([10.0,20.0,30.0],[1,3])?,16,gv_nums(seed,[2,3])?)?
+    assert tg_grad_is(mul,0,[2,1],[140.0,320.0]) && tg_grad_is(mul,1,[1,3],[9.0,12.0,15.0])
+    // dx = sum of seed/y, dy = -sum of seed*x/y^2.
+    let div = tg_hand(gv_nums(x,[2,1])?,gv_nums([1.0,2.0,4.0],[1,3])?,24,gv_nums(seed,[2,3])?)?
+    assert tg_grad_is(div,0,[2,1],[2.75,8.0]) && tg_grad_is(div,1,[1,3],[-9.0,-3.0,-0.9375])
+    // Rank 0 against [2,2]: the scalar collects every element.
+    let m0 = tg_hand(gv_nums([3.0],[])?,gv_nums([1.0,2.0,3.0,4.0],[2,2])?,16,gv_nums([1.0,1.0,1.0,1.0],[2,2])?)?
+    assert tg_grad_is(m0,0,[],[10.0]) && tg_grad_is(m0,1,[2,2],[3.0,3.0,3.0,3.0])
+    // Same shape, no broadcast: the plain rules.
+    let m1 = tg_hand(gv_nums([1.0,2.0,3.0],[3])?,gv_nums([4.0,5.0,6.0],[3])?,16,gv_nums([1.0,1.0,2.0],[3])?)?
+    assert tg_grad_is(m1,0,[3],[4.0,5.0,12.0]) && tg_grad_is(m1,1,[3],[1.0,2.0,6.0])
+}
+
+test "the same node on both sides of division, subtraction and a product" {
+    let ps = ParamSet.new()
+    let w = ps.add(gv_nums([2.0,4.0],[2])?)?
+    let t = GradTape.new(true)
+    let x = t.param(ps,w)?
+    let one = t.div(ps,x,x)?
+    assert t.value(ps,one).at([0]) == 1.0 && t.value(ps,one).at([1]) == 1.0
+    t.backward_with(mut ps,one,gv_nums([1.0,1.0],[2])?)?
+    // 1/x - 1/x: the two branches cancel.
+    assert tg_grad_is(ps,0,[2],[0.0,0.0])
+    ps.zero_grad()
+    let zero = t.sub(ps,x,x)?
+    t.backward_with(mut ps,zero,gv_nums([1.0,1.0],[2])?)?
+    assert tg_grad_is(ps,0,[2],[0.0,0.0])
+}
+
+test "division by zero follows IEEE 754 in the forward value and in both gradients" {
+    // 1/0 = inf, 0/2 = 0, 0/0 = NaN.
+    let ps = ParamSet.new()
+    let a = ps.add(gv_nums([1.0,0.0,0.0],[3])?)?
+    let b = ps.add(gv_nums([0.0,2.0,0.0],[3])?)?
+    let t = GradTape.new(true)
+    let q = t.div(ps,t.param(ps,a)?,t.param(ps,b)?)?
+    let v = t.value(ps,q).values()
+    assert v[0] == std.f32.INFINITY && v[1] == 0.0 && !(v[2] == v[2])
+    t.backward_with(mut ps,q,gv_nums([1.0,1.0,1.0],[3])?)?
+    // da = g/b: inf, 0.5, inf. db = -g*a/b^2: -inf, -0, NaN.
+    let da = ps.grad(a).values()
+    let db = ps.grad(b).values()
+    assert da[0] == std.f32.INFINITY && da[1] == 0.5 && da[2] == std.f32.INFINITY
+    assert db[0] == std.f32.NEG_INFINITY && db[1] == 0.0 && !(db[2] == db[2])
+}
+
+test "reductions give hand-calculated gradients" {
+    let x: [f32] = [1.0,2.0,3.0,4.0,5.0,6.0]
+    let sum1 = tg_hand_fold(gv_nums(x,[2,3])?,[1],false,0,gv_nums([10.0,20.0],[2])?)?
+    assert tg_grad_is(sum1,0,[2,3],[10.0,10.0,10.0,20.0,20.0,20.0])
+    let sum0 = tg_hand_fold(gv_nums(x,[2,3])?,[0],true,0,gv_nums([1.0,2.0,3.0],[1,3])?)?
+    assert tg_grad_is(sum0,0,[2,3],[1.0,2.0,3.0,1.0,2.0,3.0])
+    // The mean divides by the size of the group: 3, then 6. Axes may come in any order.
+    let mean1 = tg_hand_fold(gv_nums(x,[2,3])?,[1],false,1,gv_nums([6.0,12.0],[2])?)?
+    assert tg_grad_is(mean1,0,[2,3],[2.0,2.0,2.0,4.0,4.0,4.0])
+    let mean2 = tg_hand_fold(gv_nums(x,[2,3])?,[1,0],false,1,gv_nums([12.0],[])?)?
+    assert tg_grad_is(mean2,0,[2,3],[2.0,2.0,2.0,2.0,2.0,2.0])
+    // Rank 0 with no axis: the identity.
+    let id = tg_hand_fold(gv_nums([3.0],[])?,[],false,0,gv_nums([5.0],[])?)?
+    assert tg_grad_is(id,0,[],[5.0])
+    // Length-1 axis kept.
+    let one = tg_hand_fold(gv_nums([1.0,2.0,3.0],[3,1])?,[1],true,2,gv_nums([4.0,5.0,6.0],[3,1])?)?
+    assert tg_grad_is(one,0,[3,1],[4.0,5.0,6.0])
+}
+
+test "max gives the gradient to the maximum and splits it evenly between ties" {
+    let x: [f32] = [1.0,5.0,2.0,7.0,3.0,7.0]
+    // Row 0 has one maximum, row 1 has two.
+    let m = tg_hand_fold(gv_nums(x,[2,3])?,[1],false,2,gv_nums([4.0,6.0],[2])?)?
+    assert tg_grad_is(m,0,[2,3],[0.0,4.0,0.0,3.0,0.0,3.0])
+    // Three-way tie over everything: a third each, so the parts add up to the seed.
+    let all = tg_hand_fold(gv_nums([2.0,2.0,1.0,2.0],[2,2])?,[0,1],true,2,gv_nums([3.0],[1,1])?)?
+    assert tg_grad_is(all,0,[2,2],[1.0,1.0,0.0,1.0])
+    // Down the other axis of the same data: columns [2,1] and [2,2].
+    let col = tg_hand_fold(gv_nums([2.0,2.0,1.0,2.0],[2,2])?,[0],false,2,gv_nums([5.0,6.0],[2])?)?
+    assert tg_grad_is(col,0,[2,2],[5.0,3.0,0.0,3.0])
+    // Infinities tie like numbers.
+    let inf = tg_hand_fold(gv_nums([std.f32.INFINITY,std.f32.INFINITY,1.0],[3])?,[0],false,2,gv_nums([2.0],[])?)?
+    assert tg_grad_is(inf,0,[3],[1.0,1.0,0.0])
+    let low = tg_hand_fold(gv_nums([std.f32.NEG_INFINITY,std.f32.NEG_INFINITY],[2])?,[0],false,2,gv_nums([2.0],[])?)?
+    assert tg_grad_is(low,0,[2],[1.0,1.0])
+    // 0.0 and -0.0 are equal, so they tie.
+    let zeros = tg_hand_fold(gv_nums([0.0,-0.0,-1.0],[3])?,[0],false,2,gv_nums([2.0],[])?)?
+    assert tg_grad_is(zeros,0,[3],[1.0,1.0,0.0])
+}
+
+test "max of a group with NaN gives its gradient to the NaN elements" {
+    // The maximum of [1,NaN,NaN] is NaN, so the NaN elements tie and share the gradient.
+    let n = std.f32.NAN
+    let a = tg_hand_fold(gv_nums([1.0,n,n,5.0,6.0,7.0],[2,3])?,[1],false,2,gv_nums([4.0,3.0],[2])?)?
+    assert tg_grad_is(a,0,[2,3],[0.0,2.0,2.0,0.0,0.0,3.0])
+}
+
+test "ties in a maximum are subgradients for the checker" {
+    // Rows [1,5,5] and [2,2,2]: moving one tied element up raises the maximum, down does not,
+    // so every share between 0 and 1 is valid and the even split passes. Five elements are ties.
+    let ps = ParamSet.new()
+    let _ = ps.add(gv_nums([1.0,5.0,5.0,2.0,2.0,2.0],[2,3])?)?
+    let r = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => tg_loss(mut p,g,48) ?? std.f32.NAN })
+    assert r.ok() && r.checked == 6 && r.kinks == 5
+}
+
+test "empty reductions and tensors propagate nothing and trap nowhere" {
+    // Sum over an empty axis is 0, the mean is NaN, and the source has no element to receive a gradient.
+    let s = tg_hand_fold(Tensor.zeros([0,3])?,[0],false,0,gv_nums([1.0,1.0,1.0],[3])?)?
+    assert tg_grad_is(s,0,[0,3],[])
+    let m = tg_hand_fold(Tensor.zeros([0,3])?,[0],false,1,gv_nums([1.0,1.0,1.0],[3])?)?
+    assert tg_grad_is(m,0,[0,3],[])
+    let ps = ParamSet.new()
+    let w = ps.add(Tensor.zeros([0,3])?)?
+    let t = GradTape.new(true)
+    let out = t.mean(ps,t.param(ps,w)?,[0],false)?
+    let v = t.value(ps,out).values()
+    assert v.len() == 3 && !(v[0] == v[0])
+    // The result is empty too: nothing is refused.
+    let e = tg_hand_fold(Tensor.zeros([0,3])?,[1],false,2,Tensor.zeros([0])?)?
+    assert tg_grad_is(e,0,[0,3],[])
+    // Empty operands of arithmetic: x [0,3] with y [3], and y [1,3] stretched to 0 rows.
+    let a = tg_hand(Tensor.zeros([0,3])?,gv_nums([1.0,2.0,3.0],[3])?,0,Tensor.zeros([0,3])?)?
+    assert tg_grad_is(a,0,[0,3],[]) && tg_grad_is(a,1,[3],[0.0,0.0,0.0])
+    let b = tg_hand(gv_nums([1.0,2.0,3.0],[1,3])?,Tensor.zeros([0,3])?,24,Tensor.zeros([0,3])?)?
+    assert tg_grad_is(b,0,[1,3],[0.0,0.0,0.0]) && tg_grad_is(b,1,[0,3],[])
+}
+
+test "matmul gives hand-calculated gradients with transposes, batches and empty axes" {
+    // A [2,2] times B [2,3]. dA = G*B^T, dB = A^T*G.
+    let a: [f32] = [1.0,2.0,3.0,4.0]
+    let b: [f32] = [1.0,0.0,2.0,0.0,1.0,3.0]
+    let g: [f32] = [1.0,1.0,1.0,1.0,2.0,1.0]
+    let plain = tg_hand(gv_nums(a,[2,2])?,gv_nums(b,[2,3])?,56,gv_nums(g,[2,3])?)?
+    assert tg_grad_is(plain,0,[2,2],[3.0,4.0,3.0,5.0]) && tg_grad_is(plain,1,[2,3],[4.0,7.0,4.0,6.0,10.0,6.0])
+    // The same B for a batch of two rows: dA per batch is as above, dB adds both batches.
+    let batched = tg_hand(gv_nums(a,[2,1,2])?,gv_nums(b,[2,3])?,57,gv_nums(g,[2,1,3])?)?
+    assert tg_grad_is(batched,0,[2,1,2],[3.0,4.0,3.0,5.0]) && tg_grad_is(batched,1,[2,3],[4.0,7.0,4.0,6.0,10.0,6.0])
+    // X [3,2] is transposed on the tape, then multiplied by a column of ones.
+    let tr = tg_hand(gv_nums([1.0,2.0,3.0,4.0,5.0,6.0],[3,2])?,gv_nums([1.0,1.0,1.0],[3,1])?,60,gv_nums([1.0,2.0],[2,1])?)?
+    assert tg_grad_is(tr,0,[3,2],[1.0,2.0,1.0,2.0,1.0,2.0]) && tg_grad_is(tr,1,[3,1],[5.0,11.0,17.0])
+    // Inner length 1.
+    let k1 = tg_hand(gv_nums([2.0,3.0],[2,1])?,gv_nums([1.0,2.0,3.0],[1,3])?,56,gv_nums([1.0,1.0,1.0,1.0,1.0,1.0],[2,3])?)?
+    assert tg_grad_is(k1,0,[2,1],[6.0,6.0]) && tg_grad_is(k1,1,[1,3],[5.0,5.0,5.0])
+    // Inner length 0: the product is zeros of the full shape and both gradients are empty.
+    let k0 = tg_hand(Tensor.zeros([2,0])?,Tensor.zeros([0,3])?,56,gv_nums([1.0,1.0,1.0,1.0,1.0,1.0],[2,3])?)?
+    assert tg_grad_is(k0,0,[2,0],[]) && tg_grad_is(k0,1,[0,3],[])
+    // No row, no column.
+    let r0 = tg_hand(Tensor.zeros([0,3])?,gv_nums([1.0,2.0,3.0,4.0,5.0,6.0],[3,2])?,56,Tensor.zeros([0,2])?)?
+    assert tg_grad_is(r0,0,[0,3],[]) && tg_grad_is(r0,1,[3,2],[0.0,0.0,0.0,0.0,0.0,0.0])
+    let c0 = tg_hand(gv_nums([1.0,2.0,3.0,4.0,5.0,6.0],[2,3])?,Tensor.zeros([3,0])?,56,Tensor.zeros([2,0])?)?
+    assert tg_grad_is(c0,0,[2,3],[0.0,0.0,0.0,0.0,0.0,0.0]) && tg_grad_is(c0,1,[3,0],[])
+}
+
+// x [4,3] against a tied weight w [3,3] in both layers, bias b [3] by broadcast, then the mean of everything.
+priv fn tg_net(mut ps: ParamSet, grad: bool) -> f32 fails { TapeError, TensorError } {
+    let t = GradTape.new(grad)
+    let x = t.input(gv_fill([4,3],6)?)
+    let w = t.param(ps,ParamId { at: 0 })?
+    let h = t.add(ps,t.matmul(ps,x,w)?,t.param(ps,ParamId { at: 1 })?)?
+    let loss = t.mean(ps,t.matmul(ps,h,w)?,[0,1],false)?
+    if grad { t.backward(mut ps,loss)? }
+    t.value(ps,loss).at([])
+}
+
+// The same net with the weight of the second layer in slot 2.
+priv fn tg_net_split(mut ps: ParamSet, grad: bool) -> f32 fails { TapeError, TensorError } {
+    let t = GradTape.new(grad)
+    let x = t.input(gv_fill([4,3],6)?)
+    let h = t.add(ps,t.matmul(ps,x,t.param(ps,ParamId { at: 0 })?)?,t.param(ps,ParamId { at: 1 })?)?
+    let loss = t.mean(ps,t.matmul(ps,h,t.param(ps,ParamId { at: 2 })?)?,[0,1],false)?
+    if grad { t.backward(mut ps,loss)? }
+    t.value(ps,loss).at([])
+}
+
+test "a two-layer net with a shared weight equals the sum of its separate paths" {
+    let tied = ParamSet.new()
+    let _ = tied.add(gv_fill([3,3],1)?)?
+    let _ = tied.add(gv_fill([3],4)?)?
+    let split = ParamSet.new()
+    let _ = split.add(gv_fill([3,3],1)?)?
+    let _ = split.add(gv_fill([3],4)?)?
+    let _ = split.add(gv_fill([3,3],1)?)?
+    let v1 = tg_net(mut tied,true)?
+    let v2 = tg_net_split(mut split,true)?
+    assert v1 == v2
+    let whole = tied.grad(ParamId { at: 0 }).values()
+    let first = split.grad(ParamId { at: 0 }).values()
+    let second = split.grad(ParamId { at: 2 }).values()
+    for i in 0..9 { assert whole[i] == first[i]+second[i] }
+    // Control: neither path alone is the whole, and the bias gradient is the same in both.
+    let differs = { let d: u64 = 0; for i in 0..9 { if whole[i] != first[i] && whole[i] != second[i] { d = d+1 } }; d }
+    assert differs > 0
+    let bt = tied.grad(ParamId { at: 1 }).values()
+    let bs = split.grad(ParamId { at: 1 }).values()
+    for i in 0..3 { assert bt[i] == bs[i] }
+    // Both nets against finite differences.
+    let r1 = (GradCheck {}).run(mut tied,{ (mut p: ParamSet, g: bool) -> f32 => tg_net(mut p,g) ?? std.f32.NAN })
+    assert r1.ok() && r1.checked == 12 && r1.kinks == 0
+    let r2 = (GradCheck {}).run(mut split,{ (mut p: ParamSet, g: bool) -> f32 => tg_net_split(mut p,g) ?? std.f32.NAN })
+    assert r2.ok() && r2.checked == 21 && r2.kinks == 0
+}
+
+priv fn tg_refuse(mut t: GradTape, ps: ParamSet, a: Var, b: Var, op: u64) -> Option<TapeError> {
+    try {
+        let _ = match op { 0 => t.add(ps,a,b)?, 1 => t.sub(ps,a,b)?, 2 => t.mul(ps,a,b)?, 3 => t.div(ps,a,b)?, _ => t.matmul(ps,a,b)? }
+        Option.None
+    } catch { e => .Some(e) }
+}
+
+priv fn tg_refuse_fold(mut t: GradTape, ps: ParamSet, x: Var, axes: [u64], kind: u64) -> Option<TapeError> {
+    try { let _ = tg_fold(mut t,ps,x,axes,false,kind)?; Option.None } catch { e => .Some(e) }
+}
+
+test "a refused operation pushes nothing, allocates nothing and does not trap" {
+    let ps = ParamSet.new()
+    let w = ps.add(gv_fill([2,3],3)?)?
+    let t = GradTape.new(true)
+    let x = t.param(ps,w)?
+    let four = t.input(gv_fill([4],1)?)
+    let vec = t.input(gv_fill([3],1)?)
+    let empty = t.input(Tensor.zeros([2,0])?)
+    let long = t.input(Tensor.zeros([70000,1])?)
+    let wide = t.input(Tensor.zeros([1,70000])?)
+    let deep = t.input(gv_fill([3,3,4],1)?)
+    let batch = t.input(gv_fill([2,2,3],1)?)
+    let n = t.len()
+    let c0 = std.perf.heap_allocs()
+    let bad = TapeError.Tensor { error: TensorError.Broadcast { axis: 1 } }
+    for op in 0..4u64 { assert tg_refuse(mut t,ps,x,four,op) == Option.Some(bad) }
+    assert tg_refuse(mut t,ps,long,wide,0) == Option.Some(TapeError.Tensor { error: TensorError.Oversized })
+    assert tg_refuse(mut t,ps,long,wide,4) == Option.Some(TapeError.Tensor { error: TensorError.Oversized })
+    assert tg_refuse(mut t,ps,x,vec,4) == Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 1 } })
+    assert tg_refuse(mut t,ps,vec,x,4) == Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 1 } })
+    assert tg_refuse(mut t,ps,x,x,4) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 3, actual: 2 } })
+    assert tg_refuse(mut t,ps,batch,deep,4) == Option.Some(TapeError.Tensor { error: TensorError.Broadcast { axis: 0 } })
+    assert tg_refuse(mut t,ps,x,Var { at: 99 },0) == Option.Some(TapeError.UnknownVar)
+    assert tg_refuse(mut t,ps,Var { at: 99 },x,4) == Option.Some(TapeError.UnknownVar)
+    for kind in 0..3u64 {
+        assert tg_refuse_fold(mut t,ps,x,[2],kind) == Option.Some(TapeError.Tensor { error: TensorError.Axis { axis: 2, rank: 2 } })
+        assert tg_refuse_fold(mut t,ps,x,[64],kind) == Option.Some(TapeError.Tensor { error: TensorError.Axis { axis: 64, rank: 2 } })
+        assert tg_refuse_fold(mut t,ps,x,[1,1],kind) == Option.Some(TapeError.Tensor { error: TensorError.Permutation })
+        assert tg_refuse_fold(mut t,ps,Var { at: 99 },[0],kind) == Option.Some(TapeError.UnknownVar)
+    }
+    // A maximum over an empty axis has no value.
+    assert tg_refuse_fold(mut t,ps,empty,[1],2) == Option.Some(TapeError.Tensor { error: TensorError.Range { axis: 1, start: 0, end: 1, len: 0 } })
+    assert std.perf.heap_allocs() == c0 && t.len() == n && t.ops() == n
+    // Control: valid calls on the same operands allocate and push.
+    let ok = t.add(ps,x,vec)?
+    let m = t.matmul(ps,batch,t.input(gv_fill([3,4],1)?))?
+    assert std.perf.heap_allocs() > c0 && t.len() == n+3 && t.value(ps,m).layout().shape() == [2,2,4]
+}
+
+// (w*v) of [2,3] by a row of 3, the maximum of each row, then the mean of those two.
+priv fn tg_chain(mut t: GradTape, ps: ParamSet, w: ParamId, v: ParamId) -> Var fails { TapeError } {
+    let u = t.mul(ps,t.param(ps,w)?,t.param(ps,v)?)?
+    t.mean(ps,t.max(ps,u,[1],false)?,[0],false)?
+}
+
+test "a refused backward through the new nodes writes no gradient" {
+    let ps = ParamSet.new()
+    let w = ps.add(gv_nums([1.0,2.0,3.0,4.0,5.0,6.0],[2,3])?)?
+    let v = ps.add(gv_nums([1.0,1.0,2.0],[3])?)?
+    let t = GradTape.new(true)
+    let loss = tg_chain(mut t,ps,w,v)?
+    let off = GradTape.new(false)
+    let idle = tg_chain(mut off,ps,w,v)?
+    let wrong = gv_nums([1.0],[1])?
+    let c0 = std.perf.heap_allocs()
+    t.backward(mut ps,loss)?
+    assert std.perf.heap_allocs() > c0+2
+    // u = w*v = [[1,2,6],[4,5,12]]: both row maxima sit in column 2 and the mean halves each seed.
+    assert tg_grad_is(ps,0,[2,3],[0.0,0.0,1.0,0.0,0.0,1.0]) && tg_grad_is(ps,1,[3],[0.0,0.0,4.5])
+    ps.zero_grad()
+    let c1 = std.perf.heap_allocs()
+    let seed: Option<TapeError> = try { t.backward_with(mut ps,loss,wrong)?; Option.None } catch { e => .Some(e) }
+    let none: Option<TapeError> = try { off.backward_with(mut ps,idle,wrong)?; Option.None } catch { e => .Some(e) }
+    let unknown: Option<TapeError> = try { t.backward(mut ps,Var { at: 99 })?; Option.None } catch { e => .Some(e) }
+    assert seed == Option.Some(TapeError.SeedShape) && none == Option.Some(TapeError.NotRecording) && unknown == Option.Some(TapeError.UnknownVar)
+    assert std.perf.heap_allocs() == c1
+    assert tg_grad_is(ps,0,[2,3],[0.0,0.0,0.0,0.0,0.0,0.0]) && tg_grad_is(ps,1,[3],[0.0,0.0,0.0])
+    // A parameter written after recording, one that is not the last node's own: refused before any write.
+    ps.set(v,[0],9.0)
+    let c2 = std.perf.heap_allocs()
+    let stale: Option<TapeError> = try { t.backward(mut ps,loss)?; Option.None } catch { e => .Some(e) }
+    assert stale == Option.Some(TapeError.Stale { param: v })
+    assert std.perf.heap_allocs()-c2 <= 2
+    assert tg_grad_is(ps,0,[2,3],[0.0,0.0,0.0,0.0,0.0,0.0]) && tg_grad_is(ps,1,[3],[0.0,0.0,0.0])
+    // Recording again sees the new value, and a second pass on the kept graph adds.
+    let again = GradTape.new(true)
+    let l2 = tg_chain(mut again,ps,w,v)?
+    again.backward(mut ps,l2)?
+    again.backward(mut ps,l2)?
+    assert tg_grad_is(ps,0,[2,3],[9.0,0.0,0.0,9.0,0.0,0.0]) && tg_grad_is(ps,1,[3],[5.0,0.0,0.0])
+}
+
+test "inference through the new nodes keeps no op and copies no parameter" {
+    let ps = ParamSet.new()
+    let w = ps.add(Tensor.zeros([256,256])?)?
+    let off = GradTape.new(false)
+    let x = off.param(ps,w)?
+    let row = off.input(Tensor.zeros([256])?)
+    // Each result is one new tensor: no second copy of the weight, no stretched operand.
+    for op in 0..5u64 {
+        let b0 = std.perf.heap_bytes()
+        let y = match op { 0 => off.add(ps,x,row)?, 1 => off.sub(ps,x,x)?, 2 => off.mul(ps,row,x)?, 3 => off.div(ps,x,row)?, _ => off.matmul(ps,x,x)? }
+        let grown = std.perf.heap_bytes()-b0
+        assert grown >= 262144 && grown < 327680
+    }
+    for kind in 0..3u64 {
+        let b0 = std.perf.heap_bytes()
+        let y = tg_fold(mut off,ps,x,[0],false,kind)?
+        assert std.perf.heap_bytes()-b0 < 16384
+    }
+    assert off.ops() == 0
+    // The tape reads the weight where it is.
+    ps.set(w,[1,2],3.0)
+    let y = off.sum(ps,x,[0,1],false)?
+    assert off.value(ps,y).at([]) == 3.0
+}
+
+// Reference for tape_scatter: the checked position of every element.
+priv fn tg_scatter_ref(mut d: Tensor, g: Tensor, l: Layout) {
+    let x = d.values_mut()
+    let s = g.values()
+    let index: [u64; 8] = [0,0,0,0,0,0,0,0]
+    for n in 0..l.len() {
+        let at = l.position(index[0..l.rank()])
+        x[at] = x[at]+s[n]
+        let k = l.rank()
+        while k > 0 {
+            k = k-1
+            index[k] = index[k]+1
+            if index[k] < l.shape()[k] { break }
+            index[k] = 0
+        }
+    }
+}
+
+priv fn tg_same_scatter(shape: [u64], l: Layout) -> bool fails { TensorError } {
+    let a = gv_fill(shape,1)?
+    let b = gv_fill(shape,1)?
+    let g = gv_fill(l.shape(),5)?
+    tape_scatter(mut a,g,l)
+    tg_scatter_ref(mut b,g,l)
+    let p = a.values()
+    let q = b.values()
+    for i in 0..p.len() { if p[i].to_bits() != q[i].to_bits() { return false } }
+    true
+}
+
+test "the unchecked scatter equals the checked one on every layout" {
+    let c = gv_fill([2,3,4],3)?
+    let cv = c.view()
+    let shape = c.layout().shape()
+    assert tg_same_scatter(shape,cv.layout())?
+    assert tg_same_scatter(shape,cv.permute([2,0,1])?.layout())?
+    assert tg_same_scatter(shape,cv.transpose(0,2)?.layout())?
+    assert tg_same_scatter(shape,cv.slice(1,1,3)?.layout())?
+    assert tg_same_scatter(shape,cv.slice(2,1,3)?.transpose(0,2)?.slice(1,1,2)?.layout())?
+    assert tg_same_scatter(shape,cv.slice(1,1,1)?.layout())?
+    let col = gv_fill([3,1],3)?
+    assert tg_same_scatter([3,1],col.view().broadcast([2,3,4])?.layout())?
+    assert tg_same_scatter([3,1],col.view().broadcast([0,3,4])?.layout())?
+    let one = gv_fill([],3)?
+    assert tg_same_scatter([],one.view().layout())?
+    assert tg_same_scatter([],one.view().broadcast([2,2])?.layout())?
+    let none = gv_fill([0,3],3)?
+    assert tg_same_scatter([0,3],none.view().permute([1,0])?.layout())?
+    // Rank 8, all axes of length 2, transposed end to end.
+    let big = gv_fill([2,2,2,2,2,2,2,2],3)?
+    assert tg_same_scatter(big.layout().shape(),big.view().permute([7,6,5,4,3,2,1,0])?.layout())?
+}
