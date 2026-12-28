@@ -6,13 +6,13 @@
 
 Train GPTs in [Blood](https://github.com/anomalyco/blood) on CPU or CUDA. Use the library in your own program, run the command-line trainer or stream requests to a worker that keeps the model and optimizer in memory. **Training needs no Python or PyTorch.**
 
-**BloodTorch 0.4.0 candidate** — configure a GPT, stream UTF-8 documents, train on CPU or CUDA and resume from an optimizer snapshot. [Tested combinations, migration and limits](docs/release-0.4.0.md). The [worker guide](runtime/README.md) includes a complete example. The [changelog](CHANGELOG.md) covers compatibility with v0.2.0.
+**BloodTorch 0.4.0** — configure a GPT, stream UTF-8 documents, train on CPU or CUDA and resume from an optimizer snapshot. [Tested combinations, migration and limits](docs/release-0.4.0.md). The [worker guide](runtime/README.md) includes a complete example. The [changelog](CHANGELOG.md) details changes since v0.3.1.
 
 [Quick start](#quick-start) · [Library example](#use-the-library) · [Worker benchmarks](runtime/README.md#worker-benchmark) · [PyTorch comparison](GPU.md) · [Configuration](docs/configuration.md)
 
-## Try the 0.4.0 candidate
+## Try BloodTorch 0.4.0
 
-The latest release remains [v0.3.1](https://github.com/tribaxat/blood-torch/releases/tag/v0.3.1). From this checkout, follow the quick start and try a [custom GPT shape](docs/configuration.md#development-checkout), [estimate its memory](docs/memory.md) and train it with a [versioned file](docs/snapshots.md).
+From the [v0.4.0 source](https://github.com/tribaxat/blood-torch/tree/v0.4.0), follow the quick start and try a [custom GPT shape](docs/configuration.md#model-shapes), [estimate its memory](docs/memory.md) and train it with a [versioned file](docs/snapshots.md).
 
 ```powershell
 ./bloodtorch.exe config 1x32
@@ -40,7 +40,7 @@ The v0.3.0 worker measured **2.12 million targets/s** on an RTX 3090 and **64,76
 The tested platform is **Windows x64** with PowerShell 7, Visual Studio 2022 Build Tools or Visual Studio 2022 with the C++ desktop workload, and a Windows SDK. The bootstrap downloads pinned Blood and LLVM-MinGW archives, checks SHA-256 digests and extracts build tools into `.tools`. It leaves the system PATH unchanged.
 
 ```powershell
-git clone https://github.com/tribaxat/blood-torch.git
+git clone --branch v0.4.0 https://github.com/tribaxat/blood-torch.git
 cd blood-torch
 pwsh -NoProfile -File bootstrap.ps1
 pwsh -NoProfile -File build.ps1
@@ -92,10 +92,10 @@ These results cover one machine and one fixed workload. The [benchmark report](G
 
 ## Use the library
 
-From another Blood 0.0.25 package with Git available, install the last published CPU library with the package manager. For 0.4.0 use the [candidate revision instructions](docs/release-0.4.0.md#migration-from-v031). The scheduler grant lets the library run parallel CPU tasks. Blood checks this grant even when your program only calls the sequential API.
+From another Blood 0.0.25 package with Git available, install the tagged CPU library. See the [migration guide](docs/release-0.4.0.md#migration-from-v031) for existing projects. The scheduler grant lets the library run parallel CPU tasks. Blood checks this grant even when your program only calls the sequential API.
 
 ```powershell
-blood pkg add github:tribaxat/blood-torch@v0.3.1 --name bloodtorch --caps Scheduler
+blood pkg add github:tribaxat/blood-torch@v0.4.0 --name bloodtorch --caps Scheduler
 blood check
 ```
 

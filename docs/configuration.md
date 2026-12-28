@@ -1,8 +1,8 @@
 # Training configuration
 
-## Development checkout
+## Model shapes
 
-Use `small`, `medium` or `large` as before, or give `LAYERSxWIDTH` in decimal. For example, `2x64` and `small` have the same layout and initialization. This opt-in syntax is available on the development branch. The released v0.3.1 package still uses preset names.
+Use `small`, `medium` or `large` as before, or give `LAYERSxWIDTH` in decimal. For example, `2x64` and `small` have the same layout and initialization. This opt-in syntax is available in v0.4.0. The released v0.3.1 package still uses preset names.
 
 ```powershell
 ./bloodtorch.exe config 1x32

@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.4.0 candidate · Unreleased
+## [0.4.0](https://github.com/tribaxat/blood-torch/tree/v0.4.0) — 2026-12-28
 
-[Verification and migration](docs/release-0.4.0.md) · [Changes since v0.3.1](https://github.com/tribaxat/blood-torch/compare/v0.3.1...main)
+[Verification and migration](docs/release-0.4.0.md) · [Changes since v0.3.1](https://github.com/tribaxat/blood-torch/compare/v0.3.1...v0.4.0)
 
 - [#4](https://github.com/tribaxat/blood-torch/issues/4) recorded a [reproducible v0.3.1 reference](docs/baseline.md), including raw timing windows, exact CPU replay and CUDA parity.
 - [#5](https://github.com/tribaxat/blood-torch/issues/5) added validated `LAYERSxWIDTH` configurations and a CLI shape report. Preset counts, initialization and layout are unchanged.

@@ -1,6 +1,6 @@
 # CUDA training precision
 
-FP32 is the default. The development CUDA worker accepts two additional values for `dtype`. Use `bf16` for BF16 operands or `fp16` for loss-scaled FP16 operands. For example, after [building the worker](../runtime/README.md), send the following JSON lines and then `quit`.
+FP32 is the default. The v0.4.0 CUDA worker accepts two additional values for `dtype`. Use `bf16` for BF16 operands or `fp16` for loss-scaled FP16 operands. For example, after [building the worker](../runtime/README.md), send the following JSON lines and then `quit`.
 
 ```json
 {"docs":["A paper bird flew across the garden. A paper bird flew across the garden. A paper bird flew across the garden. A paper bird flew across the garden."],"size":"1x32","rows":1,"dtype":"fp16","loss_scale":128}

@@ -4,10 +4,10 @@ The package name is `bloodtorch`. [The consumer package](../examples/one-step/pa
 
 ## Install from GitHub
 
-For the published v0.3.1 library, run these commands from an existing Blood 0.0.25 package with Git installed. For the [0.4.0 candidate](release-0.4.0.md#migration-from-v031) use the verified commit.
+Pin the v0.4.0 tag in a Blood 0.0.25 project with Git installed. See [migration from v0.3.1](release-0.4.0.md#migration-from-v031) for compatibility.
 
 ```powershell
-blood pkg add github:tribaxat/blood-torch@v0.3.1 --name bloodtorch --caps Scheduler
+blood pkg add github:tribaxat/blood-torch@v0.4.0 --name bloodtorch --caps Scheduler
 blood check
 ```
 

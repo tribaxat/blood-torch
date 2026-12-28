@@ -1,6 +1,6 @@
 # Model files and restart
 
-The development checkout reads v0.3.1 files and keeps preset writes byte-compatible by default. Use `train-v3` on the CPU CLI or request `versioned` in the worker to save a configurable model. Use fresh paths for every save.
+BloodTorch v0.4.0 reads v0.3.1 files and keeps preset writes byte-compatible by default. Use `train-v3` on the CPU CLI or request `versioned` in the worker to save a configurable model. Use fresh paths for every save.
 
 ```powershell
 ./bloodtorch.exe train-v3 1x32 5 runs/new-shape.bt 42
