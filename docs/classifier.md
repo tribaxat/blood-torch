@@ -74,7 +74,7 @@ Output of the script on the committed code. The run is deterministic: the data, 
 
 The majority class gets 200/600. The linear model's training loss is 1.0958 for every seed (about `ln 3`), so it learned nothing beyond the class prior, and its test accuracy is below the majority class. No seed failed. The script prints a failed seed the same way and exits nonzero, and the table above must be regenerated, not edited, if the code changes. Training accuracy is 600/600 for every multilayer run. The loss is on the 600 training or test points with an inference tape.
 
-Reloaded in a second process, the 7200 logit bytes of seed 101 are equal. The script prints the digest of both processes. The time on the development machine is a few seconds for all of it after the build, far below the one minute allowed. It has not run on a CI machine.
+Reloaded in a second process, the 7200 logit bytes of seed 101 are equal. The script prints the digest of both processes. The time on the development machine is a few seconds for all of it after the build.
 
 ## Gaps found while writing it
 

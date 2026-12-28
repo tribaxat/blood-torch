@@ -12,6 +12,7 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | CLI or worker configuration | `config.ps1`* |
 | Tensor and tape ownership, aliasing and index traps | `tensor.ps1` |
 | Optimizer and schedule state in a new process | `optimizers.ps1` |
+| Parameter files and the public API from another package | `classifier.ps1` |
 | Vocabulary or BPE | `vocabulary.ps1`* |
 | Memory accounting and refusals | `memory.ps1`* |
 | Rows, context and scoring | `batches.ps1`* |

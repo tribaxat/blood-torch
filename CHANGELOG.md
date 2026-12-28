@@ -9,6 +9,7 @@
 - [#28](https://github.com/tribaxat/blood-torch/issues/28) made views, broadcasting arithmetic, reductions and `matmul` [differentiable on the tape](docs/autograd.md#arithmetic-reductions-and-matrix-products) and added `GradCheck`, a finite-difference gradient checker. Constants get no gradient.
 - [#30](https://github.com/tribaxat/blood-torch/issues/30) added [stable parameter names](docs/parameters.md) and [SGD and AdamW optimizers](docs/optimizers.md) with clipping, decay, frozen entries and a step-based schedule. Their state is saved in a new versioned byte format. A refused update changes nothing.
 - [#29](https://github.com/tribaxat/blood-torch/issues/29) added [layers and losses](docs/layers.md): linear, embedding and layer normalization layers with named parameters, ReLU, GELU and cross-entropy on integer labels. `ParamSet.load_from` refuses a set with other names or shapes and changes nothing.
+- [#31](https://github.com/tribaxat/blood-torch/issues/31) added a [classifier example](docs/classifier.md) in its own package that trains, saves and reloads through the public API, and a versioned [byte format for named parameters](docs/parameters.md#saving-and-loading). All five declared seeds met the held-out criterion that was fixed before training.
 
 ## [0.4.0](https://github.com/tribaxat/blood-torch/tree/v0.4.0) — 2026-12-28
 

@@ -86,7 +86,7 @@ fn train(mut ps: bloodtorch.ParamSet, layers: [bloodtorch.Linear], d: Data) fail
     for _ in 0..UPDATES {
         let t = bloodtorch.GradTape.new(true)
         let x = t.input(input(d)?)
-    let y = forward(layers,mut t,ps,x)?
+        let y = forward(layers,mut t,ps,x)?
         let loss = t.cross_entropy(ps,y,d.labels.view_of())?
         ps.zero_grad()
         t.backward(mut ps,loss)?
