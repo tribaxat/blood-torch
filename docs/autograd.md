@@ -189,3 +189,7 @@ Transposed operands of matmul take the paths of [the operator table](operators.m
 ## Views and the checker: tests
 
 `tape_views_tests.blood` checks every view rule against `GradCheck` and against hand-calculated gradients for rank 0, empty axes, length-1 axes and chains. It compares a graph with a tied weight (used as a transposed copy, a stretched row and directly) with the sum of its three paths run alone, refuses wrong seeds and stale parameters with no write and no allocation, shows that refused views leave the tape alone, and measures that an inference view allocates one output and no op. The checker is shown to pass a right gradient and to fail a gradient that drops a stretched copy, repeats one, or is off by 2%, to accept subgradients at a kink and refuse values outside, to hold curved functions (100*w^2, w^4) to the tolerance in every slot, to fail on NaN and to leave values and gradients as it found them.
+
+## Layer nodes
+
+`relu`, `gelu`, `layer_norm`, `embedding` and `cross_entropy` are nodes with their own backward rules, and `Linear`, `LayerNorm` and `Embedding` register named parameters. See [layers](layers.md).

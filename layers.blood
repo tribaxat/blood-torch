@@ -253,6 +253,12 @@ priv fn layers_register(mut ps: ParamSet, name: str, part: str, move value: Tens
     ps.register("${name}.${part}",move value)?
 }
 
+// A layer registers several names. Checking the later ones first leaves nothing behind when one is taken.
+priv fn layers_free(ps: ParamSet, name: str, part: str) fails { ParamError } {
+    let old = ps.find("${name}.${part}")
+    if old.is_some() { fail ParamError.DuplicateName { id: old.unwrap_or(ParamId { at: 0 }) } }
+}
+
 priv fn layers_tensor(e: TensorError) -> ParamError { ParamError.Tape { error: TapeError.Tensor { error: e } } }
 
 // y = gamma*normalize(x) + beta over the last axis. Both start as 1 and 0.
@@ -260,6 +266,7 @@ priv fn layers_tensor(e: TensorError) -> ParamError { ParamError.Tape { error: T
 struct LayerNorm { gamma: ParamId, beta: ParamId, width: u64 }
 
 fn LayerNorm.new(mut ps: ParamSet, name: str, width: u64) -> LayerNorm fails { ParamError } {
+    layers_free(ps,name,"beta")?
     let g = try { layers_filled([width],1.0)? } catch { e => fail layers_tensor(e) }
     let b = try { layers_filled([width],0.0)? } catch { e => fail layers_tensor(e) }
     let gamma = layers_register(mut ps,name,"gamma",move g)?
@@ -303,4 +310,24 @@ fn ParamSet.load_from(mut dst: ParamSet, src: ParamSet) fails { LoadError } {
         let s = src.values[i].values()
         for k in 0..w.len() { w[k] = s[k] }
     }
+}
+
+// y = x*weight + bias over the last axis, weight [inputs, outputs] and bias [outputs].
+// Weights start uniform in +-1/sqrt(inputs), the bias at 0. A tied weight is one
+// ParamId passed to several tape.param calls, not a second Linear.
+@derive(Copy)
+struct Linear { weight: ParamId, bias: ParamId, inputs: u64, outputs: u64 }
+
+fn Linear.new(mut ps: ParamSet, name: str, inputs: u64, outputs: u64, mut rng: Random) -> Linear fails { ParamError } {
+    layers_free(ps,name,"bias")?
+    let w = try { layers_uniform([inputs,outputs],1.0/std.f32.sqrt(inputs.to_f32()),mut rng)? } catch { e => fail layers_tensor(e) }
+    let b = try { layers_filled([outputs],0.0)? } catch { e => fail layers_tensor(e) }
+    let weight = layers_register(mut ps,name,"weight",move w)?
+    let bias = layers_register(mut ps,name,"bias",move b)?
+    Linear { weight, bias, inputs, outputs }
+}
+
+fn Linear.forward(l: Linear, mut t: GradTape, ps: ParamSet, x: Var) -> Var fails { TapeError } {
+    let y = t.matmul(ps,x,t.param(ps,l.weight)?)?
+    t.add(ps,y,t.param(ps,l.bias)?)?
 }

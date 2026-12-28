@@ -1,0 +1,653 @@
+namespace bloodtorch
+
+// Tolerances, fixed before the first run and not loosened:
+//   hand values of GELU and its slope: 1e-5 (erf in f32 is good to about 1e-7)
+//   layer normalization against the f64 reference, also near a constant input: 1e-5
+//   hand values of layer normalization gradients: 1e-6 relative to the value
+//   cross-entropy loss against the f64 reference: 1e-6 + 1e-6*|loss|, gradients 1e-6
+//   tied against split gradients: 1e-6
+//   GradCheck: its defaults (docs/autograd.md)
+
+priv fn ly_nums(xs: [f32], shape: [u64]) -> Tensor fails { TensorError } {
+    let d = Vec.new<f32>()
+    for x in xs { d.push(x) }
+    Tensor.from_vec(move d,shape)?
+}
+
+// Values in [-1.4, 1.9] with no 0 and few repeats within a row.
+priv fn ly_fill(shape: [u64], salt: u64) -> Tensor fails { TensorError } {
+    let t = Tensor.zeros(shape)?
+    let w = t.values_mut()
+    for i in 0..w.len() { w[i] = ((i*7+salt)%11).to_f32()*0.3-1.4 }
+    t
+}
+
+priv fn ly_near(a: f32, b: f32, tol: f32) -> bool { std.f32.abs(a-b) <= tol }
+priv fn ly_close64(a: f64, b: f64, tol: f64) -> bool { let d = a-b; d <= tol && d >= -tol }
+
+priv fn ly_all_near(t: Tensor, want: [f32], tol: f32) -> bool {
+    let v = t.values()
+    if v.len() != want.len() { return false }
+    for i in 0..v.len() { if !ly_near(v[i],want[i],tol) { return false } }
+    true
+}
+
+priv fn ly_grad_near(ps: ParamSet, slot: u64, want: [f32], tol: f32) -> bool {
+    ly_all_near(ps.grad(ParamId { at: slot }),want,tol)
+}
+
+// One parameter through relu or gelu with a hand-written seed. Returns the output and the set.
+priv fn ly_unary(gelu: bool, xs: [f32], seed: [f32]) -> (Tensor, ParamSet) fails { TapeError, TensorError } {
+    let ps = ParamSet.new()
+    let _ = ps.add(ly_nums(xs,[xs.len()])?)?
+    let t = GradTape.new(true)
+    let x = t.param(ps,ParamId { at: 0 })?
+    let y = if gelu { t.gelu(ps,x)? } else { t.relu(ps,x)? }
+    let out = t.value(ps,y).view().to_tensor()?
+    t.backward_with(mut ps,y,ly_nums(seed,[seed.len()])?)?
+    (out, ps)
+}
+
+test "relu has hand values and a zero gradient at 0 and below" {
+    let r = ly_unary(false,[-2.0,-0.5,0.0,0.5,3.0],[1.0,1.0,1.0,2.0,3.0])?
+    assert ly_all_near(r.0,[0.0,0.0,0.0,0.5,3.0],0.0)
+    assert ly_grad_near(r.1,0,[0.0,0.0,0.0,2.0,3.0],0.0)
+    // NaN passes through the forward value and, being not above 0, gets no gradient.
+    let n = ly_unary(false,[std.f32.NAN],[1.0])?
+    assert std.f32.is_nan(n.0.values()[0]) && n.1.grad(ParamId { at: 0 }).values()[0] == 0.0
+}
+
+test "gelu is the exact erf form of the GPT and has hand values" {
+    // gelu(x) = x*Phi(x), gelu'(x) = Phi(x) + x*phi(x). Values from the normal CDF and density.
+    let r = ly_unary(true,[-6.0,-1.0,0.0,1.0,2.0],[1.0,1.0,1.0,1.0,1.0])?
+    assert ly_all_near(r.0,[-0.0000000059,-0.15865525,0.0,0.8413447,1.9544997],1e-5)
+    assert ly_grad_near(r.1,0,[-0.0000000,-0.0833154,0.5,1.0833154,1.0852318],1e-5)
+    // The same numbers as the function of the GPT, over a range that includes both tails.
+    let xs = Vec.new<f32>()
+    for i in 0..41 { xs.push((i.to_f32()-20.0)*0.4) }
+    let slope = Vec.filled<f32>(41,0.0)
+    let want = gelu(xs,mut slope)
+    let ones = Vec.filled<f32>(41,1.0)
+    let g = ly_unary(true,xs,ones)?
+    assert ly_all_near(g.0,want,1e-6) && ly_grad_near(g.1,0,slope,1e-6)
+}
+
+// ln(sum exp(x-peak)) - (x[label]-peak) per row, averaged, in f64 from the same f32 inputs.
+priv fn ly_ref_loss(x: [f32], c: u64, labels: [u64]) -> f64 {
+    let total: f64 = 0.0
+    for r in 0..labels.len() {
+        let peak = x[r*c].to_f64()
+        for j in 0..c { if x[r*c+j].to_f64() > peak { peak = x[r*c+j].to_f64() } }
+        let s: f64 = 0.0
+        for j in 0..c { s = s+std.f64.exp(x[r*c+j].to_f64()-peak) }
+        total = total+std.f64.ln(s)-(x[r*c+labels[r]].to_f64()-peak)
+    }
+    total/labels.len().to_f64()
+}
+
+// The loss of one parameter of logits, and the set after backward with a seed.
+priv fn ly_loss_of(xs: [f32], shape: [u64], labels: [u64], seed: f32) -> (f32, ParamSet) fails { TapeError, TensorError } {
+    let ps = ParamSet.new()
+    let _ = ps.add(ly_nums(xs,shape)?)?
+    let t = GradTape.new(true)
+    let y = t.cross_entropy(ps,t.param(ps,ParamId { at: 0 })?,labels)?
+    assert t.value(ps,y).layout().shape() == []
+    let v = t.value(ps,y).values()[0]
+    t.backward_with(mut ps,y,ly_nums([seed],[])?)?
+    (v, ps)
+}
+
+test "cross-entropy has hand values and a gradient of softmax minus one-hot over the rows" {
+    // Two equal logits: ln 2, gradient (0.5-1, 0.5)/1.
+    let a = ly_loss_of([0.0,0.0],[1,2],[0],1.0)?
+    assert ly_near(a.0,0.6931472,1e-6) && ly_grad_near(a.1,0,[-0.5,0.5],1e-6)
+    // Two rows: the mean of the two, each gradient divided by 2, scaled by the seed 4.
+    let b = ly_loss_of([0.0,0.0,0.0,1.0,1.0,1.0],[2,3],[2,0],4.0)?
+    let third = 0.33333334*2.0
+    assert ly_near(b.0,1.0986123,1e-6) && ly_grad_near(b.1,0,[third,third,-2.0*0.6666667,-2.0*0.6666667,third,third],1e-6)
+    // Equal to the f64 reference on varied rows and a rank-3 input.
+    let x = ly_fill([2,3,4],5)?
+    let labels: [u64] = [0,1,2,3,0,1]
+    let c = ly_loss_of(x.values(),[2,3,4],labels,1.0)?
+    let want = ly_ref_loss(x.values(),4,labels)
+    assert ly_close64(c.0.to_f64(),want,0.000001+0.000001*want)
+}
+
+test "cross-entropy is stable under large logits and a large common shift" {
+    // Naive exp overflows here, so a sum of exponentials would give inf and a NaN loss.
+    assert std.f32.is_infinite(std.f32.exp(10000.0))
+    let big = ly_loss_of([10000.0,0.0,-10000.0],[1,3],[0],1.0)?
+    assert big.0 == 0.0 && ly_grad_near(big.1,0,[0.0,0.0,0.0],0.0)
+    let off = ly_loss_of([10000.0,0.0,-10000.0],[1,3],[1],1.0)?
+    assert ly_near(off.0,10000.0,0.01) && ly_grad_near(off.1,0,[1.0,-1.0,0.0],0.0)
+    let tie = ly_loss_of([10000.0,10000.0],[1,2],[1],1.0)?
+    assert ly_near(tie.0,0.6931472,1e-6) && ly_grad_near(tie.1,0,[0.5,-0.5],1e-6)
+    // Adding 1024 to every logit (exact in f32 for these values) changes nothing.
+    let low: [f32] = [0.0,1.0,2.0,-1.0,3.0,0.5]
+    let high: [f32] = [1024.0,1025.0,1026.0,1023.0,1027.0,1024.5]
+    let labels: [u64] = [2,1]
+    let p = ly_loss_of(low,[2,3],labels,1.0)?
+    let q = ly_loss_of(high,[2,3],labels,1.0)?
+    assert p.0 == q.0 && ly_all_near(p.1.grad(ParamId { at: 0 }),q.1.grad(ParamId { at: 0 }).values(),0.0)
+    assert ly_close64(q.0.to_f64(),ly_ref_loss(high,3,labels),0.000001*q.0.to_f64()+0.000001)
+    // A wide row, over the 1024 threshold of kernels.blood token_loss, with a large gap.
+    let wide = Vec.filled<f32>(3000,0.0)
+    wide[7] = 5000.0
+    let w = ly_loss_of(wide.view_of(),[1,3000],[7],1.0)?
+    assert ly_near(w.0,0.0,1e-6)
+}
+
+priv fn ly_refuse_loss(mut t: GradTape, ps: ParamSet, x: Var, labels: [u64]) -> Option<TapeError> {
+    try { let _ = t.cross_entropy(ps,x,labels)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn ly_refuse_embed(mut t: GradTape, ps: ParamSet, x: Var, ids: [u64]) -> Option<TapeError> {
+    try { let _ = t.embedding(ps,x,ids)?; Option.None } catch { e => .Some(e) }
+}
+
+test "invalid labels, ids and shapes are typed errors that allocate nothing and change nothing" {
+    let ps = ParamSet.new()
+    let w = ps.add(ly_fill([2,3],1)?)?
+    let table = ps.add(ly_fill([4,2],1)?)?
+    let t = GradTape.new(true)
+    let x = t.param(ps,w)?
+    let tab = t.param(ps,table)?
+    let scalar = t.input(ly_nums([1.0],[])?)
+    let empty = t.input(Tensor.zeros([0,3])?)
+    let zero_width = t.input(Tensor.zeros([2,0])?)
+    let vec = t.input(ly_fill([3],1)?)
+    let n = t.len()
+    let c0 = std.perf.heap_allocs()
+    // Labels: at or above the class count, the largest u64, a wrong count, and none for a non-empty batch.
+    assert ly_refuse_loss(mut t,ps,x,[0,3]) == Option.Some(TapeError.BadIndex { at: 1, value: 3 })
+    assert ly_refuse_loss(mut t,ps,x,[3,0]) == Option.Some(TapeError.BadIndex { at: 0, value: 3 })
+    assert ly_refuse_loss(mut t,ps,x,[0,18446744073709551615]) == Option.Some(TapeError.BadIndex { at: 1, value: 18446744073709551615 })
+    assert ly_refuse_loss(mut t,ps,x,[0]) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 2, actual: 1 } })
+    assert ly_refuse_loss(mut t,ps,x,[0,1,2]) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 2, actual: 3 } })
+    assert ly_refuse_loss(mut t,ps,x,[]) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 2, actual: 0 } })
+    // No rows, no classes, no axis, an unknown node.
+    assert ly_refuse_loss(mut t,ps,empty,[]) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 1, actual: 0 } })
+    assert ly_refuse_loss(mut t,ps,zero_width,[0,0]) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 1, actual: 0 } })
+    assert ly_refuse_loss(mut t,ps,scalar,[0]) == Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 0 } })
+    assert ly_refuse_loss(mut t,ps,Var { at: 99 },[0]) == Option.Some(TapeError.UnknownVar)
+    // Embedding ids, and a table that is not a matrix.
+    assert ly_refuse_embed(mut t,ps,tab,[0,4]) == Option.Some(TapeError.BadIndex { at: 1, value: 4 })
+    assert ly_refuse_embed(mut t,ps,tab,[18446744073709551615]) == Option.Some(TapeError.BadIndex { at: 0, value: 18446744073709551615 })
+    assert ly_refuse_embed(mut t,ps,vec,[0]) == Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 1 } })
+    assert ly_refuse_embed(mut t,ps,Var { at: 99 },[0]) == Option.Some(TapeError.UnknownVar)
+    assert std.perf.heap_allocs() == c0 && t.len() == n && t.ops() == n
+    // Controls: valid calls allocate and push.
+    let l = t.cross_entropy(ps,x,[0,2])?
+    let e = t.embedding(ps,tab,[0,3])?
+    assert std.perf.heap_allocs() > c0 && t.len() == n+2
+    assert t.value(ps,e).layout().shape() == [2,2] && t.value(ps,l).layout().shape() == []
+}
+
+test "layer normalization refuses wrong parameter shapes before allocating" {
+    let ps = ParamSet.new()
+    let t = GradTape.new(true)
+    let x = t.input(ly_fill([2,4],1)?)
+    let g = t.input(ly_fill([4],2)?)
+    let short = t.input(ly_fill([3],2)?)
+    let matrix = t.input(ly_fill([1,4],2)?)
+    let scalar = t.input(ly_nums([1.0],[])?)
+    let none = t.input(Tensor.zeros([2,0])?)
+    let n = t.len()
+    let c0 = std.perf.heap_allocs()
+    assert ly_refuse_norm(mut t,ps,x,short,g) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 4, actual: 3 } })
+    assert ly_refuse_norm(mut t,ps,x,g,short) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 4, actual: 3 } })
+    assert ly_refuse_norm(mut t,ps,x,matrix,g) == Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 2 } })
+    assert ly_refuse_norm(mut t,ps,x,g,scalar) == Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 0 } })
+    assert ly_refuse_norm(mut t,ps,scalar,g,g) == Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 0 } })
+    assert ly_refuse_norm(mut t,ps,none,g,g) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 1, actual: 0 } })
+    assert ly_refuse_norm(mut t,ps,x,g,Var { at: 99 }) == Option.Some(TapeError.UnknownVar)
+    assert std.perf.heap_allocs() == c0 && t.len() == n && t.ops() == n
+    let ok = t.layer_norm(ps,x,g,g)?
+    assert t.len() == n+1 && t.value(ps,ok).layout().shape() == [2,4]
+}
+
+priv fn ly_refuse_norm(mut t: GradTape, ps: ParamSet, x: Var, g: Var, b: Var) -> Option<TapeError> {
+    try { let _ = t.layer_norm(ps,x,g,b)?; Option.None } catch { e => .Some(e) }
+}
+
+// Layer normalization of one row in f64 with the same eps, from the same f32 inputs.
+priv fn ly_ref_norm(x: [f32], g: [f32], b: [f32]) -> Vec<f64> {
+    let n = x.len()
+    let mean: f64 = 0.0
+    for j in 0..n { mean = mean+x[j].to_f64() }
+    mean = mean/n.to_f64()
+    let v: f64 = 0.0
+    for j in 0..n { v = v+(x[j].to_f64()-mean)*(x[j].to_f64()-mean) }
+    v = v/n.to_f64()
+    let out = Vec.new<f64>()
+    for j in 0..n { out.push((x[j].to_f64()-mean)/std.f64.sqrt(v+0.00001)*g[j].to_f64()+b[j].to_f64()) }
+    out
+}
+
+// Output and set (x, gamma, beta in slots 0 to 2) of one normalization, backward with `seed`.
+priv fn ly_norm_run(x: [f32], g: [f32], b: [f32], seed: [f32]) -> (Tensor, ParamSet) fails { TapeError, TensorError } {
+    let ps = ParamSet.new()
+    let _ = ps.add(ly_nums(x,[1,x.len()])?)?
+    let _ = ps.add(ly_nums(g,[g.len()])?)?
+    let _ = ps.add(ly_nums(b,[b.len()])?)?
+    let t = GradTape.new(true)
+    let y = t.layer_norm(ps,t.param(ps,ParamId { at: 0 })?,t.param(ps,ParamId { at: 1 })?,t.param(ps,ParamId { at: 2 })?)?
+    let out = t.value(ps,y).view().to_tensor()?
+    t.backward_with(mut ps,y,ly_nums(seed,[1,seed.len()])?)?
+    (out, ps)
+}
+
+priv fn ly_matches_norm(out: Tensor, x: [f32], g: [f32], b: [f32], tol: f64) -> bool {
+    let want = ly_ref_norm(x,g,b)
+    let v = out.values()
+    for j in 0..x.len() {
+        let d = v[j].to_f64()-want[j]
+        if !(d <= tol && d >= -tol) { return false }
+    }
+    true
+}
+
+test "layer normalization matches the f64 reference, also near a constant input" {
+    let g: [f32] = [1.0,2.0,1.0,0.5]
+    let b: [f32] = [0.0,0.0,1.0,-1.0]
+    let seed: [f32] = [1.0,0.0,0.0,0.0]
+    let plain: [f32] = [1.0,2.0,3.0,4.0]
+    let r = ly_norm_run(plain,g,b,seed)?
+    assert ly_matches_norm(r.0,plain,g,b,0.00001)
+    // The reference formula is not trivially the output: a mean off by 1 would move it by far more than the tolerance.
+    assert !ly_matches_norm(r.0,[2.0,3.0,4.0,4.0],g,b,0.00001)
+    // 1000 plus a few ulps (6.1e-5 each): the deviations are tiny and the mean is large.
+    let near: [f32] = [1000.0,1000.0,1000.000061,1000.000122]
+    let q = ly_norm_run(near,g,b,seed)?
+    assert ly_matches_norm(q.0,near,g,b,0.00001)
+    // Constant rows: the output is beta exactly, the gradients are finite.
+    let c: [f32] = [5.0,5.0,5.0,5.0]
+    let k = ly_norm_run(c,g,b,seed)?
+    assert ly_all_near(k.0,b,0.0)
+    // d xhat = [1,0,0,0]*gamma = [1,0,0,0], xhat = 0: dx = inv*(dxhat - mean(dxhat)) with inv = 1/sqrt(1e-5).
+    let inv = (1.0/std.f64.sqrt(0.00001)).to_f32()
+    assert ly_grad_near(k.1,0,[0.75*inv,-0.25*inv,-0.25*inv,-0.25*inv],0.000001*inv)
+    assert ly_grad_near(k.1,1,[0.0,0.0,0.0,0.0],0.0) && ly_grad_near(k.1,2,[1.0,0.0,0.0,0.0],0.0)
+}
+
+test "layer normalization has hand-calculated gradients" {
+    // x = [1,3]: mean 2, variance 1, xhat = +-a with a = 1/sqrt(1+eps). Seed [1,0], gamma 1, beta 0.
+    // dbeta = [1,0], dgamma = [-a,0], dx = inv*[(1-a^2)/2, -(1-a^2)/2] with inv = a.
+    let r = ly_norm_run([1.0,3.0],[1.0,1.0],[0.0,0.0],[1.0,0.0])?
+    let a = 1.0/std.f64.sqrt(1.00001)
+    let tiny = (a*(1.0-a*a)/2.0).to_f32()
+    assert ly_grad_near(r.1,0,[tiny,-tiny],0.00000001)
+    assert ly_grad_near(r.1,1,[-a.to_f32(),0.0],0.000001) && ly_grad_near(r.1,2,[1.0,0.0],0.0)
+    // Gamma scales dx: gamma [2,2] doubles dx and dbeta stays, dgamma stays.
+    let s = ly_norm_run([1.0,3.0],[2.0,2.0],[0.0,0.0],[1.0,0.0])?
+    assert ly_grad_near(s.1,0,[2.0*tiny,-2.0*tiny],0.00000002)
+}
+
+// Embedding, one parameter table [4,2] and ids with repeats, seeded by rows.
+priv fn ly_embed_run(ids: [u64]) -> (Tensor, ParamSet) fails { TapeError, TensorError } {
+    let ps = ParamSet.new()
+    let _ = ps.add(ly_nums([1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0],[4,2])?)?
+    let t = GradTape.new(true)
+    let y = t.embedding(ps,t.param(ps,ParamId { at: 0 })?,ids)?
+    let out = t.value(ps,y).view().to_tensor()?
+    let seed = Tensor.zeros([ids.len(),2])?
+    let w = seed.values_mut()
+    for k in 0..ids.len() { w[k*2] = (k+1).to_f32(); w[k*2+1] = 10.0*(k+1).to_f32() }
+    t.backward_with(mut ps,y,seed)?
+    (out, ps)
+}
+
+test "an embedding gathers rows and a repeated id sums its gradients" {
+    let r = ly_embed_run([1,3,1,1,0])?
+    assert ly_all_near(r.0,[3.0,4.0,7.0,8.0,3.0,4.0,3.0,4.0,1.0,2.0],0.0)
+    // Seed rows are [k+1, 10*(k+1)]. Row 1 gets k = 0, 2, 3: 1+3+4 = 8. Row 3 gets k = 1. Row 0 gets k = 4. Row 2 is unused.
+    assert ly_grad_near(r.1,0,[5.0,50.0,8.0,80.0,0.0,0.0,2.0,20.0],0.0)
+    // One id repeated many times collects them all.
+    let many = ly_embed_run([2,2,2,2,2,2,2,2])?
+    assert ly_grad_near(many.1,0,[0.0,0.0,0.0,0.0,36.0,360.0,0.0,0.0],0.0)
+    // No ids: an empty result, an untouched gradient.
+    let none = ly_embed_run([])?
+    assert none.0.layout().shape() == [0,2] && ly_grad_near(none.1,0,[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],0.0)
+}
+
+// A small model: embedding, normalization, linear, GELU. The head ties its weight to the table in the tied cases.
+@derive(Copy)
+struct LyModel { wte: Embedding, ln: LayerNorm, head: Linear }
+
+priv fn ly_model(mut ps: ParamSet, seed: u64) -> LyModel fails { ParamError } {
+    let rng = Random { state: seed }
+    let wte = Embedding.new(mut ps,"wte",5,4,mut rng)?
+    let ln = LayerNorm.new(mut ps,"ln",4)?
+    let head = Linear.new(mut ps,"head",4,5,mut rng)?
+    LyModel { wte, ln, head }
+}
+
+// ids [3] through the model to logits [3,5], with a linear head or the transposed table.
+priv fn ly_logits(m: LyModel, mut t: GradTape, ps: ParamSet, ids: [u64], tied: bool) -> Var fails { TapeError } {
+    let e = m.wte.forward(mut t,ps,ids)?
+    let h = m.ln.forward(mut t,ps,e)?
+    if tied { t.matmul(ps,h,t.transpose(ps,t.param(ps,m.wte.table)?,0,1)?)? } else { t.gelu(ps,m.head.forward(mut t,ps,h)?)? }
+}
+
+priv fn ly_model_loss(mut ps: ParamSet, grad: bool, m: LyModel, tied: bool) -> f32 fails { TapeError } {
+    let t = GradTape.new(grad)
+    let ids: [u64] = [1,3,1]
+    let y = t.cross_entropy(ps,ly_logits(m,mut t,ps,ids,tied)?,[3,1,0])?
+    let v = t.value(ps,y).values()[0]
+    if grad { t.backward(mut ps,y)? }
+    v
+}
+
+
+priv fn ly_checked(mut ps: ParamSet, f: (mut ParamSet, bool) -> f32) -> bool {
+    let r = (GradCheck {}).run(mut ps,f)
+    r.ok() && r.checked == ps.element_count() && r.kinks == 0
+}
+
+test "every new gradient alone passes the finite-difference check" {
+    // relu: elements away from 0, one at 0 is a kink checked in the next test.
+    let a = ParamSet.new()
+    let _ = a.add(ly_fill([2,3],4)?)?
+    assert ly_checked(mut a,{ (mut p: ParamSet, g: bool) -> f32 => ly_one(mut p,g,0) ?? std.f32.NAN })
+    let b = ParamSet.new()
+    let _ = b.add(ly_fill([2,3],4)?)?
+    assert ly_checked(mut b,{ (mut p: ParamSet, g: bool) -> f32 => ly_one(mut p,g,1) ?? std.f32.NAN })
+    // layer normalization, all three parameters, rows of 4.
+    let c = ParamSet.new()
+    let _ = c.add(ly_fill([3,4],2)?)?
+    let _ = c.add(ly_fill([4],5)?)?
+    let _ = c.add(ly_fill([4],9)?)?
+    assert ly_checked(mut c,{ (mut p: ParamSet, g: bool) -> f32 => ly_one(mut p,g,2) ?? std.f32.NAN })
+    // embedding with repeated ids.
+    let d = ParamSet.new()
+    let _ = d.add(ly_fill([5,3],1)?)?
+    assert ly_checked(mut d,{ (mut p: ParamSet, g: bool) -> f32 => ly_one(mut p,g,3) ?? std.f32.NAN })
+    // cross-entropy on [3,4] and on a rank-3 input.
+    let e = ParamSet.new()
+    let _ = e.add(ly_fill([3,4],3)?)?
+    assert ly_checked(mut e,{ (mut p: ParamSet, g: bool) -> f32 => ly_one(mut p,g,4) ?? std.f32.NAN })
+    let f = ParamSet.new()
+    let _ = f.add(ly_fill([2,3,4],6)?)?
+    assert ly_checked(mut f,{ (mut p: ParamSet, g: bool) -> f32 => ly_one(mut p,g,5) ?? std.f32.NAN })
+}
+
+// One operation on slot 0 (and 1, 2), scalar sum(y*c) with a fixed c, which is also the seed. Cases 4 and 5 end in a loss.
+priv fn ly_one(mut ps: ParamSet, grad: bool, case: u64) -> f32 fails { TapeError, TensorError } {
+    let t = GradTape.new(grad)
+    let x = t.param(ps,ParamId { at: 0 })?
+    let y = match case {
+        0 => t.relu(ps,x)?,
+        1 => t.gelu(ps,x)?,
+        2 => t.layer_norm(ps,x,t.param(ps,ParamId { at: 1 })?,t.param(ps,ParamId { at: 2 })?)?,
+        3 => { let ids: [u64] = [1,3,1,1,4]; t.embedding(ps,x,ids)? },
+        4 => { let l: [u64] = [2,0,3]; t.cross_entropy(ps,x,l)? },
+        _ => { let l: [u64] = [0,1,2,3,0,1]; t.cross_entropy(ps,x,l)? },
+    }
+    let c = ly_fill(t.value(ps,y).layout().shape(),7)?
+    let sum: f64 = {
+        let v = t.value(ps,y).values()
+        let w = c.values()
+        let s: f64 = 0.0
+        for i in 0..v.len() { s = s+(v[i]*w[i]).to_f64() }
+        s
+    }
+    if grad { t.backward_with(mut ps,y,c)? }
+    sum.to_f32()
+}
+
+test "relu at 0 is a subgradient the checker accepts" {
+    let ps = ParamSet.new()
+    let _ = ps.add(ly_nums([-1.0,0.0,1.0],[3])?)?
+    let r = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => ly_one(mut p,g,0) ?? std.f32.NAN })
+    assert r.ok() && r.checked == 3 && r.kinks == 1
+}
+
+test "the model passes the finite-difference check with a linear head and with a tied head" {
+    for tied in 0..2u64 {
+        let ps = ParamSet.new()
+        let m = ly_model(mut ps,12345)?
+        ly_refill(mut ps,3)?
+        let use_tied = tied == 1
+        assert ly_checked(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => ly_model_loss(mut p,g,m,use_tied) ?? std.f32.NAN })
+    }
+}
+
+test "a tied table counts once and its gradient is the sum of its two uses" {
+    // Tied: the table feeds the lookup and, transposed, the head.
+    let tied = ParamSet.new()
+    let m = ly_model(mut tied,777)?
+    let untied = ParamSet.new()
+    let u = ly_model(mut untied,777)?
+    // The untied set also owns a copy of the table as the head weight, transposed back: head [4,5] = table^T.
+    for i in 0..5 { for j in 0..4 {
+        let v = tied.value(m.wte.table).at([i,j])
+        untied.set(u.head.weight,[j,i],v)
+    } }
+    let before = tied.element_count()
+    assert before == 53 && tied.len() == 5
+    let loss_tied = ly_model_loss(mut tied,true,m,true)?
+    // Same graph as the tied one, but the head reads its own copy: no gelu and no bias, to keep the paths identical.
+    let loss_split = ly_split_loss(mut untied,u)?
+    assert ly_near(loss_tied,loss_split,0.000001)
+    let g = tied.grad(m.wte.table)
+    let g1 = untied.grad(u.wte.table)
+    let g2 = untied.grad(u.head.weight)
+    for i in 0..5 { for j in 0..4 {
+        assert ly_near(g.at([i,j]),g1.at([i,j])+g2.at([j,i]),0.000001)
+    } }
+    // The tied path really used both: neither part is zero somewhere.
+    let nz1: u64 = 0
+    let nz2: u64 = 0
+    for i in 0..5 { for j in 0..4 {
+        if std.f32.abs(g1.at([i,j])) > 0.0001 { nz1 = nz1+1 }
+        if std.f32.abs(g2.at([j,i])) > 0.0001 { nz2 = nz2+1 }
+    } }
+    assert nz1 > 0 && nz2 > 0
+}
+
+// The tied graph with the head weight read from its own parameter.
+priv fn ly_split_loss(mut ps: ParamSet, m: LyModel) -> f32 fails { TapeError } {
+    let t = GradTape.new(true)
+    let ids: [u64] = [1,3,1]
+    let e = m.wte.forward(mut t,ps,ids)?
+    let h = m.ln.forward(mut t,ps,e)?
+    let y = t.cross_entropy(ps,t.matmul(ps,h,t.param(ps,m.head.weight)?)?,[3,1,0])?
+    let v = t.value(ps,y).values()[0]
+    t.backward(mut ps,y)?
+    v
+}
+
+test "linear computes x*weight+bias over leading axes, with hand values" {
+    let ps = ParamSet.new()
+    let rng = Random { state: 1 }
+    let l = Linear.new(mut ps,"fc",3,2,mut rng)?
+    // weight [[1,2],[3,4],[5,6]], bias [10,20].
+    let w: [f32] = [1.0,2.0,3.0,4.0,5.0,6.0]
+    for i in 0..3 { for j in 0..2 { ps.set(l.weight,[i,j],w[i*2+j]) } }
+    ps.set(l.bias,[0],10.0)
+    ps.set(l.bias,[1],20.0)
+    let t = GradTape.new(true)
+    let x = t.input(ly_nums([1.0,0.0,0.0, 0.0,1.0,1.0, 1.0,1.0,1.0, 2.0,0.0,1.0],[2,2,3])?)
+    let y = l.forward(mut t,ps,x)?
+    assert t.value(ps,y).layout().shape() == [2,2,2]
+    assert ly_all_near(t.value(ps,y).view().to_tensor()?,[11.0,22.0, 18.0,30.0, 19.0,32.0, 17.0,30.0],0.0)
+    // Seed of ones over 4 rows: dbias = [4,4], dweight[i] = sum over rows of x[r,i] = column sums of x, twice.
+    t.backward_with(mut ps,y,ly_nums([1.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0],[2,2,2])?)?
+    assert ly_grad_near(ps,l.bias.at,[4.0,4.0],0.0)
+    assert ly_grad_near(ps,l.weight.at,[4.0,4.0,2.0,2.0,3.0,3.0],0.0)
+}
+
+test "parameters have stable names, shapes and order, and a taken name is refused whole" {
+    let ps = ParamSet.new()
+    let m = ly_model(mut ps,1)?
+    let names: [str] = ["wte.table","ln.gamma","ln.beta","head.weight","head.bias"]
+
+    let ids = ps.ids()
+    assert ids.len() == 5 && ps.len() == 5
+    for i in 0..5 {
+        assert ps.name(ids[i])? == names[i]
+        assert ps.find(names[i]) == Option.Some(ids[i])
+    }
+    assert ids[0] == m.wte.table && ids[3] == m.head.weight && ps.element_count() == 20+4+4+20+5
+    assert ps.value(ids[0]).layout().shape() == [5,4] && ps.value(ids[1]).layout().shape() == [4] && ps.value(ids[2]).layout().shape() == [4]
+    assert ps.value(ids[3]).layout().shape() == [4,5] && ps.value(ids[4]).layout().shape() == [5]
+    // Initial values: gamma 1, beta 0, bias 0, and the same seed gives the same values.
+    assert ly_all_near(ps.value(m.ln.gamma).view().to_tensor()?,[1.0,1.0,1.0,1.0],0.0) && ly_all_near(ps.value(m.head.bias).view().to_tensor()?,[0.0,0.0,0.0,0.0,0.0],0.0)
+    let again = ParamSet.new()
+    let _ = ly_model(mut again,1)?
+    assert ly_all_near(again.value(m.wte.table).view().to_tensor()?,ps.value(m.wte.table).values(),0.0)
+    let other = ParamSet.new()
+    let _ = ly_model(mut other,2)?
+    assert !ly_all_near(other.value(m.wte.table).view().to_tensor()?,ps.value(m.wte.table).values(),0.0)
+    // A name already taken by a part of the layer refuses the whole layer: nothing is registered.
+    let rng = Random { state: 3 }
+    let blocked = ParamSet.new()
+    let _ = blocked.register("fc.bias",ly_nums([0.0],[1])?)?
+    let r = ly_new_linear(mut blocked,mut rng)
+    assert r == Option.Some(ParamError.DuplicateName { id: ParamId { at: 0 } }) && blocked.len() == 1
+    let b2 = ParamSet.new()
+    let _ = b2.register("ln.beta",ly_nums([0.0],[1])?)?
+    let r2 = ly_new_norm(mut b2)
+    assert r2 == Option.Some(ParamError.DuplicateName { id: ParamId { at: 0 } }) && b2.len() == 1
+}
+
+priv fn ly_bits_equal(a: ParamSet, b: ParamSet) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let x = a.value(ParamId { at: i }).values()
+        let y = b.value(ParamId { at: i }).values()
+        if x.len() != y.len() { return false }
+        for k in 0..x.len() { if x[k].to_bits() != y[k].to_bits() { return false } }
+    }
+    true
+}
+
+priv fn ly_edits(ps: ParamSet) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0..ps.len() { out.push(ps.value(ParamId { at: i }).edits()) }
+    out
+}
+
+priv fn ly_load(mut dst: ParamSet, src: ParamSet) -> Option<LoadError> {
+    try { dst.load_from(src)?; Option.None } catch { e => .Some(e) }
+}
+
+test "a load copies every value, and an incompatible one is refused with nothing changed" {
+    let src = ParamSet.new()
+    let m = ly_model(mut src,10)?
+    let dst = ParamSet.new()
+    let _ = ly_model(mut dst,20)?
+    assert !ly_bits_equal(src,dst)
+    assert ly_load(mut dst,src) == Option.None
+    assert ly_bits_equal(src,dst) && dst.name(ParamId { at: 3 })? == "head.weight"
+    // The loaded model computes what the source computes.
+    let a = ly_model_loss(mut src,false,m,false)?
+    let b = ly_model_loss(mut dst,false,m,false)?
+    assert a.to_bits() == b.to_bits()
+    // Refusals. The last entry differs only at the end, so a load that copies as it checks would already have written.
+    let target = ParamSet.new()
+    let _ = ly_model(mut target,30)?
+    let snap = ParamSet.new()
+    let _ = ly_model(mut snap,30)?
+    let edits = ly_edits(target)
+    // Too few entries.
+    let fewer = ParamSet.new()
+    let rng = Random { state: 1 }
+    let _ = Embedding.new(mut fewer,"wte",5,4,mut rng)?
+    assert ly_load(mut target,fewer) == Option.Some(LoadError.Count { expected: 5, actual: 1 })
+    // Too many entries.
+    let more = ParamSet.new()
+    let _ = ly_model(mut more,40)?
+    let _ = more.register("extra",ly_nums([1.0],[1])?)?
+    assert ly_load(mut target,more) == Option.Some(LoadError.Count { expected: 5, actual: 6 })
+    // A name that differs in the last entry.
+    let renamed = ParamSet.new()
+    let r2 = Random { state: 2 }
+    let _ = Embedding.new(mut renamed,"wte",5,4,mut r2)?
+    let _ = LayerNorm.new(mut renamed,"ln",4)?
+    let _ = renamed.register("head.weight",ly_fill([4,5],1)?)?
+    let _ = renamed.register("head.b",ly_fill([5],1)?)?
+    assert ly_load(mut target,renamed) == Option.Some(LoadError.Name { at: 4 })
+    // A shape that differs in the last entry, and the same count of elements in another shape.
+    let reshaped = ParamSet.new()
+    let r3 = Random { state: 3 }
+    let _ = Embedding.new(mut reshaped,"wte",5,4,mut r3)?
+    let _ = LayerNorm.new(mut reshaped,"ln",4)?
+    let _ = reshaped.register("head.weight",ly_fill([4,5],1)?)?
+    let _ = reshaped.register("head.bias",ly_fill([5,1],1)?)?
+    assert ly_load(mut target,reshaped) == Option.Some(LoadError.Shape { at: 4 })
+    let flipped = ParamSet.new()
+    let r4 = Random { state: 4 }
+    let _ = Embedding.new(mut flipped,"wte",4,5,mut r4)?
+    let _ = LayerNorm.new(mut flipped,"ln",4)?
+    let _ = flipped.register("head.weight",ly_fill([4,5],1)?)?
+    let _ = flipped.register("head.bias",ly_fill([5],1)?)?
+    assert ly_load(mut target,flipped) == Option.Some(LoadError.Shape { at: 0 })
+    assert ly_bits_equal(target,snap)
+    let after = ly_edits(target)
+    for i in 0..edits.len() { assert after[i] == edits[i] }
+    // The source is untouched by a load, and tied or split gradients are not part of it.
+    assert ly_bits_equal(src,dst)
+}
+
+test "recording and inference tapes compute the same values, and inference keeps no op" {
+    let ps = ParamSet.new()
+    let m = ly_model(mut ps,5)?
+    let ids: [u64] = [1,3,1]
+    let train = GradTape.new(true)
+    let eval = GradTape.new(false)
+    let a = ly_logits(m,mut train,ps,ids,false)?
+    let b = ly_logits(m,mut eval,ps,ids,false)?
+    let x = train.value(ps,a).values()
+    let y = eval.value(ps,b).values()
+    assert x.len() == 15 && y.len() == 15
+    for i in 0..15 { assert x[i].to_bits() == y[i].to_bits() }
+    assert train.ops() > 0 && eval.ops() == 0
+    let loss = eval.cross_entropy(ps,b,[3,1,0])?
+    assert eval.ops() == 0 && eval.value(ps,loss).layout().shape() == []
+    let refused = ly_back(eval,mut ps,loss)
+    assert refused == Option.Some(TapeError.NotRecording)
+}
+
+test "a refused backward through the layer nodes writes no gradient" {
+    let ps = ParamSet.new()
+    let m = ly_model(mut ps,6)?
+    let t = GradTape.new(true)
+    let ids: [u64] = [1,3,1]
+    let y = t.cross_entropy(ps,ly_logits(m,mut t,ps,ids,false)?,[3,1,0])?
+    // An edit between recording and backward makes the leaf stale.
+    ps.set(m.ln.gamma,[0],2.0)
+    let c0 = std.perf.heap_allocs()
+    let r = ly_back(t,mut ps,y)
+    assert r == Option.Some(TapeError.Stale { param: m.ln.gamma })
+    assert std.perf.heap_allocs()-c0 <= 2
+    for i in 0..ps.len() { assert ly_zero(ps.grad(ParamId { at: i })) }
+}
+
+priv fn ly_zero(t: Tensor) -> bool {
+    let v = t.values()
+    for i in 0..v.len() { if v[i] != 0.0 { return false } }
+    true
+}
+
+// Replaces every value by ly_fill numbers, so finite differences see values of order 1.
+priv fn ly_refill(mut ps: ParamSet, salt: u64) fails { TensorError } {
+    for i in 0..ps.len() {
+        let f = ly_fill(ps.value(ParamId { at: i }).layout().shape(),salt+i)?
+        let w = ps.values[i].values_mut()
+        let s = f.values()
+        for k in 0..w.len() { w[k] = s[k] }
+    }
+}
+
+priv fn ly_back(t: GradTape, mut ps: ParamSet, root: Var) -> Option<TapeError> {
+    try { t.backward(mut ps,root)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn ly_new_linear(mut ps: ParamSet, mut rng: Random) -> Option<ParamError> {
+    try { let _ = Linear.new(mut ps,"fc",2,2,mut rng)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn ly_new_norm(mut ps: ParamSet) -> Option<ParamError> {
+    try { let _ = LayerNorm.new(mut ps,"ln",3)?; Option.None } catch { e => .Some(e) }
+}
