@@ -1,6 +1,6 @@
 # Operator and dtype compatibility matrix
 
-This page is unreleased work for issue 35. It lists every public operation of the v0.5 tensor API with the dtypes it accepts on the CPU, what the CUDA path does with it, the numerical limit that is fixed for it and the typed error for each case it refuses. Every cell comes from the code, the tests or a check named in the cell. Where nothing covers a claim, the cell says so.
+This page is new in 0.5.0 (issue 35). It lists every public operation of the v0.5 tensor API with the dtypes it accepts on the CPU, what the CUDA path does with it, the numerical limit that is fixed for it and the typed error for each case it refuses. Every cell comes from the code, the tests or a check named in the cell. Where nothing covers a claim, the cell says so.
 
 Reproduce the rows that run on the CPU with [`verify/compatibility.ps1`](../verify/compatibility.ps1). It is not part of CI. The CUDA column is checked only by [`verify/cuda-tensors.ps1`](../verify/cuda-tensors.ps1), which needs a GPU and is not part of CI either. Performance is in [Performance against the baselines](#performance-against-the-baselines).
 
@@ -120,7 +120,7 @@ The results below were produced on the tree of base revision `8f945a88d2883de5ac
 | `build.ps1` | 183 tests passed, none failed, CLI and examples built. |
 | `verify/tensor.ps1` | Passed. |
 | `verify/compatibility.ps1` | 73 rows hold. |
-| `verify/cuda-tensors.ps1` | 180 cases, 0 failed, no byte left at close, run alone on an idle GPU: RTX 3090, compute capability 8.6, driver 621.14. [cuda-tensors.md](cuda-tensors.md) still says 179 cases, which was the count when it was written. |
+| `verify/cuda-tensors.ps1` | 180 cases, 0 failed, no byte left at close, run alone on an idle GPU: RTX 3090, compute capability 8.6, driver 621.14. The extension guide added one case, a custom operator refused on the device. |
 
 CI has no GPU, so no CUDA claim above is checked in CI.
 

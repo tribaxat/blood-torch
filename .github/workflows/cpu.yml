@@ -23,6 +23,8 @@ jobs:
         run: ./verify/classifier.ps1
       - name: Add a custom operator and layer from another package
         run: ./verify/custom-layer.ps1
+      - name: Check the operator and dtype rules of the compatibility matrix
+        run: ./verify/compatibility.ps1
       - name: Train and reload a checkpoint
         run: |
           ./bloodtorch.exe train small 5 smoke.bt 42
@@ -63,6 +65,9 @@ jobs:
       - name: Exercise the pushed revision outside the workspace
         if: github.event_name == 'push' && github.repository == 'tribaxat/blood-torch' && startsWith(github.ref, 'refs/heads/')
         run: ./verify/consumer.ps1 -Revision $env:GITHUB_SHA
+      - name: Run both examples from new projects that depend on this commit
+        if: github.event_name == 'push' && github.repository == 'tribaxat/blood-torch'
+        run: ./verify/examples.ps1 -Revision $env:GITHUB_SHA
       - name: Install the published tag outside the workspace
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
