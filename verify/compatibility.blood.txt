@@ -111,6 +111,15 @@ fn big_sum() -> f32 fails { bloodtorch.TensorError } {
     t.view().sum([0],false)?.at([])
 }
 
+// The sum of nothing is +0.0 in every output element (1/x is +infinity only for +0.0).
+fn empty_sum() -> str fails { bloodtorch.TensorError } {
+    let e = bloodtorch.Tensor.zeros([0,3])?
+    let s = e.view().sum([0],false)?
+    let ok = true
+    for i in 0..3 { let x = s.at([i]); if !(x == 0.0 && 1.0/x == std.f32.INFINITY) { ok = false } }
+    "${ok}"
+}
+
 fn ieee_values() -> str fails { bloodtorch.TensorError } {
     let a = bloodtorch.Tensor.from_vec(Vec.filled<f32>(1,1.0),[1])?
     let z = bloodtorch.Tensor.from_vec(Vec.filled<f32>(1,0.0),[1])?
@@ -390,6 +399,7 @@ pub fn main() fails { bloodtorch.TensorError, bloodtorch.TapeError, bloodtorch.P
         expect(mut t,"mean repeated axis",reduce_refusal(1),"TensorError.Permutation")?
         expect(mut t,"max of an empty axis",reduce_refusal(2),"TensorError.Range { axis: 0, start: 0, end: 1, len: 0 }")?
         expect(mut t,"sum of an empty axis",reduce_refusal(3),"accepted")?
+        expect(mut t,"sum of an empty axis is +0",empty_sum()?,"true")?
         truth(mut t,"sum accumulates in FP64",big_sum()? == 16777218.0,"16777218 ones")?
         expect(mut t,"matmul vector",matmul_refusal(0),"TensorError.Rank { rank: 1 }")?
         expect(mut t,"matmul inner length",matmul_refusal(1),"TensorError.Length { expected: 3, actual: 4 }")?

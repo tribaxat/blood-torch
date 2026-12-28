@@ -58,7 +58,7 @@ CPU: F32, [`operators_tests.blood`](../operators_tests.blood), also through [`ve
 | --- | --- | --- | --- |
 | `add`, `mul` | Supported, any rank up to 8, any strides. Check cases of add and multiply. | Bit equal to the CPU on the device, NaNs counted equal (`docs/cuda-tensors.md`, Tolerances). On the CPU one IEEE operation, bit equal to the reference (`operators_tests.blood`). | `Broadcast { axis }` (V). |
 | `sub`, `div` | Refused: `CudaError.Unsupported { op: Sub }`, `{ op: Div }`. CUDA cases "binary CudaOp.Sub" and "Div". | CPU: IEEE 754. `x/0` is `+-inf`, `0/0` is NaN, no trap (V). | `Broadcast { axis }` (V for `div`). |
-| `sum` | Supported over any axes and layout. | CPU: each element added to a 64-bit float, rounded once. 16,777,218 ones sum exactly (V). CUDA: FP64 per thread and a fixed tree, within `2*n*2^-53*sum(\|x\|) + 2^-23*\|cpu\|`, not bit equal to the CPU. | `Axis { axis, rank }` (V), `Permutation` for a repeated axis (V). A sum of an empty axis is 0 (V). |
+| `sum` | Supported over any axes and layout. | CPU: each element added to a 64-bit float, rounded once. 16,777,218 ones sum exactly (V). CUDA: FP64 per thread and a fixed tree, within `2*n*2^-53*sum(\|x\|) + 2^-23*\|cpu\|`, not bit equal to the CPU. | `Axis { axis, rank }` (V), `Permutation` for a repeated axis (V). A sum of an empty axis is +0.0 in every element (V, the value and its sign are asserted). |
 | `mean` | Refused: `CudaError.Unsupported { op: Mean }`. | CPU: the 64-bit sum divided by the count in 64 bits, rounded once. An empty group gives NaN. | As `sum`. |
 | `max` | Refused: `CudaError.Unsupported { op: Max }`. | CPU: exact. A NaN in a group gives NaN. | As `sum`, and `Range { axis: 0, start: 0, end: 1, len: 0 }` for an empty reduced axis (V). |
 | `matmul` | Supported for rank 2, FP32, cuBLAS `Sgemm`, on plain or transposed operands, which includes slices. | CPU: FP32, about `(k/8+4+k mod 8)*2^-24*sum(\|a*b\|)` on the 8-lane path and `(k+1)*2^-24*sum(\|a*b\|)` on sequential paths, bit equal on fixtures of multiples of 1/4, 1e-6 on the others (top of `operators_tests.blood`). CUDA: within twice `k*u/(1-k*u)*sum(\|a\|*\|b\|)`, `u = 2^-24`. | `Rank { rank }` for an operand below rank 2 (V), `Length { expected, actual }` for the inner length (V), `Broadcast { axis }` for batch axes (V), `Oversized`. CUDA only: `CudaError.UnsupportedLayout { op: Matmul }` for rank above 2 (the CPU accepts batches) or for an operand that is neither plain nor transposed, such as a stride-0 broadcast. |
@@ -109,15 +109,17 @@ CPU only, F32. CUDA: no layer, no `GptTape` and no optimizer runs on the device.
 
 ## What the CPU check asserts
 
-[`verify/compatibility.ps1`](../verify/compatibility.ps1) builds a package outside the library with public functions only, Python off the path, in a new folder in `runs/`. At writing it asserts 72 rows in about 2 s after the build and the script stops below 70. A changed refusal fails with the row name, the text it got and the text it wanted. Its program is [`verify/compatibility.blood.txt`](../verify/compatibility.blood.txt). It does not time anything, and it does not check the CUDA column.
+[`verify/compatibility.ps1`](../verify/compatibility.ps1) builds a package outside the library with public functions only, Python off the path, in a new folder in `runs/`. At writing it asserts 73 rows in about 2 s after the build and the script stops below 70. A changed refusal fails with the row name, the text it got and the text it wanted. Its program is [`verify/compatibility.blood.txt`](../verify/compatibility.blood.txt). It does not time anything, and it does not check the CUDA column.
 
 ## Evidence for this revision
+
+The results below were produced on the tree of base revision `8f945a88d2883de5ac0ae3b104aeabccfdeb24c3` plus the commit that added this page (the last commit that touched this file, `git log -1 -- docs/compatibility.md`). They were run locally, so there is no CI link yet: add it when the branch is pushed. Counts of tests, rows and cases belong to that tree and go stale with later commits; rerun the scripts to refresh them.
 
 | Check | Result |
 | --- | --- |
 | `build.ps1` | 183 tests passed, none failed, CLI and examples built. |
 | `verify/tensor.ps1` | Passed. |
-| `verify/compatibility.ps1` | 72 rows hold. |
+| `verify/compatibility.ps1` | 73 rows hold. |
 | `verify/cuda-tensors.ps1` | 180 cases, 0 failed, no byte left at close, run alone on an idle GPU: RTX 3090, compute capability 8.6, driver 621.14. [cuda-tensors.md](cuda-tensors.md) still says 179 cases, which was the count when it was written. |
 
 CI has no GPU, so no CUDA claim above is checked in CI.
