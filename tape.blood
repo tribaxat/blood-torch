@@ -172,7 +172,7 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
                 .Add { a, b } | .Mul { a, b } | .Sub { a, b } | .Div { a, b } | .MatMul { a, b } => { live[a.at] = true; live[b.at] = true },
                 .Sum { src, .. } | .Mean { src, .. } | .Max { src, .. } => live[src.at] = true,
                 .View { src, .. } => live[src.at] = true,
-                _ => (),
+                .Input | .Leaf { .. } => (),
             }
         }
     }
@@ -188,7 +188,8 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
         }
     }
     // A node needs a gradient when it is a parameter or has a parent that does. A constant
-    // and what only constants feed get no buffer and no rule.
+    // and what only constants feed get no buffer and no rule. The matches name every
+    // variant, so a new operator that is missing from one does not compile.
     let need = Vec.filled<bool>(n,false)
     for i in 0..n {
         if live[i] {
@@ -197,7 +198,7 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
                 .Add { a, b } | .Mul { a, b } | .Sub { a, b } | .Div { a, b } | .MatMul { a, b } => need[a.at] || need[b.at],
                 .Sum { src, .. } | .Mean { src, .. } | .Max { src, .. } => need[src.at],
                 .View { src, .. } => need[src.at],
-                _ => false,
+                .Input => false,
             }
         }
     }
@@ -251,7 +252,7 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
                     let g = tape_take(mut grads,i)?
                     tape_scatter(mut grads[src.at],g,layout)
                 },
-                _ => (),
+                .Input | .Leaf { .. } => (),
             }
         }
     }

@@ -4,8 +4,9 @@
 
 - [#24](https://github.com/tribaxat/blood-torch/issues/24) added [CPU tensor storage](docs/tensor.md) with checked shapes, single ownership and compiler-checked read-only views. Only FP32 on the CPU can be allocated. Existing APIs and file formats are unchanged.
 - [#25](https://github.com/tribaxat/blood-torch/issues/25) added [reshape, permute, transpose, slice and broadcast views](docs/tensor.md#views-slicing-and-broadcasting) that share storage, writable views and an explicit copy to contiguous storage. A writable view cannot be broadcast onto itself.
-- [#27](https://github.com/tribaxat/blood-torch/issues/27) added an opt-in [reverse-mode tape](docs/autograd.md) with explicit gradient accumulation and reset. Backward refuses a parameter that changed after recording, before it writes any gradient. Only same-shape addition and multiplication are differentiable so far.
+- [#27](https://github.com/tribaxat/blood-torch/issues/27) added an opt-in [reverse-mode tape](docs/autograd.md) with explicit gradient accumulation and reset. Backward refuses a parameter that changed after recording, before it writes any gradient.
 - [#26](https://github.com/tribaxat/blood-torch/issues/26) added [tensor operators](docs/operators.md): broadcasting `add`, `sub`, `mul` and `div`, `sum`, `mean` and `max` over chosen axes, and batched `matmul` on contiguous and strided views. [Measurements](benchmarks/operators/README.md) compare them with plain loops. The specialized GPT kernels are unchanged.
+- [#28](https://github.com/tribaxat/blood-torch/issues/28) made views, broadcasting arithmetic, reductions and `matmul` [differentiable on the tape](docs/autograd.md#arithmetic-reductions-and-matrix-products) and added `GradCheck`, a finite-difference gradient checker. Constants get no gradient.
 
 ## [0.4.0](https://github.com/tribaxat/blood-torch/tree/v0.4.0) — 2026-12-28
 

@@ -81,8 +81,7 @@ A node is a `TapeOp` variant. It names its parents by `Var` and holds its own at
 
 What stays open for those issues, none of which changes the existing variants or the `Var`, `ParamSet` or `GradTape` API:
 
-- A gradient is computed for every node, also for constants. Skipping them needs a flag per node.
-- `backward_with` holds one gradient per reachable node. Freeing a node's gradient after its use is already done for interior nodes. Parameters keep theirs until the end of the pass.
+- `backward_with` holds one gradient per reachable node that needs one. Freeing a node's gradient after its use is already done for interior nodes. Parameters keep theirs until the end of the pass.
 - Operations take the set in each call. A layer function therefore takes `ps`, `mut t` and the `Var`s.
 
 ## Checks
@@ -179,7 +178,7 @@ Every element is checked, in all parameters, with 2 evaluations of the function 
 
 Transposed operands of matmul take the paths of [the operator table](operators.md#which-layout-takes-which-path): `g * b^T` reads both operands along the inner axis. `a^T * g` reads `g` along its rows.
 
-**Adding an operator.** 1. Add one variant to `TapeOp`. 2. Add its parents to the reachability `match` of `backward_with` and one arm to the backward `match`, which takes the node's gradient with `tape_take` and adds into `grads[parent.at]`. 3. Write the forward function and the rule in a new file. A `priv fn T.f` method is visible to its own file only, so such a file uses `tape_check`, `tape_operand` and `tape_push` and free `priv fn`s such as `tape_unbroadcast`, as `tape_views.blood` and `tape_ops.blood` do. 4. Test the rule alone against hand values and with `GradCheck`, and add a case to the tied-weights comparison when it takes part in a branch.
+**Adding an operator.** 1. Add one variant to `TapeOp`. 2. Add it to the three `match` expressions of `backward_with`: its parents are reachable, it needs a gradient when a parent does, and its rule takes the node's gradient with `tape_take` and adds into `grads[parent.at]` for each parent that needs one. The compiler refuses a variant that is missing from one of them. 3. Write the forward function and the rule in a new file. A `priv fn T.f` method is visible to its own file only, so such a file uses `tape_check`, `tape_operand` and `tape_push` and free `priv fn`s such as `tape_unbroadcast`, as `tape_views.blood` and `tape_ops.blood` do. 4. Test the rule alone against hand values and with `GradCheck`, and add a case to the tied-weights comparison when it takes part in a branch.
 
 **Scatter.** `tape_scatter`, which every view gradient passes through, walks the storage position with the layout steps instead of calling the checked `Layout.position` per element. The test compares it bit for bit with the checked walk on permuted, sliced, broadcast, rank 0, empty and rank 8 layouts.
 
