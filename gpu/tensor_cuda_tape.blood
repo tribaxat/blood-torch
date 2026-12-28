@@ -1,0 +1,285 @@
+namespace bloodtorch
+
+// Reverse-mode tape on CUDA tensors. See docs/cuda-tensors.md.
+// It mirrors GradTape for the documented subset: values and gradients stay on
+// the device, and only the gradients of parameters are read back, at the end of
+// backward, and added to the ParamSet. The CPU package does not know this file.
+enum CudaTapeOp {
+    Input,
+    Leaf { slot: u64, shape: Layout, edits: u64, digest: u64 },
+    Add { a: Var, b: Var },
+    Mul { a: Var, b: Var },
+    // axes is a bit mask over the axes of src.
+    Sum { src: Var, axes: u64 },
+    MatMul { a: Var, b: Var }
+}
+
+// Owns the device value of every node. It has no destructor: call `clear`
+// before closing the context.
+struct CudaTape { priv vals: Vec<CudaTensor>, priv ops: Vec<CudaTapeOp> }
+
+fn CudaTape.new() -> CudaTape { CudaTape { vals: Vec.new<CudaTensor>(), ops: Vec.new<CudaTapeOp>() } }
+fn CudaTape.len(t: CudaTape) -> u64 { t.vals.len() }
+
+priv fn CudaTape.push(mut t: CudaTape, move value: CudaTensor, move op: CudaTapeOp) -> Var {
+    t.vals.push(move value)
+    t.ops.push(move op)
+    Var { at: t.vals.len()-1 }
+}
+
+priv fn cuda_tape_has(t: CudaTape, v: Var) fails { TapeError } {
+    if v.at >= t.vals.len() { fail TapeError.UnknownVar }
+}
+
+// Frees every node and keeps the tape for reuse. Earlier Vars are invalid afterwards.
+// A tape that holds a tensor of another context is refused and left as it was.
+fn CudaTape.clear(mut c: CudaContext, mut t: CudaTape) needs { Cuda } fails { CudaError } {
+    for i in 0..t.vals.len() { if t.vals[i].owner != c.params { fail CudaError.ForeignTensor } }
+    let bad: i32 = 0
+    for i in 0..t.vals.len() {
+        if t.vals[i].ptr != 0 {
+            c.live = c.live-t.vals[i].size*4
+            let s = Cuda.device_free(t.vals[i].ptr)
+            if s != 0 && bad == 0 { bad = s }
+        }
+    }
+    t.vals.clear()
+    t.ops.clear()
+    cuda_ok(bad,.Free)?
+}
+
+// A trainable leaf. Copies the current value of the parameter to the device and
+// records its edit count and digest, so backward refuses it once the set was written.
+// Calling it twice makes two leaves, and their gradients add.
+fn CudaTape.param(mut c: CudaContext, mut t: CudaTape, ps: ParamSet, id: ParamId) -> Var needs { Cuda } fails { CudaError, TapeError } {
+    if id.at >= ps.values.len() { fail TapeError.UnknownParam }
+    let p = ps.values[id.at]
+    let d = CudaTensor.upload(mut c,p.view())?
+    t.push(move d,CudaTapeOp.Leaf { slot: id.at, shape: p.layout(), edits: p.edits(), digest: tape_digest(p.values()) })
+}
+
+// A constant. It keeps the layout of the view and never receives a gradient.
+fn CudaTape.input(mut c: CudaContext, mut t: CudaTape, x: TensorView) -> Var needs { Cuda } fails { CudaError } {
+    let d = CudaTensor.upload(mut c,x)?
+    t.push(move d,.Input)
+}
+
+// Add and Mul as CudaTensor.binary. Any other op is Unsupported and pushes nothing.
+fn CudaTape.binary(mut c: CudaContext, mut t: CudaTape, a: Var, b: Var, op: CudaOp) -> Var needs { Cuda } fails { CudaError, TapeError, TensorError } {
+    cuda_tape_has(t,a)?
+    cuda_tape_has(t,b)?
+    let out = CudaTensor.binary(mut c,t.vals[a.at],t.vals[b.at],op)?
+    t.push(move out,if op is .Add { CudaTapeOp.Add { a, b } } else { CudaTapeOp.Mul { a, b } })
+}
+
+// Sum as CudaTensor.reduce. Any other op is Unsupported and pushes nothing.
+fn CudaTape.reduce(mut c: CudaContext, mut t: CudaTape, x: Var, axes: [u64], keep: bool, op: CudaOp) -> Var needs { Cuda } fails { CudaError, TapeError, TensorError } {
+    cuda_tape_has(t,x)?
+    let out = CudaTensor.reduce(mut c,t.vals[x.at],axes,keep,op)?
+    t.push(move out,CudaTapeOp.Sum { src: x, axes: tape_axes(axes) })
+}
+
+fn CudaTape.matmul(mut c: CudaContext, mut t: CudaTape, a: Var, b: Var) -> Var needs { Cuda } fails { CudaError, TapeError, TensorError } {
+    cuda_tape_has(t,a)?
+    cuda_tape_has(t,b)?
+    let out = CudaTensor.matmul(mut c,t.vals[a.at],t.vals[b.at])?
+    t.push(move out,CudaTapeOp.MatMul { a, b })
+}
+
+// The value of a node as new host storage.
+fn CudaTape.download(c: CudaContext, t: CudaTape, v: Var) -> Tensor needs { Cuda } fails { CudaError, TapeError, TensorError } {
+    cuda_tape_has(t,v)?
+    CudaTensor.download(c,t.vals[v.at])?
+}
+
+// Scratch of one backward pass: every device tensor it makes is in the pool, so a
+// failure at any point frees them all. An entry that was freed has pointer 0.
+priv fn cuda_keep(mut pool: Vec<CudaTensor>, move x: CudaTensor) -> u64 {
+    pool.push(move x)
+    pool.len()-1
+}
+
+priv fn CudaContext.drop_at(mut c: CudaContext, mut pool: Vec<CudaTensor>, i: u64) -> i32 needs { Cuda } {
+    let p = pool[i].ptr
+    if p == 0 { return 0 }
+    c.live = c.live-pool[i].size*4
+    pool[i].ptr = 0
+    pool[i].size = 0
+    Cuda.device_free(p)
+}
+
+// Cleanup on any exit. A driver status is ignored here: the pass already has its result.
+priv fn CudaContext.sweep(mut c: CudaContext, mut pool: Vec<CudaTensor>) needs { Cuda } {
+    for i in 0..pool.len() { let _ = c.drop_at(mut pool,i) }
+}
+
+// Same device memory under another layout. Never released and never kept in the pool.
+priv fn cuda_alias(x: CudaTensor, layout: Layout) -> CudaTensor { CudaTensor { ptr: x.ptr, layout, size: x.size, owner: x.owner } }
+
+// g summed over the axes that `to` stretched, as tape_unbroadcast. With no stretched
+// axis it is the same pool entry, otherwise a new one in the shape of `to`.
+priv fn cuda_unbroadcast(mut c: CudaContext, mut pool: Vec<CudaTensor>, from: u64, to: Layout) -> u64 needs { Cuda } fails { CudaError, TensorError } {
+    let gl = pool[from].layout
+    let lead = gl.rank-to.rank
+    let axes: [u64; 8] = [0,0,0,0,0,0,0,0]
+    let n: u64 = 0
+    for i in 0..gl.rank {
+        if (i < lead || to.dims[i-lead] == 1) && gl.dims[i] != 1 { axes[n] = i; n = n+1 }
+    }
+    if n == 0 { return from }
+    let r = CudaTensor.reduce(mut c,pool[from],axes[0..n],false,.Sum)?
+    let at = cuda_keep(mut pool,move r)
+    pool[at].layout = Layout.new(to.shape(),.F32)?
+    at
+}
+
+// grad of `node` += pool[from] summed to `shape`. The old gradient is freed and
+// pool[from] is left to the caller.
+priv fn cuda_feed(mut c: CudaContext, mut pool: Vec<CudaTensor>, mut gs: Vec<u64>, node: u64, from: u64, shape: Layout) needs { Cuda } fails { CudaError, TensorError } {
+    let u = cuda_unbroadcast(mut c,mut pool,from,shape)?
+    let sum = CudaTensor.binary(mut c,pool[gs[node]],pool[u],.Add)?
+    let old = gs[node]
+    gs[node] = cuda_keep(mut pool,move sum)
+    cuda_ok(c.drop_at(mut pool,old),.Free)?
+    if u != from { cuda_ok(c.drop_at(mut pool,u),.Free)? }
+}
+
+// Backward on the device for the graph that ends at `root`. The seed has the shape
+// of the root. Checks run first and need no device memory: a foreign tensor, an
+// unknown root, a wrong seed, an unknown or stale parameter. Gradients are made in
+// scratch memory that is freed on every exit, and they are added to the set only
+// after the last one was read back, so a refusal or a failure changes nothing.
+fn CudaTape.backward_with(mut c: CudaContext, t: CudaTape, mut ps: ParamSet, root: Var, seed: Tensor) needs { Cuda } fails { CudaError, TapeError, TensorError } {
+    cuda_tape_has(t,root)?
+    for i in 0..t.vals.len() { if t.vals[i].owner != c.params { fail CudaError.ForeignTensor } }
+    if t.vals[root.at].layout.shape() != seed.layout().shape() { fail TapeError.SeedShape }
+    let n = root.at+1
+    let live = Vec.filled<bool>(n,false)
+    live[root.at] = true
+    for k in 0..n {
+        let i = root.at-k
+        if live[i] {
+            match t.ops[i] {
+                .Add { a, b } | .Mul { a, b } | .MatMul { a, b } => { live[a.at] = true; live[b.at] = true },
+                .Sum { src, .. } => live[src.at] = true,
+                .Input | .Leaf { .. } => (),
+            }
+        }
+    }
+    for i in 0..n {
+        if live[i] {
+            if t.ops[i] is .Leaf { slot, shape, edits, digest } {
+                if slot >= ps.values.len() { fail TapeError.UnknownParam }
+                let p = ps.values[slot]
+                if p.layout().shape() != shape.shape() || p.edits() != edits || tape_digest(p.values()) != digest {
+                    fail TapeError.Stale { param: ParamId { at: slot } }
+                }
+            }
+        }
+    }
+    // As the CPU tape: a constant and what only constants feed get no buffer and no rule.
+    let need = Vec.filled<bool>(n,false)
+    for i in 0..n {
+        if live[i] {
+            need[i] = match t.ops[i] {
+                .Leaf { .. } => true,
+                .Add { a, b } | .Mul { a, b } | .MatMul { a, b } => need[a.at] || need[b.at],
+                .Sum { src, .. } => need[src.at],
+                .Input => false,
+            }
+        }
+    }
+    let pool = Vec.new<CudaTensor>()
+    defer { c.sweep(mut pool) }
+    let gs = Vec.filled<u64>(n,std.u64.MAX)
+    for i in 0..n {
+        if need[i] { gs[i] = cuda_keep(mut pool,CudaTensor.zeros(mut c,t.vals[i].layout.shape(),.F32)?) }
+    }
+    if need[root.at] {
+        let s = cuda_keep(mut pool,CudaTensor.upload(mut c,seed.view())?)
+        cuda_feed(mut c,mut pool,mut gs,root.at,s,t.vals[root.at].layout)?
+        cuda_ok(c.drop_at(mut pool,s),.Free)?
+    }
+    for k in 0..n {
+        let i = root.at-k
+        if need[i] {
+            let g = gs[i]
+            match t.ops[i] {
+                .Add { a, b } => {
+                    if need[a.at] { cuda_feed(mut c,mut pool,mut gs,a.at,g,t.vals[a.at].layout)? }
+                    if need[b.at] { cuda_feed(mut c,mut pool,mut gs,b.at,g,t.vals[b.at].layout)? }
+                },
+                .Mul { a, b } => {
+                    if need[a.at] {
+                        let p = cuda_keep(mut pool,CudaTensor.binary(mut c,pool[g],t.vals[b.at],.Mul)?)
+                        cuda_feed(mut c,mut pool,mut gs,a.at,p,t.vals[a.at].layout)?
+                        cuda_ok(c.drop_at(mut pool,p),.Free)?
+                    }
+                    if need[b.at] {
+                        let p = cuda_keep(mut pool,CudaTensor.binary(mut c,pool[g],t.vals[a.at],.Mul)?)
+                        cuda_feed(mut c,mut pool,mut gs,b.at,p,t.vals[b.at].layout)?
+                        cuda_ok(c.drop_at(mut pool,p),.Free)?
+                    }
+                },
+                .Sum { src, axes } => {
+                    let l = t.vals[src.at].layout
+                    if l.len() > 0 {
+                        // Each element of src receives the gradient of its group.
+                        let ks = tape_kept(l,axes)
+                        let spread = cuda_alias(pool[g],Layout.new(ks[0..l.rank],.F32)?.broadcast(l.shape())?)
+                        let sum = CudaTensor.binary(mut c,pool[gs[src.at]],spread,.Add)?
+                        let old = gs[src.at]
+                        gs[src.at] = cuda_keep(mut pool,move sum)
+                        cuda_ok(c.drop_at(mut pool,old),.Free)?
+                    }
+                },
+                .MatMul { a, b } => {
+                    // dA = dC*B^T and dB = A^T*dC. The transposes are layouts of the same memory.
+                    if need[a.at] {
+                        let bt = cuda_alias(t.vals[b.at],t.vals[b.at].layout.permuted([1,0])?)
+                        let p = cuda_keep(mut pool,CudaTensor.matmul(mut c,pool[g],bt)?)
+                        cuda_feed(mut c,mut pool,mut gs,a.at,p,t.vals[a.at].layout)?
+                        cuda_ok(c.drop_at(mut pool,p),.Free)?
+                    }
+                    if need[b.at] {
+                        let at = cuda_alias(t.vals[a.at],t.vals[a.at].layout.permuted([1,0])?)
+                        let p = cuda_keep(mut pool,CudaTensor.matmul(mut c,at,pool[g])?)
+                        cuda_feed(mut c,mut pool,mut gs,b.at,p,t.vals[b.at].layout)?
+                        cuda_ok(c.drop_at(mut pool,p),.Free)?
+                    }
+                },
+                .Input | .Leaf { .. } => (),
+            }
+            // The gradient of an interior node is final once it was passed on. A parameter keeps its own.
+            if !(t.ops[i] is .Leaf { .. }) { cuda_ok(c.drop_at(mut pool,g),.Free)? }
+        }
+    }
+    let hosts = Vec.new<Tensor>()
+    for i in 0..n {
+        if live[i] {
+            if t.ops[i] is .Leaf { .. } { hosts.push(CudaTensor.download(c,pool[gs[i]])?) }
+        }
+    }
+    let at: u64 = 0
+    for i in 0..n {
+        if live[i] {
+            if t.ops[i] is .Leaf { slot, .. } {
+                let d = ps.grads[slot].values_mut()
+                let h = hosts[at].values()
+                for x in 0..d.len() { d[x] = d[x]+h[x] }
+                at = at+1
+            }
+        }
+    }
+}
+
+// Seed of ones. Only a root with exactly one element has a default seed.
+fn CudaTape.backward(mut c: CudaContext, t: CudaTape, mut ps: ParamSet, root: Var) needs { Cuda } fails { CudaError, TapeError, TensorError } {
+    cuda_tape_has(t,root)?
+    let l = t.vals[root.at].layout
+    if l.len() != 1 { fail TapeError.NonScalarRoot { len: l.len() } }
+    let seed = tape_zeros(l.shape())?
+    let w = seed.values_mut()
+    w[0] = 1.0
+    CudaTape.backward_with(mut c,t,mut ps,root,seed)?
+}

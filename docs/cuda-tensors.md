@@ -1,6 +1,6 @@
 # CUDA tensors
 
-This API is unreleased. It lives in [gpu/tensor_cuda.blood](../gpu/tensor_cuda.blood) and is part of the CUDA build only. The root package, the CPU worker and `Tensor.to(.Cuda { .. })` are unchanged: the root still answers `UnavailableDevice`, because it links no accelerator. Device code never falls back to the CPU. Gradients on CUDA are not implemented. The tape records CPU tensors only.
+This API is unreleased. It lives in [gpu/tensor_cuda.blood](../gpu/tensor_cuda.blood) (tensors and operators) and [gpu/tensor_cuda_tape.blood](../gpu/tensor_cuda_tape.blood) (the tape) and is part of the CUDA build only. The root package, the CPU worker and `Tensor.to(.Cuda { .. })` are unchanged: the root still answers `UnavailableDevice`, because it links no accelerator. The CPU tape still records CPU tensors only. Device code never falls back to the CPU. The tape and the gradients are described under [Gradients](#gradients).
 
 ```blood
 provide { bloodtorch.Cuda } {
@@ -34,6 +34,64 @@ provide { bloodtorch.Cuda } {
 
 Only FP32 exists. `zeros` with another dtype is `TensorError.UnsupportedDType`.
 
+## Gradients
+
+`CudaTape` records a graph of device tensors and runs backward on the device. It follows [GradTape](autograd.md) for the subset above: add and multiply with broadcasting, sum over any axes, and rank 2 matrix products. Values and gradients stay on the device. Only the gradient of each parameter is read back, once, at the end of `backward`, and added into the host `ParamSet`. The CPU package does not know the tape: it is in the CUDA build only.
+
+```blood
+provide { bloodtorch.Cuda } {
+    let c = bloodtorch.CudaContext.open(0)?
+    let ps = bloodtorch.ParamSet.new()      // parameters live on the host, as for the CPU tape
+    let w = ps.add(w0)?
+    let b = ps.add(b0)?
+    for step in 0..steps {
+        let t = bloodtorch.CudaTape.new()
+        let vw = bloodtorch.CudaTape.param(mut c,mut t,ps,w)?    // copies the current value to the device
+        let vb = bloodtorch.CudaTape.param(mut c,mut t,ps,b)?
+        let vx = bloodtorch.CudaTape.input(mut c,mut t,batch.view())?   // a constant, any layout
+        let y = bloodtorch.CudaTape.matmul(mut c,mut t,vx,vw)?
+        let z = bloodtorch.CudaTape.binary(mut c,mut t,y,vb,.Add)?
+        let q = bloodtorch.CudaTape.binary(mut c,mut t,z,z,.Mul)?
+        let loss = bloodtorch.CudaTape.reduce(mut c,mut t,q,[0,1],false,.Sum)?
+        bloodtorch.CudaTape.backward(mut c,t,mut ps,loss)?    // adds into ps.grad(w) and ps.grad(b)
+        bloodtorch.CudaTape.clear(mut c,mut t)?               // frees every device value
+        ps.step_sgd(0.01)                                     // the update runs on the host
+        ps.zero_grad()
+    }
+    bloodtorch.CudaContext.close(move c)?
+}
+```
+
+| Call | Role |
+| --- | --- |
+| `CudaTape.new()` | An empty tape. It always records. There is no inference mode: use the tensors directly. |
+| `param(mut c, mut t, ps, id)` | A trainable leaf. Copies the current value of the parameter to the device and records its slot, edit count and digest. Calling it twice makes two leaves, and their gradients add. |
+| `input(mut c, mut t, view)` | A constant. Uploads the whole storage behind the view and keeps its layout, so a transposed, sliced or broadcast view stays one. It gets no gradient. |
+| `binary`, `reduce`, `matmul` | As the `CudaTensor` calls of the same name, on `Var`s. An op outside the subset is refused and pushes nothing. |
+| `download(c, t, v)` | The value of a node as host storage. |
+| `backward(mut c, t, mut ps, root)`, `backward_with(.., seed)` | Seeds a root of one element with 1, or a root of any shape with a seed of that shape (a host `Tensor`). |
+| `clear(mut c, mut t)` | Frees every device value of the tape and keeps the tape for reuse. A tape has no destructor: clear it before `close`. |
+
+It keeps these guarantees of the CPU tape, and the check exercises each:
+
+- **Refusals come before any work.** The order is `UnknownVar` (a `Var` out of range, which a `Var` of a longer tape also is), `CudaError.ForeignTensor` (a tape that holds a tensor of another context), `SeedShape`, `UnknownParam` and `Stale`, then `NonScalarRoot` for `backward`. None allocates, launches or writes a gradient. A parameter is stale when its shape, its edit count or the digest of its values differs from the leaf. Writing back the same value is stale too.
+- **A refused operation leaves nothing behind.** A shape error, an unsupported op or an allocation that fails pushes no node and frees what it made.
+- **Failures leave the gradients as they were.** Backward makes its scratch in a pool that is freed on every exit. The gradients are read back first and added to the set last. Tested by shrinking the budget with `CudaContext.limit` until backward fails at each allocation in turn.
+- **Constants get no gradient.** A node that no parameter feeds has no buffer and no rule, so backward launches nothing for it.
+- **A value used twice accumulates.** Each use adds into the gradient of the value, and so does a second `backward`. `backward` never clears: `ps.zero_grad()` does, on the host.
+- **Memory returns.** `backward` frees all it allocated and `clear` frees the tape, so `live()` is back at its start.
+
+What is different from the CPU tape:
+
+- Gradient buffers start as zeros and every contribution is an add kernel, as the CPU adds into zeros. A sum is the one place that uses no sum kernel: its gradient adds the gradient of the result, stretched by a stride-0 layout, into the gradient of the operand.
+- The gradient of a broadcast operand is a sum over the stretched axes with the Sum kernel, then a relabelling of the result to the operand's shape. The product rules read the saved operands from the tape, which are nodes, not copies.
+- The two transposes of the matrix product rules are layouts of the same device memory. No operand is copied. They are accepted because the forward product accepted the operand.
+- There are no view nodes: no reshape, permute, transpose, slice or broadcast of a tape value. Give a view to `input` or `param` instead, or broadcast through `binary`. A parameter is always copied whole from its host tensor, contiguous.
+- Every `param` call copies the parameter. A loop that builds a tape per step copies the parameters once per step, and the gradients once per step in the other direction.
+- `Var` is the CPU tape's type. A `Var` carries no tape identity, so one from a tape of the same length or longer is not detected, as on the CPU.
+
+Not supported on the tape, so not claimed: subtract, divide, mean, max, relu, gelu, layer norm, embedding, cross entropy, view nodes, batched products and every dtype but FP32. The calls that take an `op` answer `CudaError.Unsupported { op }`. The others have no tape call. Nothing falls back to the CPU. The operators are listed in [operators](operators.md) and [layers](layers.md).
+
 ## Unsupported requests
 
 Each is refused before any device memory is allocated or written, and leaves `live()` unchanged.
@@ -48,10 +106,12 @@ Each is refused before any device memory is allocated or written, and leaves `li
 | A device that does not exist | `CudaError.NoDevice { index, status }` from `CudaContext.open` |
 | Allocation refused by the driver or by `CudaContext.limit` | `CudaError.OutOfMemory { bytes, status }`. Status 0 means the limit. |
 | Any other driver or cuBLAS status | `CudaError.Driver { call, status }`. The result is freed first. |
+| A tape call with an unsupported op, a `Var` out of range, an unknown parameter | `CudaError.Unsupported { op }`, `TapeError.UnknownVar`, `TapeError.UnknownParam`. Nothing is pushed. |
+| `backward` with a bad seed, a stale parameter, a root with more than one element, or a tape of another context | `SeedShape`, `Stale { param }`, `NonScalarRoot { len }`, `CudaError.ForeignTensor`. No device work and no gradient is written. |
 
 ## Tolerances
 
-Fixed before the runs. Add and multiply must equal the CPU bit for bit, NaNs counted equal, because each result is one IEEE operation. A sum of `n` elements adds in FP64 in a different order than the CPU, and each side is within `n*2^-53*sum(|x|)` of the exact sum before one rounding to FP32. The check allows `2*n*2^-53*sum(|x|) + 2^-23*|cpu|` for a finite nonzero result, which is about one FP32 step for ordinary data. Infinities, NaNs and zeros (including the sign of -0.0) must match exactly. A matrix product sums k FP32 products in a different order than the CPU. Each side is within `k*u/(1-k*u) * sum(|a|*|b|)` of the exact value with `u = 2^-24`, so the check allows twice that bound for every element. Free device memory may drift by 64 MiB, because other processes share the GPU. The context's own byte count must be exact.
+Fixed before the runs. Add and multiply must equal the CPU bit for bit, NaNs counted equal, because each result is one IEEE operation. A sum of `n` elements adds in FP64 in a different order than the CPU, and each side is within `n*2^-53*sum(|x|)` of the exact sum before one rounding to FP32. The check allows `2*n*2^-53*sum(|x|) + 2^-23*|cpu|` for a finite nonzero result, which is about one FP32 step for ordinary data. Infinities, NaNs and zeros (including the sign of -0.0) must match exactly. A matrix product sums k FP32 products in a different order than the CPU. Each side is within `k*u/(1-k*u) * sum(|a|*|b|)` of the exact value with `u = 2^-24`, so the check allows twice that bound for every element. Free device memory may drift by 64 MiB, because other processes share the GPU. The context's own byte count must be exact. Gradients and forward values of a graph are compared with the CPU tape on the same graph. Per element the difference may be `2*gamma*A + 2^-23*|cpu|`, with `gamma = L*u/(1-L*u)`, `u = 2^-24`. `A` is the CPU tape's own result with every parameter, input and seed replaced by its absolute value. Since the graph is built from sums and products, that is the sum of the absolute terms of the element. `L` is fixed per case, before the run, as the number of terms the case adds into one element plus slack (8 to 300, in the program). Infinities and NaNs must match bit for bit. A second `backward` must give exactly twice the first gradient, bit for bit, because the device is repeatable.
 
 ## Check
 
@@ -59,24 +119,32 @@ Fixed before the runs. Add and multiply must equal the CPU bit for bit, NaNs cou
 pwsh -NoProfile -File verify/cuda-tensors.ps1
 ```
 
-It needs an NVIDIA GPU and fails with a message without one. It builds a program against the CUDA sources, compares about 100 cases with the CPU operators and writes `raw.txt` and `results.json` to a new folder in `runs/`. The record has the revision, GPU, driver, compute capability, toolchain, program hash, tolerances and the dispatch per case (`add_f32`, `mul_f32`, `sum_f32`, `cublasSgemm_v2`, or `none`). A case passes only if `launched` counted the launch, so a result computed on the CPU and uploaded fails. Cases that fail before a launch or have an empty result are `none`. The script also refuses to start when the GPU load is 40% or more, and names a missing driver or CUDA toolkit. It measures no timings except the run total and must not be quoted as a benchmark. Run it alone on the GPU.
+It needs an NVIDIA GPU and fails with a message without one. It builds a program against the CUDA sources, compares 177 cases with the CPU operators and the CPU tape, and writes `raw.txt` and `results.json` to a new folder in `runs/`. On the machine below the program runs in 0.4 s and the whole script, with the compile, takes about 8 s. The record has the revision, GPU, driver, compute capability, toolchain, program and library hashes, tolerances and the dispatch per case (`add_f32`, `mul_f32`, `sum_f32`, `cublasSgemm_v2`, or `none`). A backward case lists the kernels it launched, as `backward+add_f32+...`. A case passes only if `launched` counted the launch, so a result computed on the CPU and uploaded fails. Cases that fail before a launch or have an empty result are `none`. The script also refuses to start when the GPU load is 40% or more, and names a missing driver or CUDA toolkit. It measures no timings except the run total and must not be quoted as a benchmark. Run it alone on the GPU.
 
-Cases: full-mantissa sums at every block size from 32 to 1024 threads and a cancelling sum, a tensor of another context, contiguous, transposed, sliced, stride-0 and broadcast inputs, scalars, odd and empty shapes, 129 and 1,000,003 elements, NaN, infinities and signed zeros, the refusals above, 100 repeated round trips, 200 operator cycles with exact accounting, a missing device, and an allocation refused by the limit and by the driver.
+Cases of the operators: full-mantissa sums at every block size from 32 to 1024 threads and a cancelling sum, a tensor of another context, contiguous, transposed, sliced, stride-0 and broadcast inputs, scalars, odd and empty shapes, 129 and 1,000,003 elements, NaN, infinities and signed zeros, the refusals above, 100 repeated round trips, 200 operator cycles with exact accounting, a missing device, and an allocation refused by the limit and by the driver.
+
+Cases of the tape: 21 graphs, each with its forward value, its gradients against the CPU tape, a second pass that must double them exactly and the return of every byte. They cover a parameter used twice by add and mul, broadcast of a row, a leading axis and a middle axis, sums with and without kept axes, an empty operand, 5000 elements summed into one gradient, constants that are transposed, sliced and broadcast, the same parameter uploaded twice, products of every supported layout (transposed, sliced, outer, empty inner axis, 128 by 256 by 64, a parameter by itself, a chain of two products) and a linear model with a transposed batch. Then five training steps against the CPU loop (weights within 2^-16), every refusal of the tape with its proof of no launch, no allocation and no gradient, constants, and backward under budgets that make it fail (at least 4 times required, 34 on the recorded run), each followed by an exact return of memory. A missing device is covered by the context cases: `open(1)` and `open(2^32)` are `NoDevice`.
+
+## Measuring
+
+```powershell
+pwsh -NoProfile -File verify/cuda-tensors-benchmark.ps1
+```
+
+Not part of CI and not a check. It writes the raw timing windows (`windows.csv`), the kernel launches of one device call per case (`dispatch.csv`), the context's bytes and the driver's free memory at each point (`memory.csv`) and the hardware record (GPU, clocks, power and temperature before and after, driver, toolkit, CPU, revision, program hashes) to a new folder in `runs/`. It prints no ratio. The cases are upload, download, add with a broadcast row, multiply, sum over axis 0, matrix product, the forward pass and the backward pass, on a small (64 by 128 by 128) and a large (512 by 1024 by 512) linear model, each against the CPU operator or the CPU tape on the same data. There are 2 warmup and 5 sample windows per case and variant, alternating which variant goes first. A window starts with `Cuda.sync(0)` and ends with one, and its status is checked, around `now_ns`. The device forward case includes the copy of the parameters and the batch, the device backward case includes reading the gradients back, and the transfer cases include the copy (the CPU variant is a host copy). The program asserts before timing that `z` is bit-identical and that the loss and gradients agree. It fails if the GPU is busy, another bloodtorch process runs, or the device bytes are not returned. Run it alone on a quiet machine. A timing from this script is a measurement of one window set on one machine. A median or a ratio made from it is an estimate and must say so.
 
 ## Evidence
 
-Verified on one RTX 3090 (sm_86), driver 621.14, CUDA 13 toolchain, device index 0. See the folder the script writes.
+Verified on one RTX 3090 (sm_86), driver 621.14, CUDA 13 toolchain, device index 0: 177 cases, no failure, no byte left at close. See the folder the script writes. Nine hand mutations of the tape in a scratch copy (swapped operands of the product rule, a matrix product without its transpose, gradients for constants, no edit-count check, no cleanup, no accumulation, no sum rule, no unbroadcast, no seed check) were each caught.
 
 Unverified:
 
+- Any timing. The benchmark script was run once to prove that it works and its numbers are not published.
 - Writes past the end of a result. The driver pads allocations, so a one-element overrun is invisible to this check. It needs `compute-sanitizer`, which the toolkit here lacks.
-- The busy-GPU refusal of the script: it was not triggered.
+- The busy-GPU refusal of the scripts: it was not triggered.
 - Any other GPU, driver or device index other than 0 and the missing device 1.
-- A real driver failure after the result was allocated (launch, copy or cuBLAS status): the cleanup in that path was not triggered. On Windows (WDDM) a 4 GiB request succeeded with less than 4 GiB free, so memory exhaustion was not reproduced. Only an impossible size (status 2) and the context limit were exercised.
+- A real driver failure after the result was allocated (launch, copy or cuBLAS status), in an operator or during backward: the cleanup in that path was not triggered. Backward is exercised only with allocation failures from `CudaContext.limit`, at every allocation of one graph. On Windows (WDDM) a 4 GiB request succeeded with less than 4 GiB free, so memory exhaustion was not reproduced. Only an impossible size (status 2) and the context limit were exercised.
 - `Driver` errors.
-- Concurrent use of one context from several threads.
-- Any operation not listed above, including all of backward.
-
-## For gradients
-
-Part B adds the backward operators on top of these tensors. The kernel parameter block and layout handling are shared by strided kernels, so a backward kernel can reuse `cuda_walk`. Nothing in this API records a tape.
+- Concurrent use of one context or one tape from several threads.
+- Training a model beyond the five-step linear loop. Layer norm, GELU, softmax, embedding and attention have no CUDA tape rule and are unverified on CUDA.
+- A tape of a closed context that a new context reused.

@@ -448,7 +448,565 @@ fn missing(mut t: Tally) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodt
     note(mut t,"device 2^32 is CudaError.NoDevice",far,"none")?
 }
 
-pub fn main() fails { std.Malformed, std.sys.IoError, bloodtorch.CudaError, bloodtorch.TensorError } {
+// Gradients. One graph is a list of leaves and flat steps [op, a, b, mask, keep]. Nodes are numbered
+// parameters, then inputs, then one per step. Ops: 0 add, 1 mul, 2 sum of a over the axes in mask,
+// 3 matmul, 4 a new leaf from parameter a (a repeated transfer). The same list builds the CPU tape and
+// the CUDA tape. Gradients may differ from the CPU by 2*gamma*A + 2^-23*|cpu|, with
+// gamma = L*u/(1-L*u), u = 2^-24, where A is the same quantity computed by the CPU tape from the
+// absolute values of every parameter, input and seed (the sum of the absolute terms, since the graph is
+// built from sums and products) and L is the case's bound on the terms added into one element.
+// Forward values obey the same bound. Non-finite values must match bit for bit.
+struct G {
+    params: Vec<bloodtorch.Tensor>, ins: Vec<bloodtorch.Tensor>, modes: Vec<u64>, steps: Vec<u64>
+}
+
+fn gnew() -> G { G { params: Vec.new<bloodtorch.Tensor>(), ins: Vec.new<bloodtorch.Tensor>(), modes: Vec.new<u64>(), steps: Vec.new<u64>() } }
+
+fn G.p(mut g: G, shape: [u64], seed: u64) fails { bloodtorch.TensorError } { g.params.push(data(shape,seed)?) }
+
+// Input modes: 0 as it is, 1 transposed, 2 without its first row, 3 broadcast to two rows.
+fn G.x(mut g: G, shape: [u64], seed: u64, mode: u64) fails { bloodtorch.TensorError } {
+    g.ins.push(data(shape,seed)?)
+    g.modes.push(mode)
+}
+
+fn G.s(mut g: G, op: u64, a: u64, b: u64, mask: u64, keep: bool) {
+    g.steps.push(op)
+    g.steps.push(a)
+    g.steps.push(b)
+    g.steps.push(mask)
+    g.steps.push(if keep { 1 } else { 0 })
+}
+
+fn mode_view(base: bloodtorch.Tensor, mode: u64) -> bloodtorch.TensorView from { base } fails { bloodtorch.TensorError } {
+    let n = base.layout().shape()[0]
+    if mode == 1 { base.view().transpose(0,1)? } else if mode == 2 { base.view().slice(0,1,n)? } else if mode == 3 { base.view().broadcast([2,n])? } else { base.view() }
+}
+
+fn axes_of(mask: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for k in 0..8 { if (mask >> k) & 1 == 1 { out.push(k) } }
+    out
+}
+
+fn absolute(mut x: bloodtorch.Tensor) {
+    let v = x.values_mut()
+    for i in 0..v.len() { v[i] = std.f32.abs(v[i]) }
+}
+
+fn make_ps(g: G, abs: bool, mut ids: Vec<bloodtorch.ParamId>) -> bloodtorch.ParamSet fails { bloodtorch.TapeError } {
+    let ps = bloodtorch.ParamSet.new()
+    for i in 0..g.params.len() {
+        let p = g.params[i].clone()
+        if abs { absolute(mut p) }
+        ids.push(ps.add(move p)?)
+    }
+    ps
+}
+
+// The same seed on both devices: a pseudo-random tensor of the root's shape.
+fn make_seed(shape: [u64], abs: bool) -> bloodtorch.Tensor fails { bloodtorch.TensorError } {
+    let s = data(shape,777)?
+    if abs { absolute(mut s) }
+    s
+}
+
+struct R { grads: Vec<bloodtorch.Tensor>, root: bloodtorch.Tensor }
+
+fn cpu_run(g: G, abs: bool) -> R fails { bloodtorch.TapeError, bloodtorch.TensorError } {
+    let ids = Vec.new<bloodtorch.ParamId>()
+    let ps = make_ps(g,abs,mut ids)?
+    let t = bloodtorch.GradTape.new(true)
+    let vars = Vec.new<bloodtorch.Var>()
+    for i in 0..ids.len() { vars.push(t.param(ps,ids[i])?) }
+    for i in 0..g.ins.len() {
+        let x = mode_view(g.ins[i],g.modes[i])?.to_tensor()?
+        if abs { absolute(mut x) }
+        vars.push(t.input(move x))
+    }
+    let s: u64 = 0
+    while s < g.steps.len() {
+        let a = g.steps[s+1]
+        let b = g.steps[s+2]
+        let op = g.steps[s]
+        vars.push(if op == 0 { t.add(ps,vars[a],vars[b])? } else if op == 1 { t.mul(ps,vars[a],vars[b])? } else if op == 2 { t.sum(ps,vars[a],axes_of(g.steps[s+3]),g.steps[s+4] == 1)? } else if op == 3 { t.matmul(ps,vars[a],vars[b])? } else { t.param(ps,ids[a])? })
+        s = s+5
+    }
+    let root = vars[vars.len()-1]
+    let value = t.value(ps,root).to_owned()
+    t.backward_with(mut ps,root,make_seed(value.layout().shape(),abs)?)?
+    let grads = Vec.new<bloodtorch.Tensor>()
+    for i in 0..ids.len() { grads.push(ps.grad(ids[i]).to_owned()) }
+    bloodtorch.GradTape.release(move t)
+    R { grads, root: value }
+}
+
+fn dev_graph(mut c: bloodtorch.CudaContext, mut t: bloodtorch.CudaTape, ps: bloodtorch.ParamSet, ids: Vec<bloodtorch.ParamId>, g: G) -> bloodtorch.Var
+    needs { bloodtorch.Cuda } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError } {
+    let vars = Vec.new<bloodtorch.Var>()
+    for i in 0..ids.len() { vars.push(bloodtorch.CudaTape.param(mut c,mut t,ps,ids[i])?) }
+    for i in 0..g.ins.len() { vars.push(bloodtorch.CudaTape.input(mut c,mut t,mode_view(g.ins[i],g.modes[i])?)?) }
+    let s: u64 = 0
+    while s < g.steps.len() {
+        let a = g.steps[s+1]
+        let b = g.steps[s+2]
+        let op = g.steps[s]
+        vars.push(if op == 0 { bloodtorch.CudaTape.binary(mut c,mut t,vars[a],vars[b],.Add)? } else if op == 1 { bloodtorch.CudaTape.binary(mut c,mut t,vars[a],vars[b],.Mul)? } else if op == 2 { bloodtorch.CudaTape.reduce(mut c,mut t,vars[a],axes_of(g.steps[s+3]),g.steps[s+4] == 1,.Sum)? } else if op == 3 { bloodtorch.CudaTape.matmul(mut c,mut t,vars[a],vars[b])? } else { bloodtorch.CudaTape.param(mut c,mut t,ps,ids[a])? })
+        s = s+5
+    }
+    vars[vars.len()-1]
+}
+
+// `cpu` and `dev` within 2*gamma*bound + 2^-23*|cpu|, where `bound` is the CPU value from absolute inputs.
+fn close(cpu: bloodtorch.Tensor, bound: bloodtorch.Tensor, dev: bloodtorch.Tensor, l: u64) -> bool {
+    let x = cpu.layout().shape()
+    let y = dev.layout().shape()
+    if x.len() != y.len() { return false }
+    for i in 0..x.len() { if x[i] != y[i] { return false } }
+    let p = cpu.values()
+    let q = dev.values()
+    let r = bound.values()
+    let lu = l.to_f64()*0.000000059604644775390625
+    let gamma = lu/(1.0-lu)
+    for i in 0..p.len() {
+        let c = p[i].to_f64()
+        let d = q[i].to_f64()
+        let exact = p[i].to_bits() == q[i].to_bits() || (std.f32.is_nan(p[i]) && std.f32.is_nan(q[i]))
+        let finite = std.f64.abs(c) < 3.0e38 && std.f64.abs(d) < 3.0e38
+        if !exact && !(finite && std.f64.abs(d-c) <= 2.0*gamma*r[i].to_f64()+0.00000011920928955078125*std.f64.abs(c)) { return false }
+    }
+    true
+}
+
+// Forward value and gradients against the CPU tape, then a second backward that must double the
+// gradients exactly, then release that must return every byte.
+fn gcase(mut t: Tally, mut c: bloodtorch.CudaContext, name: str, g: G, l: u64)
+    needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError, std.sys.IoError } {
+    let cpu = cpu_run(g,false)?
+    let bound = cpu_run(g,true)?
+    let ids = Vec.new<bloodtorch.ParamId>()
+    let ps = make_ps(g,false,mut ids)?
+    let live0 = c.live()
+    let tape = bloodtorch.CudaTape.new()
+    let root = dev_graph(mut c,mut tape,ps,ids,g)?
+    let fwd = bloodtorch.CudaTape.download(c,tape,root)?
+    let seed = make_seed(fwd.layout().shape(),false)?
+    let a0 = c.launched(.Add)
+    let m0 = c.launched(.Mul)
+    let s0 = c.launched(.Sum)
+    let x0 = c.launched(.Matmul)
+    bloodtorch.CudaTape.backward_with(mut c,tape,mut ps,root,seed)?
+    let da = c.launched(.Add) > a0
+    let dm = c.launched(.Mul) > m0
+    let ds = c.launched(.Sum) > s0
+    let dx = c.launched(.Matmul) > x0
+    let ok = close(cpu.root,bound.root,fwd,l)
+    for i in 0..ids.len() { ok = ok && close(cpu.grads[i],bound.grads[i],ps.grad(ids[i]),l) }
+    // A kernel that the graph needs must have run during backward.
+    let wants_mul = false
+    let wants_mm = false
+    let empty = false
+    for i in 0..g.params.len() { for d in g.params[i].layout().shape() { if d == 0 { empty = true } } }
+    let k: u64 = 0
+    while k < g.steps.len() {
+        if g.steps[k] == 1 { wants_mul = true }
+        if g.steps[k] == 3 && !empty { wants_mm = true }
+        k = k+5
+    }
+    let via = "backward".clone()
+    if da { via = "$via+add_f32" }
+    if dm { via = "$via+mul_f32" }
+    if ds { via = "$via+sum_f32" }
+    if dx { via = "$via+cublasSgemm_v2" }
+    note(mut t,"grad $name",ok && da && (!wants_mul || dm) && (!wants_mm || dx),via)?
+    let first = Vec.new<bloodtorch.Tensor>()
+    for i in 0..ids.len() { first.push(ps.grad(ids[i]).to_owned()) }
+    bloodtorch.CudaTape.backward_with(mut c,tape,mut ps,root,make_seed(fwd.layout().shape(),false)?)?
+    let twice = true
+    for i in 0..ids.len() {
+        let w = first[i].values()
+        let v = ps.grad(ids[i]).values()
+        for e in 0..w.len() { if v[e].to_bits() != (w[e]+w[e]).to_bits() { twice = false } }
+    }
+    bloodtorch.CudaTape.clear(mut c,mut tape)?
+    note(mut t,"grad $name accumulates exactly and frees all memory",twice && c.live() == live0,"none")?
+}
+
+fn gradients(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError, std.sys.IoError } {
+    // A value used twice: p*p + p.
+    let g = gnew()
+    g.p([3,4],201)?
+    g.s(1,0,0,0,false)
+    g.s(0,1,0,0,false)
+    g.s(2,2,0,3,false)
+    gcase(mut t,mut c,"parameter used twice by mul and add",g,32)?
+    // Broadcasting: a row, a leading axis, and a middle axis.
+    let g = gnew()
+    g.p([4,5],202)?
+    g.p([5],203)?
+    g.s(0,0,1,0,false)
+    g.s(1,2,2,0,false)
+    g.s(2,3,0,3,false)
+    gcase(mut t,mut c,"add of 4x5 and 5, squared, summed",g,40)?
+    let g = gnew()
+    g.p([3,1,4],204)?
+    g.p([1,5,4],205)?
+    g.s(0,0,1,0,false)
+    g.s(1,2,2,0,false)
+    g.s(2,3,0,2,false)
+    gcase(mut t,mut c,"add 3x1x4 with 1x5x4, squared, sum over axis 1",g,40)?
+    let g = gnew()
+    g.p([3,4,5],206)?
+    g.p([4],207)?
+    g.s(2,0,0,5,true)
+    g.s(1,2,1,0,false)
+    g.s(2,3,0,7,false)
+    gcase(mut t,mut c,"sum with kept axes times a broadcast row",g,100)?
+    let g = gnew()
+    g.p([1],208)?
+    g.x([5000],209,0)?
+    g.s(0,0,1,0,false)
+    g.s(2,2,0,1,false)
+    gcase(mut t,mut c,"one value added to 5000 constants",g,5016)?
+    let g = gnew()
+    g.p([0,3],210)?
+    g.p([1,3],211)?
+    g.s(0,0,1,0,false)
+    g.s(2,2,0,3,false)
+    gcase(mut t,mut c,"empty 0x3 added to 1x3",g,8)?
+    // Constants of every layout: the gradient goes to the parameter only.
+    let g = gnew()
+    g.p([4,5],212)?
+    g.x([5,4],213,1)?
+    g.s(1,0,1,0,false)
+    g.s(2,2,0,2,false)
+    gcase(mut t,mut c,"mul by a transposed constant",g,16)?
+    let g = gnew()
+    g.p([4,5],214)?
+    g.x([5,5],215,2)?
+    g.s(1,0,1,0,false)
+    g.s(0,2,0,0,false)
+    g.s(2,3,0,1,false)
+    gcase(mut t,mut c,"mul by a sliced constant",g,16)?
+    let g = gnew()
+    g.p([2,5],216)?
+    g.p([5],217)?
+    g.x([5],218,3)?
+    g.s(1,0,2,0,false)
+    g.s(0,3,1,0,false)
+    gcase(mut t,mut c,"mul by a broadcast constant and add a row",g,16)?
+    // Repeated transfer: the same parameter uploaded twice in one graph.
+    let g = gnew()
+    g.p([3,3],219)?
+    g.s(4,0,0,0,false)
+    g.s(1,0,1,0,false)
+    g.s(2,2,0,3,false)
+    gcase(mut t,mut c,"parameter uploaded twice",g,16)?
+    // Matrix products.
+    let g = gnew()
+    g.p([5,7],220)?
+    g.p([7,3],221)?
+    g.s(3,0,1,0,false)
+    gcase(mut t,mut c,"matmul 5x7 by 7x3",g,24)?
+    let g = gnew()
+    g.p([5,7],222)?
+    g.x([3,7],223,1)?
+    g.s(3,0,1,0,false)
+    gcase(mut t,mut c,"matmul by a transposed constant",g,24)?
+    let h = gnew()
+    h.p([7,3],225)?
+    h.x([7,5],224,1)?
+    h.s(3,1,0,0,false)
+    gcase(mut t,mut c,"matmul of a transposed constant",h,24)?
+    let g = gnew()
+    g.p([5,7],226)?
+    g.x([8,7],227,2)?
+    g.s(3,0,1,0,false)
+    gcase(mut t,mut c,"matmul by a sliced constant",g,24)?
+    let g = gnew()
+    g.p([4,6],228)?
+    g.p([6,5],229)?
+    g.p([5,3],230)?
+    g.p([3],231)?
+    g.s(3,0,1,0,false)
+    g.s(3,4,2,0,false)
+    g.s(0,5,3,0,false)
+    g.s(1,6,6,0,false)
+    gcase(mut t,mut c,"chain of two products, bias and square",g,40)?
+    let g = gnew()
+    g.p([4,4],232)?
+    g.s(3,0,0,0,false)
+    gcase(mut t,mut c,"matmul of a parameter by itself",g,24)?
+    let g = gnew()
+    g.p([3,1],233)?
+    g.p([1,4],234)?
+    g.s(3,0,1,0,false)
+    gcase(mut t,mut c,"outer product 3x1 by 1x4",g,16)?
+    let g = gnew()
+    g.p([3,0],235)?
+    g.p([0,4],236)?
+    g.s(3,0,1,0,false)
+    gcase(mut t,mut c,"matmul with an empty inner axis",g,16)?
+    let g = gnew()
+    g.p([128,256],237)?
+    g.p([256,64],238)?
+    g.s(3,0,1,0,false)
+    gcase(mut t,mut c,"matmul 128x256 by 256x64",g,300)?
+    // A linear model: loss = sum((x*w + b - target)^2).
+    let g = gnew()
+    g.p([4,3],239)?
+    g.p([3],240)?
+    g.x([8,4],241,0)?
+    g.x([8,3],242,0)?
+    g.s(3,2,0,0,false)
+    g.s(0,4,1,0,false)
+    g.s(0,5,3,0,false)
+    g.s(1,6,6,0,false)
+    g.s(2,7,0,3,false)
+    gcase(mut t,mut c,"linear model loss",g,48)?
+    let g = gnew()
+    g.p([4,3],243)?
+    g.p([3],244)?
+    g.x([4,8],245,1)?
+    g.x([8,3],246,0)?
+    g.s(3,2,0,0,false)
+    g.s(0,4,1,0,false)
+    g.s(0,5,3,0,false)
+    g.s(1,6,6,0,false)
+    g.s(2,7,0,3,false)
+    gcase(mut t,mut c,"linear model loss with a transposed batch",g,48)?
+}
+
+// Builds the graph y = x*w + b with a squared sum on the device. Returns the root.
+fn linear(mut c: bloodtorch.CudaContext, mut tape: bloodtorch.CudaTape, ps: bloodtorch.ParamSet, w: bloodtorch.ParamId, b: bloodtorch.ParamId, x: bloodtorch.Tensor)
+    -> bloodtorch.Var needs { bloodtorch.Cuda } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError } {
+    let vw = bloodtorch.CudaTape.param(mut c,mut tape,ps,w)?
+    let vb = bloodtorch.CudaTape.param(mut c,mut tape,ps,b)?
+    let vx = bloodtorch.CudaTape.input(mut c,mut tape,x.view())?
+    let y = bloodtorch.CudaTape.matmul(mut c,mut tape,vx,vw)?
+    let z = bloodtorch.CudaTape.binary(mut c,mut tape,y,vb,.Add)?
+    let q = bloodtorch.CudaTape.binary(mut c,mut tape,z,z,.Mul)?
+    bloodtorch.CudaTape.reduce(mut c,mut tape,q,[0,1],false,.Sum)?
+}
+
+fn linear_cpu(mut t: bloodtorch.GradTape, ps: bloodtorch.ParamSet, w: bloodtorch.ParamId, b: bloodtorch.ParamId, x: bloodtorch.Tensor) -> bloodtorch.Var fails { bloodtorch.TapeError } {
+    let vw = t.param(ps,w)?
+    let vb = t.param(ps,b)?
+    let vx = t.input(x.clone())
+    let y = t.matmul(ps,vx,vw)?
+    let z = t.add(ps,y,vb)?
+    let q = t.mul(ps,z,z)?
+    t.sum(ps,q,[0,1],false)?
+}
+
+// The training loop of docs/cuda-tensors.md on both devices: each step builds a tape, which copies the
+// parameters, runs backward, reads the gradients back into the set and updates it on the host.
+fn training(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError, std.sys.IoError } {
+    let x = data([16,4],301)?
+    let dev = bloodtorch.ParamSet.new()
+    let cpu = bloodtorch.ParamSet.new()
+    let dw = dev.add(data([4,3],302)?)?
+    let db = dev.add(data([3],303)?)?
+    let cw = cpu.add(data([4,3],302)?)?
+    let cb = cpu.add(data([3],303)?)?
+    let live0 = c.live()
+    let first: f32 = 0.0
+    let last: f32 = 0.0
+    let launches = c.launched(.Matmul)
+    for step in 0..5 {
+        let tape = bloodtorch.CudaTape.new()
+        let loss = linear(mut c,mut tape,dev,dw,db,x)?
+        let value = bloodtorch.CudaTape.download(c,tape,loss)?
+        if step == 0 { first = value.at([]) }
+        last = value.at([])
+        bloodtorch.CudaTape.backward(mut c,tape,mut dev,loss)?
+        bloodtorch.CudaTape.clear(mut c,mut tape)?
+        dev.step_sgd(0.01)
+        dev.zero_grad()
+        let g = bloodtorch.GradTape.new(true)
+        let l2 = linear_cpu(mut g,cpu,cw,cb,x)?
+        g.backward(mut cpu,l2)?
+        bloodtorch.GradTape.release(move g)
+        cpu.step_sgd(0.01)
+        cpu.zero_grad()
+    }
+    let worst: f32 = 0.0
+    for i in 0..12 {
+        let d = std.f32.abs(dev.value(dw).at([i/3,i%3])-cpu.value(cw).at([i/3,i%3]))
+        if d > worst { worst = d }
+    }
+    for i in 0..3 {
+        let d = std.f32.abs(dev.value(db).at([i])-cpu.value(cb).at([i]))
+        if d > worst { worst = d }
+    }
+    note(mut t,"5 training steps move the parameters like the CPU within 2^-16 (worst $worst)",worst <= 0.0000152587890625 && last < first && c.live() == live0 && c.launched(.Matmul) > launches,"cublasSgemm_v2")?
+}
+
+fn hits(c: bloodtorch.CudaContext) -> u64 { c.launched(.Add)+c.launched(.Mul)+c.launched(.Sum)+c.launched(.Matmul) }
+
+// Every refusal is decided before device work: no launch, no allocation, no gradient written.
+fn tape_refusals(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError, std.sys.IoError } {
+    let ps = bloodtorch.ParamSet.new()
+    let w = ps.add(data([3,3],401)?)?
+    let tape = bloodtorch.CudaTape.new()
+    let vw = bloodtorch.CudaTape.param(mut c,mut tape,ps,w)?
+    let sq = bloodtorch.CudaTape.binary(mut c,mut tape,vw,vw,.Mul)?
+    let root = bloodtorch.CudaTape.reduce(mut c,mut tape,sq,[0,1],false,.Sum)?
+    let live = c.live()
+    let h0 = hits(c)
+    let zero = bloodtorch.Tensor.zeros([3,3])?
+    ps.set(w,[0,0],5.0)
+    let stale = try { bloodtorch.CudaTape.backward(mut c,tape,mut ps,root)?; false } catch { bloodtorch.TapeError.Stale { param } => param == w, _ => false }
+    note(mut t,"a parameter written after recording is TapeError.Stale before any device work",stale && same(ps.grad(w),zero) && c.live() == live && hits(c) == h0,"none")?
+    let ps2 = bloodtorch.ParamSet.new()
+    let w2 = ps2.add(data([3,3],401)?)?
+    let tape2 = bloodtorch.CudaTape.new()
+    let v2 = bloodtorch.CudaTape.param(mut c,mut tape2,ps2,w2)?
+    let r2 = bloodtorch.CudaTape.reduce(mut c,mut tape2,v2,[0,1],false,.Sum)?
+    let live2 = c.live()
+    let h2 = hits(c)
+    // A replaced set with the same edit count and other values.
+    let other = bloodtorch.ParamSet.new()
+    let wo = other.add(data([3,3],402)?)?
+    let digest = try { bloodtorch.CudaTape.backward(mut c,tape2,mut other,r2)?; false } catch { bloodtorch.TapeError.Stale { param } => param == wo, _ => false }
+    note(mut t,"a replaced set with equal edit count is TapeError.Stale",digest && same(other.grad(wo),zero) && c.live() == live2 && hits(c) == h2,"none")?
+    let empty = bloodtorch.ParamSet.new()
+    // The edit count is exact: writing back the same value is Stale too, as on the CPU tape.
+    let rewrite = ps2.value(w2).at([0,0])
+    let same_value = {
+        let tape3 = bloodtorch.CudaTape.new()
+        let v3 = bloodtorch.CudaTape.param(mut c,mut tape3,ps2,w2)?
+        let r3 = bloodtorch.CudaTape.reduce(mut c,mut tape3,v3,[0,1],false,.Sum)?
+        let h3 = hits(c)
+        ps2.set(w2,[0,0],rewrite)
+        let got = try { bloodtorch.CudaTape.backward(mut c,tape3,mut ps2,r3)?; false } catch { bloodtorch.TapeError.Stale { param } => param == w2, _ => false }
+        bloodtorch.CudaTape.clear(mut c,mut tape3)?
+        got && hits(c) == h3
+    }
+    note(mut t,"writing back the same value is TapeError.Stale (the edit count is exact)",same_value && same(ps2.grad(w2),zero),"none")?
+    h2 = hits(c)
+    let unknown = try { bloodtorch.CudaTape.backward(mut c,tape2,mut empty,r2)?; false } catch { bloodtorch.TapeError.UnknownParam => true, _ => false }
+    note(mut t,"a set without the parameter is TapeError.UnknownParam",unknown && c.live() == live2 && hits(c) == h2,"none")?
+    let nonscalar = try { bloodtorch.CudaTape.backward(mut c,tape2,mut ps2,v2)?; false } catch { bloodtorch.TapeError.NonScalarRoot { len } => len == 9, _ => false }
+    note(mut t,"a root with 9 elements is TapeError.NonScalarRoot",nonscalar && c.live() == live2 && hits(c) == h2,"none")?
+    let badseed = try { bloodtorch.CudaTape.backward_with(mut c,tape2,mut ps2,v2,bloodtorch.Tensor.zeros([9])?)?; false } catch { bloodtorch.TapeError.SeedShape => true, _ => false }
+    note(mut t,"a seed of another shape is TapeError.SeedShape",badseed && same(ps2.grad(w2),zero) && c.live() == live2 && hits(c) == h2,"none")?
+    // A Var that is out of range for this tape.
+    let long = bloodtorch.CudaTape.new()
+    let l1 = bloodtorch.CudaTape.input(mut c,mut long,data([2],403)?.view())?
+    let l2 = bloodtorch.CudaTape.binary(mut c,mut long,l1,l1,.Add)?
+    let l3 = bloodtorch.CudaTape.binary(mut c,mut long,l2,l2,.Add)?
+    let l4 = bloodtorch.CudaTape.binary(mut c,mut long,l3,l3,.Add)?
+    let live3 = c.live()
+    let unk1 = try { bloodtorch.CudaTape.backward(mut c,tape2,mut ps2,l4)?; false } catch { bloodtorch.TapeError.UnknownVar => true, _ => false }
+    let unk2 = try { let _ = bloodtorch.CudaTape.binary(mut c,mut tape2,v2,l4,.Add)?; false } catch { bloodtorch.TapeError.UnknownVar => true, _ => false }
+    let unk3 = try { let _ = bloodtorch.CudaTape.reduce(mut c,mut tape2,l4,[0],false,.Sum)?; false } catch { bloodtorch.TapeError.UnknownVar => true, _ => false }
+    let unk4 = try { let _ = bloodtorch.CudaTape.matmul(mut c,mut tape2,l4,v2)?; false } catch { bloodtorch.TapeError.UnknownVar => true, _ => false }
+    let unk5 = try { let _ = bloodtorch.CudaTape.download(c,tape2,l4)?; false } catch { bloodtorch.TapeError.UnknownVar => true, _ => false }
+    let unk6 = try { let _ = bloodtorch.CudaTape.param(mut c,mut tape2,bloodtorch.ParamSet.new(),w2)?; false } catch { bloodtorch.TapeError.UnknownParam => true, _ => false }
+    note(mut t,"a Var of a longer tape and an unknown parameter are refused by every call and push nothing",unk1 && unk2 && unk3 && unk4 && unk5 && unk6 && tape2.len() == 2 && c.live() == live3,"none")?
+    // A refused forward operation leaves nothing behind.
+    let big = bloodtorch.CudaTape.input(mut c,mut tape2,data([2,3],404)?.view())?
+    let vec4 = bloodtorch.CudaTape.input(mut c,mut tape2,data([4],405)?.view())?
+    let n = tape2.len()
+    let before = c.live()
+    let h = hits(c)
+    let r1 = try { let _ = bloodtorch.CudaTape.binary(mut c,mut tape2,big,vec4,.Add)?; false } catch { bloodtorch.TensorError.Broadcast { axis } => axis == 1, _ => false }
+    let r3 = try { let _ = bloodtorch.CudaTape.binary(mut c,mut tape2,big,big,.Sub)?; false } catch { bloodtorch.CudaError.Unsupported { op } => op == .Sub, _ => false }
+    let r4 = try { let _ = bloodtorch.CudaTape.reduce(mut c,mut tape2,big,[0],false,.Mean)?; false } catch { bloodtorch.CudaError.Unsupported { op } => op == .Mean, _ => false }
+    let r5 = try { let _ = bloodtorch.CudaTape.reduce(mut c,mut tape2,big,[5],false,.Sum)?; false } catch { bloodtorch.TensorError.Axis { axis, rank } => axis == 5 && rank == 2, _ => false }
+    let r6 = try { let _ = bloodtorch.CudaTape.matmul(mut c,mut tape2,big,big)?; false } catch { bloodtorch.TensorError.Length { expected, actual } => expected == 3 && actual == 2, _ => false }
+    note(mut t,"a refused forward operation pushes nothing, allocates nothing and launches nothing",r1 && r3 && r4 && r5 && r6 && tape2.len() == n && c.live() == before && hits(c) == h,"none")?
+    // A tape of another context.
+    let live4 = c.live()
+    let other_c = bloodtorch.CudaContext.open(0)?
+    let live_o = other_c.live()
+    let f1 = try { bloodtorch.CudaTape.backward(mut other_c,tape,mut ps,root)?; false } catch { bloodtorch.CudaError.ForeignTensor => true, _ => false }
+    let f2 = try { bloodtorch.CudaTape.clear(mut other_c,mut tape)?; false } catch { bloodtorch.CudaError.ForeignTensor => true, _ => false }
+    let f3 = try { let _ = bloodtorch.CudaTape.binary(mut other_c,mut tape,vw,vw,.Add)?; false } catch { bloodtorch.CudaError.ForeignTensor => true, _ => false }
+    note(mut t,"a tape of another context is CudaError.ForeignTensor and is left as it was",f1 && f2 && f3 && other_c.live() == live_o && tape.len() == 3 && c.live() == live4 && same(ps.grad(w),zero),"none")?
+    bloodtorch.CudaContext.close(move other_c)?
+    bloodtorch.CudaTape.clear(mut c,mut tape)?
+    bloodtorch.CudaTape.clear(mut c,mut tape2)?
+    bloodtorch.CudaTape.clear(mut c,mut long)?
+}
+
+// A constant gets no gradient: its node has no rule and no buffer, so backward launches only
+// what the parameters need.
+fn constants(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError, std.sys.IoError } {
+    let ps = bloodtorch.ParamSet.new()
+    let p = ps.add(data([4,4],501)?)?
+    let x = data([4,4],502)?
+    let y = data([4,4],503)?
+    let tape = bloodtorch.CudaTape.new()
+    let vp = bloodtorch.CudaTape.param(mut c,mut tape,ps,p)?
+    let vx = bloodtorch.CudaTape.input(mut c,mut tape,x.view())?
+    let vy = bloodtorch.CudaTape.input(mut c,mut tape,y.view())?
+    let a = bloodtorch.CudaTape.binary(mut c,mut tape,vp,vx,.Mul)?
+    let k = bloodtorch.CudaTape.binary(mut c,mut tape,vx,vy,.Mul)?
+    let s = bloodtorch.CudaTape.binary(mut c,mut tape,a,k,.Add)?
+    let root = bloodtorch.CudaTape.reduce(mut c,mut tape,s,[0,1],false,.Sum)?
+    let m0 = c.launched(.Mul)
+    let live = c.live()
+    bloodtorch.CudaTape.backward(mut c,tape,mut ps,root)?
+    // Only d(p*x)/dp is a product. The constant product x*y and the gradient of x have no kernel.
+    note(mut t,"a constant gets no gradient: backward launches one product for one parameter and one constant",ran(c,.Mul,m0,1) && c.live() == live,"mul_f32")?
+    let only = bloodtorch.CudaTape.new()
+    let o1 = bloodtorch.CudaTape.input(mut c,mut only,x.view())?
+    let o2 = bloodtorch.CudaTape.input(mut c,mut only,y.view())?
+    let o3 = bloodtorch.CudaTape.binary(mut c,mut only,o1,o2,.Mul)?
+    let o4 = bloodtorch.CudaTape.reduce(mut c,mut only,o3,[0,1],false,.Sum)?
+    let h0 = hits(c)
+    let live2 = c.live()
+    let before = ps.grad(p).to_owned()
+    bloodtorch.CudaTape.backward(mut c,only,mut ps,o4)?
+    note(mut t,"a graph of constants runs no kernel and changes no gradient",hits(c) == h0 && c.live() == live2 && same(before,ps.grad(p)),"none")?
+    bloodtorch.CudaTape.clear(mut c,mut tape)?
+    bloodtorch.CudaTape.clear(mut c,mut only)?
+}
+
+// Backward under a shrinking budget: each limit makes some allocation fail, and every time the pass
+// must free all its scratch and leave the gradients as they were. The first limit that lets it
+// finish must give the gradients of an unlimited pass bit for bit.
+fn cleanup(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError, std.sys.IoError } {
+    let ps = bloodtorch.ParamSet.new()
+    let w = ps.add(data([4,3],601)?)?
+    let b = ps.add(data([3],602)?)?
+    let x = data([8,4],603)?
+    let tape = bloodtorch.CudaTape.new()
+    let loss = linear(mut c,mut tape,ps,w,b,x)?
+    let live = c.live()
+    bloodtorch.CudaTape.backward(mut c,tape,mut ps,loss)?
+    let want_w = ps.grad(w).to_owned()
+    let want_b = ps.grad(b).to_owned()
+    ps.zero_grad()
+    let zero_w = ps.grad(w).to_owned()
+    let zero_b = ps.grad(b).to_owned()
+    let failed: u64 = 0
+    let clean = true
+    let done = false
+    let limit: u64 = 0
+    while !done && limit < 100000 {
+        c.limit(live+limit)
+        let r: u64 = try { bloodtorch.CudaTape.backward(mut c,tape,mut ps,loss)?; 0 } catch { bloodtorch.CudaError.OutOfMemory { bytes, status } => if status == 0 { 1 } else { 2 }, _ => 2 }
+        if r == 0 { done = true } else {
+            failed = failed+1
+            if r != 1 || c.live() != live || !same(ps.grad(w),zero_w) || !same(ps.grad(b),zero_b) { clean = false; done = true }
+        }
+        limit = limit+16
+    }
+    c.limit(std.u64.MAX)
+    note(mut t,"backward under budgets that fail (failed $failed times) frees its scratch each time and writes no gradient",clean && done && failed >= 4 && c.live() == live && same(ps.grad(w),want_w) && same(ps.grad(b),want_b),"none")?
+    // A forward operation that cannot get its result leaves the tape as it was.
+    c.limit(c.live())
+    let n = tape.len()
+    let fwd = try { let _ = bloodtorch.CudaTape.binary(mut c,mut tape,loss,loss,.Add)?; false } catch { bloodtorch.CudaError.OutOfMemory { bytes, status } => status == 0, _ => false }
+    c.limit(std.u64.MAX)
+    note(mut t,"a forward operation over the budget is CudaError.OutOfMemory and pushes nothing",fwd && tape.len() == n && c.live() == live,"none")?
+    bloodtorch.CudaTape.clear(mut c,mut tape)?
+}
+
+pub fn main() fails { std.Malformed, std.sys.IoError, bloodtorch.CudaError, bloodtorch.TensorError, bloodtorch.TapeError } {
     provide { std.sys.Host, bloodtorch.Cuda } {
         let t = Tally {}
         std.sys.Stdio.write_out("device ${bloodtorch.device_name()?}\n")?
@@ -462,6 +1020,14 @@ pub fn main() fails { std.Malformed, std.sys.IoError, bloodtorch.CudaError, bloo
         refusals(mut t,mut c)?
         transfers(mut t,mut c)?
         memory(mut t,mut c)?
+        gradients(mut t,mut c)?
+        training(mut t,mut c)?
+        tape_refusals(mut t,mut c)?
+        constants(mut t,mut c)?
+        cleanup(mut t,mut c)?
+        let end = c.free_bytes()?
+        let drift = if start > end { start-end } else { end-start }
+        note(mut t,"the whole run leaves no device memory behind (drift $drift bytes)",c.live() == 0 && drift <= 67108864,"none")?
         let live = c.live()
         bloodtorch.CudaContext.close(move c)?
         std.sys.Stdio.write_out("summary cases=${t.n} failed=${t.bad} live_bytes_at_close=$live\n")?

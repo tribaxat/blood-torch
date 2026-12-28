@@ -29,7 +29,7 @@ try {
     Copy-Item -LiteralPath "$PSScriptRoot\adjust.blood" -Destination . -Force
     if ($Gpu) {
         $env:LIB="$Cuda\lib\x64;$env:LIB"
-        foreach ($name in 'tensor','views','operators') { Copy-Item -LiteralPath "$root\$name.blood" -Destination . -Force }
+        foreach ($name in 'tensor','views','operators','params','tape','tape_ops','tape_views','layers') { Copy-Item -LiteralPath "$root\$name.blood" -Destination . -Force }
         Get-ChildItem "$root\gpu\*.blood" -Exclude main.blood | Copy-Item -Destination . -Force
         @('LIBRARY cublas64_13.dll','EXPORTS','cublasCreate_v2','cublasDestroy_v2','cublasSetStream_v2','cublasSgemm_v2','cublasSgemmStridedBatched') | Set-Content cublas.def -Encoding ascii
         & "$msvc\bin\Hostx64\x64\lib.exe" /nologo /machine:x64 /def:cublas.def /out:cublas.lib
