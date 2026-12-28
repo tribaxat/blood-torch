@@ -1,0 +1,83 @@
+namespace bloodtorch
+
+// Replay batches optionally use a second, forward-only graph. Cross-entropy
+// and KL kernels have complementary uniform guards, so only one writes dL.
+fn distillation(mut plan: Plan, width: u64, data: u64, teacher: u64, targets: u64, loss: u64) {
+    let k = Kernel {}
+    let flag = k.read(targets+N+4,"0")
+    k.line("setp.eq.f32 %skip, $flag, 0.0")
+    k.line("@%skip ret")
+    let start = k.idx("mul.lo.u32","%row",width)
+    let offsets = Vec.new<str>()
+    let logits = Vec.new<str>()
+    let expected = Vec.new<str>()
+    let peak = "-3.0e38"
+    for j in 0..((width+31)/32) {
+        let col = k.idx("add.u32","%lane",j*32)
+        let mask = k.emit("p","setp.lt.u32","$col, $width")
+        let at = k.emit("r","add.u32","$start, $col")
+        let safe = k.emit("r","selp.u32","$at, $start, $mask")
+        let x = k.read(data,safe)
+        let y = k.read(teacher,safe)
+        let v = k.emit("f","selp.f32","$x, -3.0e38, $mask")
+        let q = k.emit("f","selp.f32","$y, 0.0, $mask")
+        peak = k.emit("f","max.f32","$peak, $v")
+        offsets.push(move at)
+        logits.push(move v)
+        expected.push(move q)
+    }
+    let top = k.warp(peak,"max.f32")
+    let exps = Vec.new<str>()
+    let sum = "0.0"
+    for x in logits {
+        let z = k.minus(x,top)
+        let e = k.exp(z)
+        sum = k.plus(sum,e)
+        exps.push(move e)
+    }
+    let total = k.sum(sum)
+    let inv = k.emit("f","rcp.rn.f32",total)
+    let kl = "0.0"
+    for j in 0..exps.len() {
+        let p = k.mul(exps[j],inv)
+        let q = expected[j].clone()
+        let px = k.emit("f","max.f32","$p, 1.0e-30")
+        let qx = k.emit("f","max.f32","$q, 1.0e-30")
+        let lp = k.emit("f","lg2.approx.f32",px)
+        let lq = k.emit("f","lg2.approx.f32",qx)
+        let gap = k.minus(lq,lp)
+        kl = k.mad(q,gap,kl)
+        let delta = k.minus(p,q)
+        let grad = k.mul(delta,"0.00048828125")
+        let addr = k.address(data,offsets[j])
+        k.line("setp.lt.u32 %skip, %lane, ${std.num.min(32,width-j*32)}")
+        k.line("@%skip st.global.f32 $addr, $grad")
+    }
+    let bits = k.sum(kl)
+    let nats = k.mul(bits,"0.69314718056")
+    let mean = k.mul(nats,"0.00048828125")
+    k.line("setp.ne.u32 %skip, %lane, 0")
+    k.line("@%skip ret")
+    k.store(loss+1,"%row",nats)
+    k.sum_into(loss,"0",mean)
+    k.finish(mut plan,N*32)
+}
+
+struct Teacher { d: Device, buf: Buffers }
+
+fn Teacher.open(g: GPT, p: [f32]) -> Teacher needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    let plan = Plan { commands: Vec.new<Command>() }
+    let buf = graph(mut plan,g,128,true)
+    let d = prepare(plan)?
+    d.put(0,p)?
+    d.put(buf.table,rope_table())?
+    Teacher { d, buf }
+}
+
+fn Teacher.target(t: Teacher, student: GpuTrainer, b: Batch) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    let x = zeros(N)
+    for i in 0..N { x[i] = b.x[i].to_f32() }
+    t.d.put(t.buf.input,x)?
+    t.d.step()?
+    check(Cuda.copy(student.d.base+student.buffers.target*4,t.d.base+t.buf.target*4,N*student.g.vocab*4),"distillation transfer")?
+}

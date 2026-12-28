@@ -1,0 +1,69 @@
+namespace bloodtorch
+
+struct Gradient { loss: f32, values: Vec<f32>, rows: Vec<f32> }
+
+fn gradient(g: GPT, p: [f32], x: [u64], y: [u64], time: u64) -> Gradient {
+    let pred = g.forward(p,x,time)
+    let rows = zeros(x.len()/time)
+    let loss = cross_entropy_rows(mut pred.logits,y,g.vocab,mut rows)
+    Gradient { loss, rows, values: g.backward(p,x,time,pred) }
+}
+
+// Divide only on sequence boundaries. Gradients are means over each
+// sub-batch. Reduce in a fixed order before clipping and taking one step.
+fn parallel_gradient(g: GPT, p: [f32], x: [u64], y: [u64], time: u64, workers: u64) -> Gradient needs { std.tasks.Tasks } {
+    assert time > 0 && x.len() > 0 && x.len()%time == 0 && x.len() == y.len()
+    let rows = x.len()/time
+    let groups = std.num.min(rows,std.num.min(8,workers))
+    if groups < 2 { return gradient(g,p,x,y,time) }
+    let indices = Vec.new<u64>()
+    for i in 0..groups { indices.push(i) }
+    let results = std.tasks.par_map(indices) { i =>
+        let lo = (i*rows/groups)*time
+        let hi = ((i+1)*rows/groups)*time
+        gradient(g,p,x[lo..hi],y[lo..hi],time)
+    }
+    let loss: f32 = 0.0
+    let values = zeros(p.len())
+    let losses = Vec.new<f32>()
+    for i in 0..groups {
+        for v in results[i].rows { losses.push(v) }
+        let fraction = ((i+1)*rows/groups-i*rows/groups).to_f32()/rows.to_f32()
+        loss = loss+results[i].loss*fraction
+        add_scaled(mut values,0,results[i].values,0,p.len(),fraction)
+    }
+    Gradient { loss, values, rows: losses }
+}
+
+struct TrainingState { g: GPT, p: Vec<f32>, opt: AdamW, rng: Random, tok: Tokenizer, average: Vec<f32>, adapter: Option<Adapter> = .None, translation: Option<Translation> = .None }
+
+fn TrainingState.new(size: str, move tok: Tokenizer, memory: bool, seed: u64) -> TrainingState fails { std.Malformed } {
+    if seed == 0 || seed >= 2147483647 { fail std.Malformed { at: seed } }
+    let basic = model(size)?
+    let g = GPT { vocab: tok.vocab(), memory, ..basic }
+    TrainingState { g, tok, average: Vec.new<f32>(), p: g.init(seed), opt: AdamW.new(g.count()), rng: Random { state: seed } }
+}
+
+fn TrainingState.advance(mut state: TrainingState, ids: [u64], rate: f32, workers: u64) -> f32
+    needs { std.tasks.Tasks } fails { std.Malformed } {
+    if ids.len() <= 129 || !std.f32.is_finite(rate) || rate <= 0.0 || rate > 0.1 {
+        fail std.Malformed { at: 0 }
+    }
+    let b = batch(ids,mut state.rng)
+    let grad = parallel_gradient(state.g,state.p,b.x,b.y,128,workers)
+    if !std.f32.is_finite(grad.loss) { fail std.Malformed { at: state.opt.step } }
+    let _ = state.opt.update(mut state.p,grad.values,rate)
+    grad.loss
+}
+
+fn TrainingState.inference(s: TrainingState) -> [f32] {
+    if s.average.is_empty() { s.p.view_of() } else { s.average.view_of() }
+}
+
+fn TrainingState.smooth(mut s: TrainingState, fraction: f32) {
+    assert fraction > 0.0 && fraction <= 1.0
+    if s.average.is_empty() { s.average = s.p.clone() }
+    for i in 0..s.p.len() {
+        s.average[i] = if fraction == 1.0 { s.p[i] } else { s.average[i]+(s.p[i]-s.average[i])*fraction }
+    }
+}

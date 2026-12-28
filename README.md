@@ -4,15 +4,17 @@
 [![License MIT](https://img.shields.io/badge/license-MIT-27785d)](LICENSE)
 [![Blood 0.0.25](https://img.shields.io/badge/Blood-0.0.25-a33143)](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
 
-Train a byte-level GPT from scratch in [Blood](https://github.com/anomalyco/blood). BloodTorch includes an importable CPU library, a command-line trainer and a CUDA backend that generates PTX at runtime. The trainer needs **no Python, PyTorch or dataset download**.
+Train small GPTs in [Blood](https://github.com/anomalyco/blood) on CPU or CUDA. Use the library in your own program, run the command-line trainer or stream requests to a worker that keeps the model and optimizer in memory. **Training needs no Python or PyTorch.**
 
-On one RTX 3090, the 116,544-parameter model processed **2.53 million training tokens/s** in the steady-state benchmark. A separate 1,000-update run took **0.829 s in the training loop** and **2.04 s for the complete command**. It reached 0.290 nats per token on held-out synthetic stories.
+**New in v0.3.0** — train on your own UTF-8 documents, learn BPE merges, enable a memory head, fit adapters and resume training from an optimizer snapshot. The [worker guide](runtime/README.md) includes a complete example. The [changelog](CHANGELOG.md) covers compatibility with v0.2.0.
 
-[Quick start](#quick-start) · [Library example](#use-the-library) · [Benchmark report](GPU.md) · [Configuration](docs/configuration.md) · [Raw results](benchmarks/rtx3090)
+[Quick start](#quick-start) · [Library example](#use-the-library) · [Worker benchmarks](runtime/README.md#worker-benchmark) · [PyTorch comparison](GPU.md) · [Configuration](docs/configuration.md)
 
-![Small GPT minibatch loss fell from 5.560 to 0.293 over 1,000 updates](docs/training.svg)
+## Training on your own data
 
-The chart connects [12 logged training batches](benchmarks/gpu-stories-42.log). The validation set uses different stories drawn from the same templates. This measures how well the model learns a narrow distribution.
+Build the CPU worker after the [quick start](#quick-start) with `pwsh -File runtime/build.ps1`. Send JSON lines on standard input to control each update. A [CUDA library example](runtime/README.md#in-process-cuda-api) shows how to call the GPU directly from Blood.
+
+The v0.3.0 worker measured **2.12 million targets/s** on an RTX 3090 and **64,760 targets/s** on a Ryzen 7 5700X with eight CPU groups, **4.00×** the one-group throughput. This [short benchmark](runtime/README.md#worker-benchmark) includes one request and reply per update on the 116,544-parameter byte model.
 
 ## Quick start
 
@@ -45,6 +47,10 @@ For CPU training, use `.\bloodtorch.exe train small 1000 stories-cpu.bt 42`. Bot
 
 ### What the model learned
 
+![Small GPT minibatch loss fell from 5.560 to 0.293 over 1,000 updates](docs/training.svg)
+
+The chart connects [12 logged training batches](benchmarks/gpu-stories-42.log) from v0.2.0. In this separate experiment, training took 0.829 s and the command took 2.04 s in total. Validation loss reached 0.290 nats per token on different stories drawn from the same templates.
+
 The [1,000-step GPU run](benchmarks/gpu-stories-42.log) produced this sample after a fresh reload.
 
 > Ana was a curious child. Ana had a yellow drum and a red drum. Felix went to the bakery with Oscar. Owen liked the brown ring. Leo told a black book. Zoe was very happy.
@@ -53,7 +59,7 @@ The model picked up sentence structure. It still switches characters and confuse
 
 ## RTX 3090 results
 
-Median milliseconds per full update, lower is faster. Each update trains on 16 sequences of 128 tokens in FP32. All implementations received identical initial weights and batches.
+This **v0.2.0 standalone benchmark** compares the byte trainer with PyTorch. The table shows median milliseconds per full update, lower is faster. Each update trains on 16 sequences of 128 tokens in FP32. All implementations received identical initial weights and batches.
 
 | Model | Parameters | BloodTorch | Python eager | Python graph + fused AdamW | LibTorch graph |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -70,7 +76,7 @@ These results cover one machine and one fixed workload. The [benchmark report](G
 From another Blood 0.0.25 package with Git available, install the CPU library with the package manager.
 
 ```powershell
-blood pkg add github:tribaxat/blood-torch@v0.2.0 --name bloodtorch
+blood pkg add github:tribaxat/blood-torch@v0.3.0 --name bloodtorch
 ```
 
 The [one-step example](examples/one-step/main.blood) is a second package in the [workspace](workspace.blood). It imports `bloodtorch`, trains on the bytes of `ABCD` and checks that the loss on the same sequence decreases. Run it after building with `.\runs\one-step.exe`.
@@ -87,7 +93,7 @@ let grad = g.backward(weights,x,4,pred)
 let norm = optimizer.update(mut weights,grad,0.0001)
 ```
 
-See the [library guide](docs/library.md) for the manifest, tensor layout and checkpoint format. BloodTorch implements the gradients for this GPT architecture. General automatic differentiation, distributed training, mixed precision, optimizer resume and a custom-corpus CLI are outside the current version.
+See the [library guide](docs/library.md) for the manifest, tensor layout and checkpoint format. BloodTorch implements the gradients for this GPT architecture. The session worker supports custom corpora and checkpoint resume. General automatic differentiation, distributed training and mixed precision remain outside this version.
 
 ## Inside the implementation
 

@@ -14,7 +14,7 @@ $dir = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("bloodtorch-" + 
 $old = $env:Path,$env:LIB,$env:INCLUDE,$env:BLOOD_CC,$env:CUDA_VISIBLE_DEVICES
 Push-Location $dir.FullName
 try {
-    foreach ($source in 'package','gpt','attention','kernels','random') {
+    foreach ($source in 'package','gpt','memory','attention','kernels','random') {
         Copy-Item -LiteralPath "$root\$source.blood" -Destination .
     }
     Copy-Item -LiteralPath "$PSScriptRoot\fixture.blood.txt" -Destination main.blood

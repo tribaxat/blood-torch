@@ -24,3 +24,7 @@ jobs:
             throw "Unexpected validation loss $score"
           }
           Write-Output $score
+      - name: Replay a CPU worker update with BPE and memory
+        run: |
+          ./runtime/build.ps1
+          ./verify/resume.ps1

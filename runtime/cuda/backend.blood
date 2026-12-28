@@ -1,0 +1,45 @@
+namespace bloodtorch
+
+bundle TrainingHost = { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks, Cuda }
+struct Backend { trainer: GpuTrainer, teacher: Option<Teacher> = .None }
+
+fn open_backend(s: TrainingState, context: u64, workers: u64) -> Backend needs { TrainingHost } fails { std.Malformed } {
+    Backend { trainer: GpuTrainer.open(s.g,s.p,s.opt,context)? }
+}
+
+fn backend_name() -> str needs { TrainingHost } fails { std.Malformed } { device_name()? }
+
+fn Backend.learn(mut engine: Backend, mut s: TrainingState, b: Batch, rate: f32, decay: f32, mut losses: [f32]) -> f32
+    needs { TrainingHost } fails { std.Malformed } {
+    let loss = engine.trainer.update(b,rate,decay,false,mut losses)?
+    s.opt.step = engine.trainer.step
+    loss
+}
+
+fn Backend.download(engine: Backend, mut s: TrainingState) needs { TrainingHost } fails { std.Malformed } {
+    engine.trainer.download(mut s.p,mut s.opt)?
+}
+
+fn Backend.restore(mut engine: Backend, s: TrainingState) needs { TrainingHost } fails { std.Malformed } {
+    engine.trainer.restore(s.p,s.opt)?
+}
+
+fn Backend.close(engine: Backend) needs { TrainingHost } fails { std.Malformed } {
+    if engine.teacher is .Some(t) { t.d.close()? }
+    engine.trainer.close()?
+}
+
+fn kl_step(mut j: Job, rate: f32) -> f32 needs { TrainingHost } fails { std.Malformed } {
+    if j.backend.teacher is .None { j.backend.teacher = .Some(Teacher.open(j.state.g,j.teacher)?) }
+    let b = lab_batch(j.rehearsal,mut j.mt)
+    if j.backend.teacher is .Some(t) { t.target(j.backend.trainer,b)? }
+    let rows = zeros(16)
+    let loss = j.backend.trainer.update(b,rate,0.1,true,mut rows)?
+    j.state.opt.step = j.backend.trainer.step
+    loss
+}
+
+pub fn main() fails { std.Malformed, std.json.Bad, std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Cuda } { serve()? }
+}
+fn Backend.weights(engine: Backend, mut s: TrainingState) needs { TrainingHost } fails { std.Malformed } { engine.trainer.d.get(0,mut s.p)? }

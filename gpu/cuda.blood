@@ -7,6 +7,7 @@ extern service Cuda {
     fn retain(@ptr mut ctx: [u64], device: i32) -> i32 = "cuDevicePrimaryCtxRetain"
     fn current(ctx: u64) -> i32 = "cuCtxSetCurrent"
     fn release(device: i32) -> i32 = "cuDevicePrimaryCtxRelease_v2"
+    fn copy(dst: u64, src: u64, bytes: u64) -> i32 = "cuMemcpyDtoD_v2"
     fn upload(dst: u64, @ptr src: [f32], size: u64) -> i32 = "cuMemcpyHtoD_v2"
     fn download(@ptr mut dst: [f32], src: u64, size: u64) -> i32 = "cuMemcpyDtoH_v2"
     fn clear(dst: u64, value: u32, count: u64, stream: u64) -> i32 = "cuMemsetD32Async"

@@ -1,0 +1,66 @@
+namespace bloodtorch
+
+bundle TrainingHost = { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks }
+struct Backend { workers: u64, context: u64 }
+
+fn open_backend(s: TrainingState, context: u64, workers: u64) -> Backend needs { TrainingHost } fails { std.Malformed } {
+    Backend { workers, context }
+}
+
+fn backend_name() -> str needs { TrainingHost } fails { std.Malformed } { "cpu" }
+
+fn Backend.learn(mut engine: Backend, mut s: TrainingState, b: Batch, rate: f32, decay: f32, mut losses: [f32]) -> f32
+    needs { TrainingHost } fails { std.Malformed } {
+    let grad = parallel_gradient(s.g,s.p,b.x,b.y,engine.context,engine.workers)
+    if !std.f32.is_finite(grad.loss) { fail std.Malformed { at: s.opt.step } }
+    let _ = s.opt.apply(mut s.p,grad.values,rate,0.95,decay,true)
+    for i in 0..losses.len() { losses[i] = grad.rows[i] }
+    grad.loss
+}
+
+fn Backend.download(engine: Backend, mut s: TrainingState) needs { TrainingHost } fails { std.Malformed } {}
+fn Backend.restore(mut engine: Backend, s: TrainingState) needs { TrainingHost } fails { std.Malformed } {}
+fn Backend.close(engine: Backend) needs { TrainingHost } fails { std.Malformed } {}
+
+pub fn main() fails { std.Malformed, std.json.Bad, std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } { serve()? }
+}
+// Distill on the frozen base distribution for replay batches. This path
+// reduces sub-batch means once, prior to the single clipped Adam update.
+fn kl_step(mut j: Job, rate: f32) -> f32 needs { TrainingHost } fails { std.Malformed } {
+    j.backend.download(mut j.state)?
+    let b = lab_batch(j.rehearsal,mut j.mt)
+    let g = j.state.g
+    let groups: [u64;8] = [0,1,2,3,4,5,6,7]
+    let params = j.state.p.view_of()
+    let teacher = j.teacher.view_of()
+    let chunks = std.tasks.par_map(groups) { i =>
+        let ids = b.x[(256*i)..(256*i+256)]
+        let pred = g.forward(params,ids,128)
+        let goal = g.forward(teacher,ids,128)
+        let loss: f32 = 0.0
+        for r in 0..256 {
+            let offset = r*g.vocab
+            let _ = softmax(mut pred.logits,offset,g.vocab)
+            let _ = softmax(mut goal.logits,offset,g.vocab)
+            for pos in offset..(offset+g.vocab) {
+                let p = pred.logits[pos]
+                let q = goal.logits[pos]
+                loss = loss+q*(std.f32.ln(std.f32.max(q,1e-30))-std.f32.ln(std.f32.max(p,1e-30)))
+                pred.logits[pos] = (p-q)/2048.0
+            }
+        }
+        (loss/2048.0,g.backward(params,ids,128,pred))
+    }
+    let total: f32 = 0.0
+    let grad = zeros(g.count())
+    for part in chunks {
+        total = total+part.0
+        add(mut grad,part.1)
+    }
+    if !std.f32.is_finite(total) { fail std.Malformed { at: 0 } }
+    let _ = j.state.opt.apply(mut j.state.p,grad,rate,0.95,0.1,true)
+    j.backend.restore(j.state)?
+    total
+}
+fn Backend.weights(engine: Backend, mut s: TrainingState) needs { TrainingHost } fails { std.Malformed } {}

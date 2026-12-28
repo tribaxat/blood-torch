@@ -1,0 +1,132 @@
+namespace bloodtorch
+
+// Frozen-backbone residual readout. The first two factors are [4,width]
+// and [vocab,4]. Story recall additionally stores [vocab,4] keys and gains.
+@derive(std.Json)
+struct Adapter { width: u64, vocab: u64, recall: bool, factors: Vec<f32> }
+
+fn Adapter.new(g: GPT, recall: bool, seed: u64) -> Adapter {
+    let keys = 4*(g.width+g.vocab)
+    let n = if recall { keys+5*g.vocab } else { keys }
+    let f = zeros(n)
+    let rng = Random { state: seed }
+    let bound: f32 = 1.0/std.f32.sqrt(g.width.to_f32())
+    for i in 0..(4*g.width) { f[i] = (2.0*rng.uniform()-1.0)*bound }
+    if recall { normal(mut f,keys,4*g.vocab,1.0,mut rng) }
+    Adapter { width: g.width, vocab: g.vocab, recall, factors: f }
+}
+
+priv fn dot4(x: [f32], i: u64, y: [f32], j: u64) -> f32 {
+    x[i]*y[j]+x[i+1]*y[j+1]+x[i+2]*y[j+2]+x[i+3]*y[j+3]
+}
+
+priv fn associations(a: Adapter, ids: [u64], time: u64) -> (Vec<f32>,Vec<f32>,Vec<f32>) {
+    let offset = 4*(a.width+a.vocab)
+    let unit = zeros(4*ids.len())
+    let inv = zeros(ids.len())
+    let probs = zeros(time*ids.len())
+    for i in 0..ids.len() {
+        let key = offset+4*ids[i]
+        let norm = std.f32.sqrt(dot4(a.factors,key,a.factors,key))
+        inv[i] = 1.0/std.f32.max(norm,0.000000000001)
+        for k in 0..4 { unit[4*i+k] = a.factors[key+k]*inv[i] }
+        let t = i%time
+        if t == 0 { continue }
+        for j in 0..t { probs[i*time+j] = 20.0*dot4(unit,4*i,unit,4*(i-t+j)) }
+        let _ = softmax(mut probs,i*time,t)
+    }
+    (unit,inv,probs)
+}
+
+fn Adapter.apply(a: Adapter, ids: [u64], time: u64, h: [f32], mut logits: [f32]) {
+    let down = project(h,a.factors,Dense { inputs: a.width, outputs: 4, offset: 0, bias: false })
+    for r in 0..ids.len() {
+        for j in 0..a.vocab {
+            let pos = r*a.vocab+j
+            logits[pos] = logits[pos]+dot4(down,r*4,a.factors,4*(a.width+j))
+        }
+    }
+    if a.recall {
+        let c = associations(a,ids,time)
+        let gains = 4*a.width+8*a.vocab
+        for r in 0..ids.len() {
+            let t = r%time
+            for j in 0..t {
+                let pos = r*a.vocab+ids[r-t+j+1]
+                logits[pos] = logits[pos]+16.0*a.factors[gains+ids[r]]*c.2[r*time+j]
+            }
+        }
+    }
+}
+
+fn Adapter.backward(a: Adapter, ids: [u64], time: u64, h: [f32], dy: [f32]) -> Vec<f32> {
+    let grad = zeros(a.factors.len())
+    let d = Dense { inputs: a.width, outputs: 4, offset: 0, bias: false }
+    let down = project(h,a.factors,d)
+    let dd = zeros(down.len())
+    for i in 0..ids.len() {
+        for j in 0..a.vocab {
+            let g = dy[i*a.vocab+j]
+            for k in 0..4 {
+                let at = 4*(a.width+j)+k
+                grad[at] = grad[at]+g*down[4*i+k]
+                dd[4*i+k] = dd[4*i+k]+g*a.factors[at]
+            }
+        }
+    }
+    for i in 0..ids.len() {
+        for k in 0..4 { add_scaled(mut grad,k*a.width,h,i*a.width,a.width,dd[4*i+k]) }
+    }
+    if a.recall {
+        let c = associations(a,ids,time)
+        let keys = 4*(a.width+a.vocab)
+        let gains = keys+4*a.vocab
+        let du = zeros(ids.len()*4)
+        for i in 0..ids.len() {
+            let t = i%time
+            let mean: f32 = 0.0
+            for j in 0..t {
+                mean = mean+c.2[i*time+j]*dy[i*a.vocab+ids[i-t+j+1]]
+            }
+            let gain = gains+ids[i]
+            grad[gain] = grad[gain]+16.0*mean
+            for j in 0..t {
+                let prev = i-t+j
+                let delta = 320.0*a.factors[gain]*c.2[i*time+j]*(dy[i*a.vocab+ids[prev+1]]-mean)
+                for k in 0..4 {
+                    du[i*4+k] = du[i*4+k]+delta*c.0[prev*4+k]
+                    du[prev*4+k] = du[prev*4+k]+delta*c.0[i*4+k]
+                }
+            }
+        }
+        for i in 0..ids.len() {
+            let proj = if c.1[i] < 1000000000000.0 { dot4(du,4*i,c.0,4*i) } else { 0.0 }
+            for k in 0..4 {
+                let at = keys+ids[i]*4+k
+                grad[at] = grad[at]+(du[4*i+k]-proj*c.0[4*i+k])*c.1[i]
+            }
+        }
+    }
+    grad
+}
+
+// Per-target weights support masked padding and extra answer-span loss.
+// A masked target need not index the vocabulary.
+fn weighted_loss(mut logits: [f32], y: [u64], weights: [f32], vocab: u64) -> f32 {
+    assert y.len() == weights.len() && logits.len() == y.len()*vocab
+    let loss: f64 = 0.0
+    for i in 0..y.len() {
+        let offset = i*vocab
+        if weights[i] == 0.0 {
+            for j in 0..vocab { logits[offset+j] = 0.0 }
+            continue
+        }
+        assert y[i] < vocab
+        let gold = logits[offset+y[i]]
+        let z = softmax(mut logits,offset,vocab)
+        loss = loss+((z-gold)*weights[i]).to_f64()
+        logits[offset+y[i]] = logits[offset+y[i]]-1.0
+        for j in 0..vocab { logits[offset+j] = logits[offset+j]*weights[i] }
+    }
+    loss.to_f32()
+}

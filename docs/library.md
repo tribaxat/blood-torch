@@ -7,11 +7,11 @@ The package name is `bloodtorch`. [The consumer package](../examples/one-step/pa
 From an existing Blood 0.0.25 package with Git installed, run the following commands.
 
 ```powershell
-blood pkg add github:tribaxat/blood-torch@v0.2.0 --name bloodtorch
+blood pkg add github:tribaxat/blood-torch@v0.3.0 --name bloodtorch
 blood check
 ```
 
-Commit the generated `package.lock` to keep the resolved revision pinned. The library requires no host capability grants. The CPU CLI lives in [its own workspace member](../cli/main.blood), so it does not grant file or console access to the library. The CUDA trainer is a separate executable.
+Commit the generated `package.lock` to keep the resolved revision pinned. The basic CPU example requires no host capability grants. The CPU CLI lives in [its own workspace member](../cli/main.blood). For direct GPU calls, use the [CUDA consumer example](../runtime/README.md#in-process-cuda-api). The [worker protocol](../runtime/README.md#session-protocol) supports applications written in other languages.
 
 ## Local dependency
 
@@ -33,7 +33,7 @@ Package {
 
 For an exact copy of the tested layout, clone this repository and add a sibling of `examples/one-step` to its root workspace. Use the same dependency path as the included example. Build from the workspace root with the Blood 0.0.25 toolchain and the compiler environment in [build.ps1](../build.ps1).
 
-## Training contract
+## Byte-model training contract
 
 1. Call `bloodtorch.model(size)?` for `small`, `medium` or `large`. Call `g.init(seed)` once with an integer from 1 through 2,147,483,646. Keep one `bloodtorch.AdamW.new(g.count())` per training run.
 2. Pack each batch as a flat row-major array of unsigned 64-bit token IDs. For B sequences of T tokens, both arrays have B times T elements. T must be 1 through 128. IDs 0 through 255 represent bytes and 256 marks the beginning of each document. Shift the target array one token ahead within each sampled window.
@@ -42,6 +42,8 @@ For an exact copy of the tested layout, clone this repository and add a sibling 
 5. `optimizer.update(mut weights, grad, rate)` returns the gradient norm before clipping. It updates the moments and weights. The tiny example uses 0.0001 for one microbatch. The CLI uses 0.003 for its 2,048-target batches.
 
 Use `bloodtorch.objective(g, weights, x, y, T)` for loss alone. The low-level SIMD primitives assume widths divisible by eight and the attention kernels assume 32 channels per head. Use the supported model constructors. The CUDA executable has its own fixed-size graph and a separate build.
+
+For longer contexts, BPE and learned memory, see the [session settings](../runtime/README.md#session-protocol). To continue optimization, save a [resumable snapshot](../runtime/README.md#files-and-recovery) with `resume` set to `true`. Keep the input documents and external sampling state separately.
 
 ## BT01 file format
 

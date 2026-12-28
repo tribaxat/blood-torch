@@ -1,0 +1,122 @@
+namespace bloodtorch
+
+// Packed Witten-Bell suffix predictor. The longest suffix consumes mass
+// first. Unused mass backs off to the neural distribution.
+const ROWS: u64 = 8263
+fn unpack_index(data: [u8], vocab: u64) -> Vec<u64> fails { std.Malformed } {
+    if data.len()%4 != 0 || data.len() < ROWS*4 || data.len() > (ROWS+340000)*4 || vocab > 2048 {
+        fail std.Malformed { at: 0 }
+    }
+    let w = Vec.new<u64>()
+    for i in 0..(data.len()/4) { w.push(std.bytes.load_u32_le(data,4*i).to_u64()) }
+    let crc = std.hash.crc32_from(std.hash.crc32(data[0..20]),data[24..data.len()])
+    if w[0] != 1 || w[1] != vocab || w[2] > 12 || w[3] == 0 || w[3] > 100000 || w[4] > 1000 ||
+        w[5] != crc.to_u64() || w[70] != 0 || w[ROWS-1] != w.len()-ROWS { fail std.Malformed { at: 1 } }
+    let mask: u64 = if vocab > 1024 { 2048 } else { 1024 }
+    for i in 71..ROWS {
+        if w[i] < w[i-1] || w[i] > w.len()-ROWS { fail std.Malformed { at: i } }
+        for j in w[i-1]..w[i] {
+            let v = w[ROWS+j]
+            if v%64 == 0 || (v/64)%mask >= vocab || (j > w[i-1] && w[ROWS+j-1]/64 >= v/64) {
+                fail std.Malformed { at: j }
+            }
+        }
+    }
+    w
+}
+
+priv fn lower_bound(w: [u64], bucket: u64, target: u64) -> u64 {
+    let lo = ROWS+w[70+bucket]
+    let hi = ROWS+w[71+bucket]
+    while lo < hi {
+        let mid = (lo+hi)/2
+        if w[mid] < target { lo = mid+1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn suffix_mass(w: [u64], row: [u64], mut votes: [f32]) -> f32 {
+    let mask: u64 = if w[1] > 1024 { 2048 } else { 1024 }
+    let depth = std.num.min(row.len(),w[2])
+    let hash = Vec.new<u64>()
+    let key: u64 = 0
+    for i in 0..depth {
+        key = key.wrapping_mul(11400714819323198485).wrapping_add(row[row.len()-1-i]+1)
+        let h = (key ^ (key >> 33)).wrapping_mul(0x91ab27d9736bbc3f)
+        hash.push(if mask == 1024 { h >> 35 } else { h >> 36 })
+    }
+    let remain: f32 = 1.0
+    for i in 0..depth {
+        let code = hash[depth-1-i]*(mask*64)
+        let bucket = code >> 32
+        let target = code%4294967296
+        let start = lower_bound(w,bucket,target)
+        let end = lower_bound(w,bucket,target+mask*64)
+        if start == end { continue }
+        let total: u64 = 0
+        for j in start..end { total = total+w[6+w[j]%64] }
+        let escape = (w[3].to_f32()/1000.0)*std.f32.pow((end-start).to_f32(),1.75)
+        let scale = remain/(total.to_f32()+escape)
+        for j in start..end {
+            let tok = (w[j]/64)%mask
+            votes[tok] = votes[tok]+scale*w[6+w[j]%64].to_f32()
+        }
+        remain = scale*escape
+    }
+    remain
+}
+
+priv fn local_mass(row: [u64], mut votes: [f32]) -> f32 {
+    let n = row.len()
+    if n < 3 { return 1.0 }
+    let max_len = std.num.min(n-1,8)
+    let remain: f32 = 1.0
+    for k in 0..(max_len-1) {
+        let length = max_len-k
+        let counts = Map.new<u64,u64>()
+        let total: u64 = 0
+        for end in length..n {
+            let equal = for j in 1..=length {
+                if row[end-j] != row[n-j] { break false }
+            } else { true }
+            if equal {
+                let tok = row[end]
+                let count = counts.get(tok) ?? 0
+                counts.insert(tok,count+1)
+                total = total+1
+            }
+        }
+        if total > 0 {
+            let scale = remain/(total+counts.len()).to_f32()
+            for id in counts.keys_view() { votes[id] = votes[id]+scale*(counts.get(id) ?? 0).to_f32() }
+            remain = counts.len().to_f32()*scale
+        }
+    }
+    remain
+}
+
+fn combine_index(index: [u64], ids: [u64], time: u64, mut logits: [f32]) {
+    if index.len() == 0 || index[2] == 0 { return }
+    let vocab = index[1]
+    let mix = index[4].to_f32()/1000.0
+    let odds: f32 = 0.0
+    for i in 0..ids.len() {
+        if i%time == 0 { odds = 0.0 }
+        let row = ids[(i-i%time)..(i+1)]
+        let mass = zeros(vocab)
+        let local = zeros(vocab)
+        let factor = suffix_mass(index,row,mut mass)
+        let backoff = local_mass(row,mut local)
+        let gate: f32 = 1.0/(1.0+std.f32.exp(-odds))
+        let _ = softmax(mut logits,i*vocab,vocab)
+        for j in 0..vocab {
+            let p = logits[i*vocab+j]
+            let q = p+mix*(mass[j]+(factor-1.0)*p)
+            if i%time+1 < time && j == ids[i+1] {
+                odds = odds+(std.f32.ln(std.f32.max(q,1e-30))-std.f32.ln(std.f32.max(p,1e-30)))
+            }
+            let base = p+gate*(q-p)
+            logits[i*vocab+j] = std.f32.ln(std.f32.max(1e-30,base*(0.7+0.3*backoff)+0.3*local[j]))
+        }
+    }
+}

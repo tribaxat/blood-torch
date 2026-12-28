@@ -159,7 +159,7 @@ fn times_in_place(mut plan: Plan, x: u64, y: u64, count: u64) {
     op.finish(mut plan,count)
 }
 
-fn optimize(mut plan: Plan, count: u64, dp: u64, coeff: u64, norm: u64) {
+fn optimize(mut plan: Plan, count: u64, dp: u64, coeff: u64, norm: u64) -> (u64,u64) {
     let m = plan.reserve(count)
     let v = plan.reserve(count)
     plan.clear(norm,1)
@@ -197,8 +197,13 @@ fn optimize(mut plan: Plan, count: u64, dp: u64, coeff: u64, norm: u64) {
     let eps = op.plus(root,"0.00000001")
     let delta = op.emit("f","div.rn.f32","$mh, $eps")
     let weight = op.read(0,"%i")
-    let decayed = op.mul(weight,"0.99985")
-    let updated = op.mad(delta,"-0.003",decayed)
+    let rate = op.read(coeff+2,"0")
+    let negative_decay = op.read(coeff+3,"0")
+    let decay = op.mad(rate,negative_decay,"1.0")
+    let neg_rate = op.emit("f","neg.f32",rate)
+    let decayed = op.mul(weight,decay)
+    let updated = op.mad(delta,neg_rate,decayed)
     op.store(0,"%i",updated)
     op.finish(mut plan,count)
+    (m,v)
 }

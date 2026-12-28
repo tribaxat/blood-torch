@@ -1,0 +1,83 @@
+namespace bloodtorch
+
+@derive(Copy)
+struct RecallCache { q: u64 = 0, k: u64 = 0, gain: u64 = 0, probs: u64 = 0 }
+
+// Return the flat logit index for token x[j+1] in prediction row i.
+// The strict triangular mask excludes j >= i, including the first row.
+priv fn vote_index(mut op: Kernel, ctx: u64, ids: u64, vocab: u64) -> str {
+    let i = op.idx("div.u32","%i",ctx)
+    let t = op.idx("rem.u32",i,ctx)
+    let j = op.idx("rem.u32","%i",ctx)
+    op.line("setp.ge.u32 %skip, $j, $t")
+    op.line("@%skip ret")
+    let start = op.emit("r","sub.u32","$i, $t")
+    let prev = op.emit("r","add.u32","$start, $j")
+    let tok = op.read(ids+1,prev)
+    let word = op.emit("r","cvt.rzi.u32.f32",tok)
+    op.emit("r","mad.lo.u32","$i, $vocab, $word")
+}
+
+fn gpu_memory(mut plan: Plan, g: GPT, ctx: u64, h: u64, ids: u64, logits: u64) -> RecallCache {
+    let base = g.memory_offset()
+    let q = dense(mut plan,h,Dense { inputs: g.width, outputs: 8, offset: base, bias: false },0)
+    let k = dense(mut plan,h,Dense { inputs: g.width, outputs: 8, offset: base+8*g.width, bias: false },0)
+    let gain = dense(mut plan,h,Dense { inputs: g.width, outputs: 1, offset: base+16*g.width, bias: false },0)
+    let a = plan.reserve(N*ctx)
+    plan.mm(Matmul { a: q,b: k,c: a,m: ctx,n: ctx,k: 8,tb: true,batch: N/ctx,scale: 0.35355339059 })
+    probabilities(mut plan,a,N,0,0,ctx,true)
+    let activation_op = Kernel {}
+    let v = activation_op.read(gain,"%i")
+    let t = activation_op.emit("f","tanh.approx.f32",v)
+    activation_op.store(gain,"%i",t)
+    activation_op.finish(mut plan,N)
+    let op = Kernel {}
+    let dest = vote_index(mut op,ctx,ids,g.vocab)
+    let row = op.idx("div.u32","%i",ctx)
+    let factor = op.read(gain,row)
+    let prob = op.read(a,"%i")
+    let amount = op.mul(factor,prob)
+    let delta = op.mul(amount,"8.0")
+    op.sum_into(logits,dest,delta)
+    op.finish(mut plan,N*ctx)
+    RecallCache { q,k,gain,probs: a }
+}
+
+fn gpu_memory_back(mut plan: Plan, g: GPT, ctx: u64, c: RecallCache, ids: u64, h: u64, dy: u64, dp: u64, dh: u64) {
+    let dg = plan.reserve(N)
+    let ds = plan.reserve(N*ctx)
+    plan.clear(dg,N)
+    plan.clear(ds,N*ctx)
+    let op = Kernel {}
+    let src = vote_index(mut op,ctx,ids,g.vocab)
+    let row = op.idx("div.u32","%i",ctx)
+    let grad = op.read(dy,src)
+    let scaled = op.mul(grad,"8.0")
+    let factor = op.read(c.gain,row)
+    let prob = op.read(c.probs,"%i")
+    let da = op.mul(factor,scaled)
+    op.store(ds,"%i",da)
+    let corr = op.mad(factor,factor,"-1.0")
+    let deriv = op.emit("f","neg.f32",corr)
+    let weighted = op.mul(scaled,prob)
+    let delta = op.mul(weighted,deriv)
+    op.sum_into(dg,row,delta)
+    op.finish(mut plan,N*ctx)
+    softmax_back(mut plan,ctx,c.probs,ds,N)
+    let dq = plan.reserve(N*8)
+    let dk = plan.reserve(N*8)
+    plan.mm(Matmul { a: ds,b: c.k,c: dq,m: ctx,n: 8,k: ctx,batch: N/ctx,scale: 0.35355339059 })
+    plan.mm(Matmul { a: ds,b: c.q,c: dk,m: ctx,n: 8,k: ctx,batch: N/ctx,scale: 0.35355339059,ta: true })
+    let base = g.memory_offset()
+    let hq = dense_back(mut plan,h,Dense { inputs: g.width, outputs: 8, offset: base, bias: false },dq,dp)
+    let hk = dense_back(mut plan,h,Dense { inputs: g.width, outputs: 8, offset: base+8*g.width, bias: false },dk,dp)
+    let hg = dense_back(mut plan,h,Dense { inputs: g.width, outputs: 1, offset: base+16*g.width, bias: false },dg,dp)
+    let out = Kernel {}
+    let sum = out.read(dh,"%i")
+    for x in [hq,hk,hg] {
+        let val = out.read(x,"%i")
+        sum = out.plus(sum,val)
+    }
+    out.store(dh,"%i",sum)
+    out.finish(mut plan,N*g.width)
+}

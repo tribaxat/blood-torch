@@ -1,0 +1,98 @@
+namespace bloodtorch
+
+@derive(std.Json)
+struct Answer { prompt: str, answer: str }
+struct TeachingBatch { x: Vec<u64>, y: Vec<u64>, weights: Vec<f32>, time: u64, count: u64 }
+
+fn teaching_batch(tok: Tokenizer, rows: [Answer]) -> TeachingBatch fails { std.Malformed } {
+    if rows.is_empty() || rows.len() > 8 { fail std.Malformed { at: 0 } }
+    let sequences = Vec.new<Vec<u64>>()
+    let begins = Vec.new<u64>()
+    let time: u64 = 0
+    let count: u64 = 0
+    for row in rows {
+        let prompt = tok.documents([row.prompt.clone()])
+        let answer = tok.encode(" ${row.answer}.")
+        if answer.len() > 128 { fail std.Malformed { at: answer.len() } }
+        let n = std.num.min(prompt.len(),129-answer.len())
+        let data = prompt.slice(prompt.len()-n,prompt.len())
+        for id in answer { data.push(id) }
+        time = std.num.max(time,data.len()-1)
+        count = count+answer.len()
+        sequences.push(move data)
+        begins.push(n-1)
+    }
+    let x = Vec.filled<u64>(time*rows.len(),256)
+    let y = x.clone()
+    let weights = zeros(x.len())
+    for i in 0..rows.len() {
+        for j in 0..(sequences[i].len()-1) {
+            x[i*time+j] = sequences[i][j]
+            y[i*time+j] = sequences[i][j+1]
+            if j >= begins[i] { weights[i*time+j] = 1.0/count.to_f32() }
+        }
+    }
+    TeachingBatch { x,y,weights,time,count }
+}
+
+fn quiz(s: TrainingState, index: [u64], rows: [Answer]) -> str fails { std.Malformed } {
+    let b = teaching_batch(s.tok,rows)?
+    let pred = s.g.forward(s.p,b.x,b.time)
+    readout(s,index,b.x,b.time,mut pred)
+    let correct = Vec.filled<bool>(rows.len(),true)
+    let total: f64 = 0.0
+    for i in 0..b.y.len() {
+        if b.weights[i] == 0.0 { continue }
+        let pos = i*s.g.vocab
+        let best = most_likely(pred.logits[pos..(pos+s.g.vocab)])
+        if best != b.y[i] { correct[i/b.time] = false }
+        let gold = pred.logits[pos+b.y[i]]
+        let z = softmax(mut pred.logits,pos,s.g.vocab)
+        total = total+(z-gold).to_f64()
+    }
+    if !std.f64.is_finite(total) { fail std.Malformed { at: 0 } }
+    "{\"correct\":${std.json.encode(correct)},\"nats\":$total,\"count\":${b.count}}"
+}
+
+// A temporary low-rank update to the final attention projection. Only the
+// factors have optimizer state. A fresh inference tensor receives B @ A.
+fn folded(g: GPT, base: [f32], factors: [f32]) -> Vec<f32> {
+    let out = base.to_vec()
+    let at = g.block(g.layers-1).out.offset
+    for i in 0..g.width {
+        for j in 0..4 {
+            add_scaled(mut out,at+i*g.width,factors,j*g.width,g.width,factors[g.width*4+4*i+j])
+        }
+    }
+    out
+}
+
+fn train_projection(s: TrainingState, batches: [Vec<Answer>], seed: u64) -> Vec<f32> fails { std.Malformed } {
+    if batches.len() != 8 || seed == 0 || seed >= 2147483647 { fail std.Malformed { at: 0 } }
+    let g = s.g
+    let w = g.width
+    let at = g.block(g.layers-1).out.offset
+    let factors = zeros(8*w)
+    let rng = Random { state: seed }
+    for i in 0..(4*w) { factors[i] = (2.0*rng.uniform()-1.0)/std.f32.sqrt(w.to_f32()) }
+    let opt = AdamW.new(factors.len())
+    for rows in batches {
+        if rows.len() != 8 { fail std.Malformed { at: rows.len() } }
+        let b = teaching_batch(s.tok,rows)?
+        let p = folded(g,s.p,factors)
+        let pred = g.forward(p,b.x,b.time)
+        let loss = weighted_loss(mut pred.logits,b.y,b.weights,g.vocab)
+        if !std.f32.is_finite(loss) { fail std.Malformed { at: 0 } }
+        let dw = g.backward(p,b.x,b.time,pred)
+        let df = zeros(8*w)
+        for i in 0..w {
+            for j in 0..4 {
+                let pos = w*4+4*i+j
+                df[pos] = dot(dw,at+i*w,factors,j*w,w)
+                add_scaled(mut df,j*w,dw,at+i*w,w,factors[pos])
+            }
+        }
+        let _ = opt.apply(mut factors,df,0.008,0.999,0.01,true)
+    }
+    folded(g,s.p,factors)
+}

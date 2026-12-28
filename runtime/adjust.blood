@@ -1,0 +1,181 @@
+namespace bloodtorch
+
+fn readout(s: TrainingState, index: [u64], ids: [u64], time: u64, mut pred: Prediction) {
+    combine_index(index,ids,time,mut pred.logits)
+    if s.translation is .Some(t) { t.apply(s.g,s.p,ids,time,mut pred.logits) }
+    if s.adapter is .Some(a) { a.apply(ids,time,pred.last.y,mut pred.logits) }
+}
+
+@derive(std.Json)
+struct Lesson { ids: Vec<u64>, start: u64, length: u64 }
+
+priv fn lesson_rows(items: [Lesson], chosen: [u64]) -> (Batch,Vec<f32>,u64) {
+    let t: u64 = 0
+    let n: u64 = 0
+    for i in chosen {
+        let length = items[i].ids.len()-1
+        t = std.num.max(t,length)
+        n = n+length
+    }
+    let x = Vec.filled<u64>(t*chosen.len(),256)
+    let y = x.clone()
+    let weights = zeros(x.len())
+    for r in 0..chosen.len() {
+        let i = chosen[r]
+        for j in 0..(items[i].ids.len()-1) {
+            x[r*t+j] = items[i].ids[j]
+            y[r*t+j] = items[i].ids[j+1]
+            weights[r*t+j] = 1.0/n.to_f32()
+            if j >= items[i].start && j < items[i].start+items[i].length {
+                weights[r*t+j] = weights[r*t+j]+1.0/(items[i].length*chosen.len()).to_f32()
+            }
+        }
+    }
+    (Batch { x,y }, weights,t)
+}
+
+fn adjust(mut s: TrainingState, index: [u64], req: std.json.Cursor, op: str) -> str
+    needs { TrainingHost } fails { std.Malformed, std.sys.IoError, std.json.Bad } {
+    if op == "clear_adapter" {
+        s.translation = .None
+        s.adapter = .None
+        return "{}"
+    }
+    if op == "save_adapter" {
+        if s.translation is .Some(t) {
+            let fd = std.sys.Fs.open(req.field("path")?.as_str()?,.CreateNew)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.Fs.write_all(fd,t.pack())?
+            return "{}"
+        }
+        let .Some(a) = s.adapter else { fail std.Malformed { at: 0 } }
+        let bytes = std.json.encode(a)
+        let fd = std.sys.Fs.open(req.field("path")?.as_str()?,.CreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd,bytes)?
+        return "{}"
+    }
+    if op == "load_adapter" {
+        let data = std.sys.Fs.read_regular_bounded_nofollow(req.field("path")?.as_str()?,67108864)?
+        if data.len() >= 8 && std.bytes.load_u32_le(data.view_of(),0) == 0x31415442 {
+            s.translation = .Some(Translation.load(s.g,s.p,data.view_of())?)
+            return "{}"
+        }
+        let a = std.json.decode_bytes<Adapter>(data.view_of())?
+        let n = 4*(s.g.width+s.g.vocab)+(if a.recall { 5*s.g.vocab } else { 0 })
+        if a.width != s.g.width || a.vocab != s.g.vocab || a.factors.len() != n { fail std.Malformed { at: 0 } }
+        for x in a.factors { if !std.f32.is_finite(x) { fail std.Malformed { at: 0 } } }
+        s.adapter = .Some(move a)
+        return "{}"
+    }
+    let steps = req.u64_or("steps",24)?
+    let rate = req.f64_or("rate",0.008)?.to_f32()
+    let seed = req.u64_or("seed",123)?
+    let recall = req.bool_or("recall",false)?
+    if steps == 0 || steps > 10000 || seed == 0 || seed >= 2147483647 || rate <= 0.0 || rate > 0.1 { fail std.Malformed { at: 0 } }
+    if req.bool_or("translation",false)? {
+        let value = train_translation(mut s,req.field("docs")?.decode<Vec<str>>()?,rate,steps)?
+        return "{\"steps\":$steps,\"loss\":$value}"
+    }
+    let ids = s.tok.documents(req.field("docs")?.decode<Vec<str>>()?)
+    let items = if recall { req.field("lessons")?.decode<Vec<Lesson>>()? } else { Vec.new<Lesson>() }
+    if ids.len() < 130 || (recall && items.len() < 16) { fail std.Malformed { at: 0 } }
+    for item in items {
+        if item.ids.len() > 129 || item.length == 0 || item.start >= 128 || item.length > 128 ||
+            item.start+item.length >= item.ids.len() { fail std.Malformed { at: 0 } }
+        for tok in item.ids { if tok >= s.g.vocab { fail std.Malformed { at: tok } } }
+    }
+    let a = if s.adapter is .Some(existing) && existing.recall == recall {
+        existing.clone()
+    } else { Adapter.new(s.g,recall,seed) }
+    let opt = AdamW.new(a.factors.len())
+    let rng = Random { state: seed }
+    let loss: f32 = 0.0
+    for _ in 0..steps {
+        let data = if recall {
+            let chosen = Vec.new<u64>()
+            while chosen.len() < 16 {
+                let i = rng.draw(items.len())
+                if !chosen.contains(i) { chosen.push(i) }
+            }
+            lesson_rows(items,chosen)
+        } else { (batch(ids,mut rng),Vec.filled<f32>(2048,0.00048828125),128u64) }
+        let pred = s.g.forward(s.p,data.0.x,data.2)
+        combine_index(index,data.0.x,data.2,mut pred.logits)
+        a.apply(data.0.x,data.2,pred.last.y,mut pred.logits)
+        loss = weighted_loss(mut pred.logits,data.0.y,data.1,s.g.vocab)
+        if !std.f32.is_finite(loss) { fail std.Malformed { at: opt.step } }
+        let grad = a.backward(data.0.x,data.2,pred.last.y,pred.logits)
+        let _ = opt.apply(mut a.factors,grad,rate,0.999,0.01,false)
+    }
+    s.adapter = .Some(move a)
+    "{\"steps\":$steps,\"loss\":$loss}"
+}
+
+fn fit(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost } fails { std.json.Bad, std.Malformed } {
+    let steps = req.field("steps")?.as_u64()?
+    let chunk = req.u64_or("chunk",50)?
+    let peak = req.field("rate")?.as_f64()?.to_f32()
+    if steps == 0 || steps > 1000000 || chunk == 0 || chunk > 1000 || !(peak > 0.0 && peak <= 0.1) ||
+        j.ids.len() <= 129 || j.context != 128 { fail std.Malformed { at: 0 } }
+    let first = j.state.opt.step
+    let mut_loss: f32 = 0.0
+    let rows = zeros(16)
+    for i in first..std.num.min(first+chunk,steps) {
+        let scale: f32 = if i < 20 { (i+1).to_f32()/20.0 } else {
+            0.1+0.45*(1.0+std.f32.cos(std.f32.PI*(i-20).to_f32()/(steps-20).to_f32()))
+        }
+        let rate = scale*peak
+        if j.rehearsal.len() > 129 && (i%5 == 1 || i%5 == 3) {
+            mut_loss = kl_step(mut j,rate)?
+        } else {
+            let b = lab_batch(j.ids,mut j.mt)
+            mut_loss = j.backend.learn(mut j.state,b,rate,0.1,mut rows)?
+        }
+    }
+    "{\"steps\":${j.state.opt.step},\"loss\":$mut_loss}"
+}
+
+// MT19937 for the reference lab's CPU randint stream. Both candidate
+// rates and the solo control draw the same sequence for a given seed.
+struct Mt { index: u64, words: Vec<u32> }
+
+fn Mt.new(seed: u64) -> Mt {
+    let words = Vec.filled<u32>(624,0)
+    words[0] = seed.to_u32()
+    for i in 1..624 {
+        let x = words[i-1]
+        words[i] = (x ^ (x >> 30)).wrapping_mul(1812433253).wrapping_add(i.to_u32())
+    }
+    Mt { index: 624, words }
+}
+
+fn Mt.next(mut mt: Mt) -> u64 {
+    if mt.index == 624 {
+        for i in 0..624 {
+            let y = (mt.words[i] & 0x80000000) | (mt.words[(i+1)%624] & 0x7fffffff)
+            let mag: u32 = if y%2 == 1 { 0x9908b0df } else { 0 }
+            mt.words[i] = mt.words[(i+397)%624] ^ (y >> 1) ^ mag
+        }
+        mt.index = 0
+    }
+    let v = mt.words[mt.index]
+    mt.index = mt.index+1
+    v = v ^ (v >> 11)
+    v = v ^ ((v << 7) & 0x9d2c5680)
+    v = v ^ ((v << 15) & 0xefc60000)
+    (v ^ (v >> 18)).to_u64()
+}
+
+fn lab_batch(ids: [u64], mut rng: Mt) -> Batch {
+    let x = Vec.with_capacity<u64>(2048)
+    let y = Vec.with_capacity<u64>(2048)
+    for _ in 0..16 {
+        let pos = rng.next()%(ids.len()-129)
+        for i in pos..(pos+128) {
+            x.push(ids[i])
+            y.push(ids[i+1])
+        }
+    }
+    Batch { x,y }
+}

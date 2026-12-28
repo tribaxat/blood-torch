@@ -1,5 +1,7 @@
 # BloodTorch on the RTX 3090
 
+This comparison records the standalone **v0.2.0** byte trainer. Use the [v0.2.0 source](https://github.com/tribaxat/blood-torch/tree/v0.2.0) to reproduce it. The [v0.3.0 worker measurements](runtime/README.md#worker-benchmark) include a request and reply for every training update and have no PyTorch baseline.
+
 On 28 December 2026 the small GPT took **0.811 ms per training update** with BloodTorch, **1.097 ms** with Python using CUDA Graphs and fused AdamW, and **1.078 ms** with the native LibTorch graph. Compared with the optimized Python run, BloodTorch processed 35% more tokens per second on small, 18% more on medium and 4% more on large. These are measurements of this implementation on one Windows PC.
 
 [Full hardware and training configuration](docs/configuration.md) · [Native trials](benchmarks/rtx3090/results.csv) · [Native timing windows](benchmarks/rtx3090/windows.csv) · [Python trials and windows](benchmarks/rtx3090/python.csv)
