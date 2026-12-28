@@ -25,9 +25,7 @@ fn masked_chunk(g: GPT, p: [f32], b: Batch, mask: [f32], ctx: u64, workers: u64)
                 for k in pos..(pos+g.vocab) { pred.logits[k] = 0.0 }
             } else {
                 let at = pos+b.y[j]
-                let gold = pred.logits[at]
-                let z = softmax(mut pred.logits,pos,g.vocab)
-                loss = loss+(z-gold).to_f64()
+                loss = loss+token_loss(mut pred.logits,pos,g.vocab,b.y[j]).to_f64()
                 pred.logits[at] = pred.logits[at]-1.0
             }
         }

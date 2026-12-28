@@ -27,7 +27,7 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
     if test_only && !custom && args.len() == 4 {
         let vocab = std.num.parse_u64(args[2]) ?? 0
         context = std.num.parse_u64(args[3]) ?? 0
-        if vocab < 257 || vocab > 1024 || (context != 128 && context != 256 && context != 512) {
+        if vocab < 257 || vocab > MAX_VOCAB || (context != 128 && context != 256 && context != 512) {
             fail std.Malformed { at: 2 }
         }
         g = GPT { vocab, memory: true, ..g }
@@ -78,8 +78,9 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
         let b = batch_at(train,mut rng,rows,context)
         if g.memory {
             for i in 0..targets {
-                b.x[i] = i%g.vocab
-                b.y[i] = (i+1)%g.vocab
+                let offset: u64 = if g.vocab > 1024 { g.vocab-2 } else { 0 }
+                b.x[i] = (offset+i)%g.vocab
+                b.y[i] = (offset+i+1)%g.vocab
             }
         }
         d.put(buf.input,input_row(b,1))?

@@ -32,7 +32,7 @@ fn reply(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 // Caller-selected file budget with a hard cap of 150M parameters,
 // four FP32 vectors, the maximum merge table, header and counters.
-const MAX_SNAPSHOT: u64 = 2400065604
+const MAX_SNAPSHOT: u64 = 2400000068+8*MAX_MERGES
 
 fn unmap_snapshot(move mapping: std.ReadMap) {
     try { std.ReadMap.close(move mapping)? } catch { std.os.Errno { .. } => () }
@@ -156,7 +156,6 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
         read_state(path,seed,req.bool_or("resume",false)?,context,rows,workers,snapshot_budget,host_budget)?
     } else {
         let n = req.u64_or("merges",0)?
-        if n > 767 { fail std.Malformed { at: n } }
         let tok = if n == 0 { Tokenizer.restore([])? } else { Tokenizer.learn(docs,n)? }
         let size = req.str_or("size","small")?
         let basic = model(size) ?? {
@@ -220,7 +219,7 @@ fn advance(mut job: Job, req: std.json.Cursor) -> str needs { TrainingHost } fai
     for at in offsets {
         if at >= ids.len()-ctx { return "{\"error\":\"invalid_offset\"}" }
         for j in at..(at+ctx) {
-            if ids[j] >= job.state.g.vocab || ids[j+1] >= job.state.g.vocab { fail std.Malformed { at: j } }
+            if ids[j] >= job.state.g.vocab || ids[j+1] >= job.state.g.vocab { return "{\"error\":\"invalid_token\"}" }
             x.push(ids[j])
             y.push(ids[j+1])
             bytes = bytes+job.state.tok.pieces[ids[j+1]].len()
@@ -273,9 +272,7 @@ fn answer_nats(s: TrainingState, index: [u64], ctx: u64, prompt: str, option: st
     let sum: f32 = 0.0
     for i in std.num.max(start,n-answer.len())..n {
         let offset = (i-start)*s.g.vocab
-        let gold = pred.logits[offset+ids[i+1]]
-        let z = softmax(mut pred.logits,offset,s.g.vocab)
-        sum = sum+(z-gold)
+        sum = sum+token_loss(mut pred.logits,offset,s.g.vocab,ids[i+1])
     }
     sum
 }
@@ -313,20 +310,7 @@ fn generate_text(s: TrainingState, index: [u64], ctx: u64, prompt: str, length: 
         let pred = s.g.forward(s.inference(),ids[(ids.len()-n)..ids.len()],n)
         readout(s,index,ids[(ids.len()-n)..ids.len()],n,mut pred)
         let off = (n-1)*s.g.vocab
-        let id: u64 = 0
-        if temperature == 0.0 {
-            for j in 1..s.g.vocab {
-                if pred.logits[off+j] > pred.logits[off+id] { id = j }
-            }
-        } else {
-            for j in off..pred.logits.len() { pred.logits[j] = pred.logits[j]/temperature }
-            let _ = softmax(mut pred.logits,off,s.g.vocab)
-            let prob = rng.uniform()
-            while id+1 < s.g.vocab && prob > pred.logits[off+id] {
-                prob = prob-pred.logits[off+id]
-                id = id+1
-            }
-        }
+        let id = draw_token(mut pred.logits,off,s.g.vocab,temperature,mut rng)
         if id == 256 { break }
         ids.push(id)
     }
@@ -355,9 +339,7 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         }
         if other.g.layers != j.state.g.layers || other.g.width != j.state.g.width || other.g.memory != j.state.g.memory ||
             other.tok.merges.len() != j.state.tok.merges.len() { return "{\"error\":\"snapshot_shape\"}" }
-        for i in 0..other.tok.merges.len() {
-            if other.tok.merges[i] != j.state.tok.merges[i] { return "{\"error\":\"snapshot_tokenizer\"}" }
-        }
+        if !other.tok.same_as(j.state.tok) { return "{\"error\":\"snapshot_tokenizer\"}" }
         j.backend.restore(other)?
         j.state = move other
         return "{\"step\":${j.state.opt.step}}"
@@ -383,6 +365,7 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         if ref_model.g.count() != j.state.g.count() || ref_model.g.vocab != j.state.g.vocab {
             fail std.Malformed { at: 0 }
         }
+        if !ref_model.tok.same_as(j.state.tok) { return "{\"error\":\"teacher_tokenizer\"}" }
         j.teacher = ref_model.p
         let tokens = j.state.tok.documents(req.field("docs")?.decode<Vec<str>>()?)
         j.rehearsal = tokens.slice(0,std.num.min(400000,tokens.len()))

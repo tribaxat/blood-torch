@@ -124,8 +124,30 @@ fn gelu(x: [f32], mut slope: [f32]) -> Vec<f32> {
 
 // Overwrite scores with probabilities and return log-sum-exp.
 fn softmax(mut x: [f32], start: u64, n: u64) -> f32 {
+    normalize_row(mut x,start,n,0.0)
+}
+
+// For large vocabularies subtract the gold logit before adding log(sum).
+// This avoids losing the entire loss under a large common shift.
+fn token_loss(mut x: [f32], start: u64, n: u64, target: u64) -> f32 {
+    let gold = x[start+target]
+    if n <= 1024 { return softmax(mut x,start,n)-gold }
+    normalize_row(mut x,start,n,gold)
+}
+
+priv fn normalize_row(mut x: [f32], start: u64, n: u64, gold: f32) -> f32 {
     let peak = x[start]
     for i in start..(start+n) { peak = std.f32.max(peak,x[i]) }
+    if n > 1024 {
+        let denom: f64 = 0.0
+        for i in start..(start+n) {
+            x[i] = std.f32.exp(x[i]-peak)
+            denom = denom+x[i].to_f64()
+        }
+        let d = denom.to_f32()
+        for i in start..(start+n) { x[i] = x[i]/d }
+        return (peak-gold)+std.f32.ln(d)
+    }
     let sum: f32 = 0.0
     for i in start..(start+n) {
         x[i] = std.f32.exp(x[i]-peak)

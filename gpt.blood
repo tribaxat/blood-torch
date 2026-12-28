@@ -5,10 +5,13 @@ namespace bloodtorch
 @derive(Copy)
 struct GPT { layers: u64, width: u64, vocab: u64 = 257, memory: bool = false, absolute_head: u64 = 0, epsilon: f32 = 0.00001 }
 
+const MAX_VOCAB: u64 = 32768
+const MAX_MERGES: u64 = MAX_VOCAB-257
+
 // Bound operands before computing offsets. Even the largest candidate block
 // (4096 channels) fits in u32. Check depth by division before multiplying.
 fn GPT.shape_error(g: GPT) -> str {
-    if g.vocab > 8449 { return "CPU vocabulary must be in 257..8449" }
+    if g.vocab > MAX_VOCAB { return "training vocabulary must be in 257..32768" }
     g.planning_error()
 }
 
@@ -27,7 +30,6 @@ fn GPT.config_error(g: GPT, context: u64, cuda: bool) -> str {
     let problem = g.shape_error()
     if !problem.is_empty() { return problem }
     if context != 128 && context != 256 && context != 512 { return "context must be 128, 256 or 512" }
-    if cuda && g.vocab > 1024 { return "CUDA vocabulary exceeds 1024" }
     ""
 }
 
@@ -44,11 +46,14 @@ fn GPT.batch_error(g: GPT, rows: u64, context: u64, cuda: bool) -> str {
     let problem = g.config_error(context,cuda)
     if !problem.is_empty() { return problem }
     if rows == 0 || rows > 65536/context { return "rows must be positive and rows times context must not exceed 65536" }
+    // CE overwrites logits with gradients. CUDA reserves a second array
+    // for optional teacher probabilities. Cap each array at 1 GiB.
+    if rows*context*g.vocab > 268435456 { return "logits exceed 1 GiB per tensor" }
     ""
 }
 
 fn GPT.legacy(g: GPT) -> bool {
-    (g.layers == 2 || g.layers == 4 || g.layers == 6) && g.width == g.layers*32 && g.shape_error().is_empty()
+    g.vocab <= 8449 && (g.layers == 2 || g.layers == 4 || g.layers == 6) && g.width == g.layers*32 && g.shape_error().is_empty()
 }
 
 fn GPT.describe(g: GPT, context: u64) -> str {
@@ -180,10 +185,9 @@ fn cross_entropy_rows(mut logits: [f32], targets: [u64], vocab: u64, mut row_los
     for r in 0..n {
         assert targets[r] < vocab
         let at = r*vocab+targets[r]
-        let correct = logits[at]
-        let z = softmax(mut logits,r*vocab,vocab)
-        total = total+(z-correct).to_f64()
-        row_losses[r/width] = row_losses[r/width]+(z-correct)/width.to_f32()
+        let nll = token_loss(mut logits,r*vocab,vocab,targets[r])
+        total = total+nll.to_f64()
+        row_losses[r/width] = row_losses[r/width]+nll/width.to_f32()
         logits[at] = logits[at]-1.0
     }
     for i in 0..logits.len() { logits[i] = logits[i]/n.to_f32() }

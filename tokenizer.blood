@@ -19,7 +19,7 @@ fn Tokenizer.restore(merges: [Merge]) -> Tokenizer fails { std.Malformed } {
 }
 
 fn Tokenizer.from_pairs(merges: [Merge], external: bool) -> Tokenizer fails { std.Malformed } {
-    if merges.len() > (if external { 65279u64 } else { 8192u64 }) { fail std.Malformed { at: 0 } }
+    if merges.len() > (if external { 65279u64 } else { MAX_MERGES }) { fail std.Malformed { at: 0 } }
     let pieces = Vec.new<Vec<u8>>()
     let ranks = Map.new<u64,u64>()
     for i in 0..256 {
@@ -42,6 +42,14 @@ fn Tokenizer.from_pairs(merges: [Merge], external: bool) -> Tokenizer fails { st
         pieces.push(move piece)
     }
     Tokenizer { merges: merges.to_vec(), ranks, pieces, external }
+}
+
+fn Tokenizer.same_as(tok: Tokenizer, other: Tokenizer) -> bool {
+    if tok.external != other.external || tok.vocab() != other.vocab() { return false }
+    for i in 0..tok.merges.len() {
+        if tok.merges[i] != other.merges[i] { return false }
+    }
+    true
 }
 
 fn Tokenizer.text(tok: Tokenizer, ids: [u64]) -> str fails { std.Malformed } {
@@ -151,7 +159,7 @@ fn Tokenizer.documents(tok: Tokenizer, docs: [str]) -> Vec<u64> {
 priv struct BpeWord { freq: u64, order: u64, ids: Vec<u64> }
 
 fn Tokenizer.learn(docs: [str], limit: u64) -> Tokenizer fails { std.Malformed } {
-    if limit > 8192 { fail std.Malformed { at: limit } }
+    if limit > MAX_MERGES { fail std.Malformed { at: limit } }
     let words = Vec.new<BpeWord>()
     let index = Map.new<str,u64>()
     for doc in docs {
@@ -172,6 +180,7 @@ fn Tokenizer.learn(docs: [str], limit: u64) -> Tokenizer fails { std.Malformed }
     words.sort_by { a,b =>
         if a.freq == b.freq { a.order.cmp(b.order) } else { b.freq.cmp(a.freq) }
     }
+    if limit > 767 { return learn_wide(words,limit)? }
     let n = if words.len() > 8000 { 8000 } else { words.len() }
     let merges = Vec.new<Merge>()
     for step in 0..limit {
@@ -203,6 +212,131 @@ fn Tokenizer.learn(docs: [str], limit: u64) -> Tokenizer fails { std.Malformed }
                 if pair_key(ids[j-1],ids[j]) == best { break true }
             } else { false }
             if present { words[i].ids = combine(ids,best,257+step) }
+        }
+    }
+    Tokenizer.restore(merges)?
+}
+
+// Frequencies include overlapping occurrences. Stable offsets in the
+// frequency-sorted words break ties as in the original learner. A splice
+// changes at most three old edges and creates at most two new edges.
+@derive(Copy)
+priv struct Cell { id: u64, prev: u64, next: u64, weight: u64 }
+
+priv struct Pair {
+    key: u64, count: u64, slot: u64, first: u64, hits: Vec<u64>
+}
+
+priv struct Pairs {
+    index: Map<u64,u64>, pairs: Vec<Pair>, heap: Vec<u64>
+}
+
+priv fn Pairs.better(q: Pairs, a: u64, b: u64) -> bool {
+    let i = q.heap[a]
+    let j = q.heap[b]
+    if q.pairs[i].count != q.pairs[j].count { return q.pairs[i].count > q.pairs[j].count }
+    q.pairs[i].first < q.pairs[j].first
+}
+
+priv fn Pairs.exchange(mut q: Pairs, a: u64, b: u64) {
+    let i = q.heap[a]
+    let j = q.heap[b]
+    q.heap[a] = j
+    q.heap[b] = i
+    q.pairs[i].slot = b
+    q.pairs[j].slot = a
+}
+
+priv fn Pairs.sink(mut q: Pairs, slot: u64) {
+    let i = slot
+    while 2*i+1 < q.heap.len() {
+        let j = 2*i+1
+        if j+1 < q.heap.len() && q.better(j+1,j) { j = j+1 }
+        if !q.better(j,i) { break }
+        q.exchange(i,j)
+        i = j
+    }
+}
+
+priv fn Pairs.edge(mut q: Pairs, cells: [Cell], at: u64, insert: bool) {
+    if at == 0 || cells[at].next == 0 { return }
+    let key = pair_key(cells[at].id,cells[cells[at].next].id)
+    let id = q.index.get(key) ?? q.heap.len()
+    if id == q.heap.len() {
+        assert insert
+        q.index.insert(key,id)
+        q.heap.push(id)
+        q.pairs.push(Pair { key, count: 0, slot: id, first: at, hits: Vec.new<u64>() })
+    }
+    let i = q.pairs[id].slot
+    if insert {
+        q.pairs[id].hits.push(at)
+        q.pairs[id].count = q.pairs[id].count+cells[at].weight
+        while i > 0 && q.better(i,(i-1)/2) {
+            q.exchange(i,(i-1)/2)
+            i = (i-1)/2
+        }
+    } else {
+        q.pairs[id].count = q.pairs[id].count-cells[at].weight
+        q.sink(i)
+    }
+}
+
+priv fn matches_pair(cells: [Cell], at: u64, key: u64) -> bool {
+    let right = cells[at].next
+    right != 0 && pair_key(cells[at].id,cells[right].id) == key
+}
+
+priv fn learn_wide(words: [BpeWord], limit: u64) -> Tokenizer fails { std.Malformed } {
+    let cells = Vec.new<Cell>()
+    cells.push(Cell { id: 256, prev: 0, next: 0, weight: 0 })
+    for i in 0..std.num.min(words.len(),65536) {
+        let n = words[i].ids.len()
+        if n < 2 { continue }
+        if cells.len()+n > 2097153 { fail std.Malformed { at: i } }
+        for j in 0..n {
+            let at = cells.len()
+            cells.push(Cell { id: words[i].ids[j], weight: words[i].freq,
+                prev: if j == 0 { 0 } else { at-1 }, next: if j+1 == n { 0 } else { at+1 } })
+        }
+    }
+    let q = Pairs { index: Map.new<u64,u64>(), pairs: Vec.new<Pair>(), heap: Vec.new<u64>() }
+    for i in 1..cells.len() { q.edge(cells,i,true) }
+    let merges = Vec.new<Merge>()
+    while merges.len() < limit && !q.heap.is_empty() {
+        let id = q.heap[0]
+        if q.pairs[id].count < 2 { break }
+        let key = q.pairs[id].key
+        // New edges always contain the newest token. Every pair's hits
+        // therefore arrive in order in just one pass and can only expire.
+        // A stale first hit is a lower bound, so repair it at the root.
+        if !matches_pair(cells,q.pairs[id].first,key) {
+            for at in q.pairs[id].hits {
+                if matches_pair(cells,at,key) {
+                    q.pairs[id].first = at
+                    break
+                }
+            }
+            q.sink(0)
+            continue
+        }
+        let token = 257+merges.len()
+        merges.push(Merge { left: key/65536, right: key%65536 })
+        for j in 0..q.pairs[id].hits.len() {
+            let at = q.pairs[id].hits[j]
+            if !matches_pair(cells,at,key) { continue }
+            let left = cells[at].prev
+            let right = cells[at].next
+            let after = cells[right].next
+            q.edge(cells,left,false)
+            q.edge(cells,at,false)
+            q.edge(cells,right,false)
+            cells[at].id = token
+            cells[at].next = after
+            cells[right].next = 0
+            if after != 0 { cells[after].prev = at }
+            q.edge(cells,left,true)
+            q.edge(cells,at,true)
         }
     }
     Tokenizer.restore(merges)?

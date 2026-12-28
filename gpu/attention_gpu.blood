@@ -56,6 +56,10 @@ fn probabilities(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64, 
 fn prob_kernel(mut plan: Plan, data: u64, rows: u64, targets: u64, loss: u64, width: u64, strict: bool, target_data: u64, frozen: bool) {
     let op = Kernel {}
     let ce = targets != 0
+    if ce && width > 1024 {
+        wide_ce(mut plan,data,targets,loss,width,target_data,frozen)
+        return
+    }
     if target_data != 0 {
         let flag = op.read(targets+plan.targets+4,"0")
         op.line("setp.ne.f32 %skip, $flag, 0.0")
