@@ -195,7 +195,7 @@ pwsh -NoProfile -File verify/candidate.ps1   # tracked files and links, tests th
 - Positive: the gradient check passes on all 26 elements, the loss falls in 300 steps, the CPU declaration refuses CUDA with `TapeError.Unsupported`, a rule that returns a gradient of the wrong shape is refused with `CustomShape { input: 1 }` and the gradient of the scale is left as it was, and the correct rule is accepted.
 - Negative: `custom-layer.exe cuda` and `custom-layer.exe broken` each end in a typed `TapeError` failure with a nonzero exit code and no trap, and an unknown argument is refused.
 
-The script runs in a few seconds and is not part of the CI workflow. The library tests run in `build.ps1`. `GradTape.require` is checked by the script and the library tests. `CudaTape.custom` is checked only by `verify/cuda-tensors.ps1`, which needs a GPU and a revision of that script that parses (fixed on the #33 branch).
+The script runs in a few seconds and is part of the CI workflow. The library tests run in `build.ps1`. `GradTape.require` is checked by the script and the library tests. `CudaTape.custom` is checked only by `verify/cuda-tensors.ps1`, which needs a GPU and a revision of that script that parses (fixed on the #33 branch).
 
 ## Limits
 

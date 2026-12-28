@@ -21,6 +21,8 @@ jobs:
         run: ./verify/optimizers.ps1
       - name: Train a classifier outside the library and reload it in a new process
         run: ./verify/classifier.ps1
+      - name: Add a custom operator and layer from another package
+        run: ./verify/custom-layer.ps1
       - name: Train and reload a checkpoint
         run: |
           ./bloodtorch.exe train small 5 smoke.bt 42

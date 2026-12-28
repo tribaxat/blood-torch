@@ -13,7 +13,7 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | Tensor and tape ownership, aliasing and index traps | `tensor.ps1` |
 | Optimizer and schedule state in a new process | `optimizers.ps1` |
 | Parameter files and the public API from another package | `classifier.ps1` |
-| A custom operator and layer from another package | `custom-layer.ps1`, not run in CI |
+| A custom operator and layer from another package | `custom-layer.ps1` |
 | Vocabulary or BPE | `vocabulary.ps1`* |
 | Memory accounting and refusals | `memory.ps1`* |
 | Rows, context and scoring | `batches.ps1`* |
@@ -26,7 +26,7 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | Tracked files, links and a clean build | `candidate.ps1`*, which tests the committed `HEAD` only |
 | External package use | `consumer.ps1 -Revision <sha>`, which needs a pushed revision |
 
-CI does not run `custom-layer.ps1`, `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `cuda-tensors.ps1`, `cuda-tensors-benchmark.ps1`, `decode.ps1`, `gpt-benchmark.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one.
+CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `cuda-tensors.ps1`, `cuda-tensors-benchmark.ps1`, `decode.ps1`, `gpt-benchmark.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one.
 
 ## Rules
 
