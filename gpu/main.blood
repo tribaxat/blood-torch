@@ -104,8 +104,8 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
     d.close()?
     let score = evaluate(g,p,valid)
     if !std.f32.is_finite(score) { fail std.Malformed { at: 0 } }
-    std.sys.Fs.write(path,encode(g,p))?
-    let saved = decode(std.sys.Fs.read(path)?)?
+    write_weights(path,g,p,false)?
+    let saved = read_weights(path)?
     if max_diff(saved.p,p) != 0.0 { fail std.Malformed { at: 0 } }
     std.sys.Stdio.write_out("training_ms=$elapsed updates=$steps tokens=${steps*N} validation=$score checkpoint=$path\n")?
 }

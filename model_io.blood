@@ -11,13 +11,89 @@ fn model(size: str) -> GPT fails { std.Malformed } {
     g
 }
 
-// Inference weights only. "BT01", layer count, width, then little-endian floats.
+// Version 3 stores the trainable shape and scalar layout explicitly.
+// Earlier magics imply their original preset-only layouts.
+@derive(Copy)
+struct Snapshot {
+    g: GPT, resume: bool, averaged: bool, versioned: bool,
+    context: u64 = 128, workers: u64 = 8
+}
+
+fn Snapshot.byte_only(s: Snapshot) -> bool {
+    !s.resume && !s.g.memory && s.g.vocab == 257
+}
+
+fn Snapshot.length(s: Snapshot) -> u64 {
+    let header: u64 = if s.versioned { 48 } else if s.byte_only() { 12 } else { 20 }
+    let vectors: u64 = if !s.resume { 1 } else if s.averaged { 4 } else { 3 }
+    header+8*(s.g.vocab-257)+4*vectors*s.g.count()+(if s.resume { 16 } else { 0 })
+}
+
+fn Snapshot.header(s: Snapshot, mut b: std.bytes.Bytes) {
+    let g = s.g
+    assert g.config_error(s.context,false).is_empty() && s.workers > 0 && s.workers <= 8
+    assert (s.versioned || g.legacy()) && (!s.averaged || s.resume)
+    if s.versioned {
+        b.push_str(if s.resume { "BTR3" } else { "BT03" })
+    } else {
+        b.push_str(if s.resume && s.averaged { "BTR2" } else if s.resume { "BTR1" } else if s.byte_only() { "BT01" } else { "BT02" })
+    }
+    b.push_u32_le(g.layers.to_u32())
+    b.push_u32_le(g.width.to_u32())
+    if !s.versioned && s.byte_only() { return }
+    let flags: u32 = if g.memory { 1 } else { 0 }
+    if s.versioned && s.averaged { flags = flags+2 }
+    b.push_u32_le(flags)
+    b.push_u32_le((g.vocab-257).to_u32())
+    if s.versioned {
+        b.push_u32_le(1) // FP32
+        b.push_u32_le(32)
+        b.push_u32_le(1) // rotary, epsilon 1e-5
+        b.push_u32_le(s.context.to_u32())
+        b.push_u32_le(s.workers.to_u32())
+        b.push_u64_le(g.count())
+    }
+}
+
+fn snapshot_header(mut r: std.bytes.Reader) -> Snapshot fails { std.Malformed } {
+    let length = r.remaining()
+    let magic = r.u32_le() ?? 0
+    let old = magic == 0x31305442
+    let versioned = magic == 0x33305442 || magic == 0x33525442
+    let resume = magic == 0x31525442 || magic == 0x32525442 || magic == 0x33525442
+    if !old && !versioned && !resume && magic != 0x32305442 { fail std.Malformed { at: 0 } }
+    let layers = (r.u32_le() ?? 0).to_u64()
+    let width = (r.u32_le() ?? 0).to_u64()
+    let flags: u32 = if old { 0 } else { r.u32_le() ?? 4 }
+    let n: u64 = if old { 0 } else { (r.u32_le() ?? 8193).to_u64() }
+    if n > 8192 || flags > 3 || (flags > 1 && (!versioned || !resume)) { fail std.Malformed { at: 12 } }
+    let g = GPT { layers,width,vocab: 257+n,memory: flags%2 == 1 }
+    let s = Snapshot { g, resume, averaged: magic == 0x32525442 || flags > 1, versioned }
+    if versioned {
+        let dtype = r.u32_le() ?? 0
+        let hd = r.u32_le() ?? 0
+        let position = r.u32_le() ?? 0
+        s.context = (r.u32_le() ?? 0).to_u64()
+        s.workers = (r.u32_le() ?? 0).to_u64()
+        let count = r.u64_le() ?? 0
+        if dtype != 1 || hd != 32 || position != 1 || s.workers == 0 || s.workers > 8 ||
+            count != g.validate(s.context,false)? { fail std.Malformed { at: 20 } }
+    } else if !g.legacy() { fail std.Malformed { at: 4 } }
+    if length != s.length() { fail std.Malformed { at: length } }
+    s
+}
+
+// Preserve BT01 for legacy callers. Version 3 byte weights use the same
+// tied parameter order and work with the original CPU scorer.
 fn encode(g: GPT, p: [f32]) -> Vec<u8> {
-    assert g.legacy() && !g.memory && g.vocab == 257 && p.len() == g.count()
-    let bytes = std.bytes.Bytes.with_capacity(12+p.len()*4)
-    bytes.push_str("BT01")
-    bytes.push_u32_le(g.layers.to_u32())
-    bytes.push_u32_le(g.width.to_u32())
+    encode_byte_model(g,p,!g.legacy())
+}
+
+fn encode_byte_model(g: GPT, p: [f32], versioned: bool) -> Vec<u8> {
+    let s = Snapshot { g, resume: false, averaged: false, versioned }
+    assert s.byte_only() && g.shape_error().is_empty() && p.len() == g.count()
+    let bytes = std.bytes.Bytes.with_capacity(s.length())
+    s.header(mut bytes)
     for x in p { bytes.push_u32_le(x.to_bits()) }
     std.bytes.Bytes.into_vec(move bytes)
 }
@@ -26,20 +102,37 @@ struct Weights { g: GPT, p: Vec<f32> }
 
 fn decode(bytes: [u8]) -> Weights fails { std.Malformed } {
     let reader = std.bytes.Reader.new(bytes)
-    let magic = reader.u32_le() ?? 0
-    let depth = reader.u32_le() ?? 0
-    let width = reader.u32_le() ?? 0
-    if magic != 0x31305442 || (depth != 2 && depth != 4 && depth != 6) || width != depth*32 {
-        fail std.Malformed { at: 0 }
-    }
-    let g = GPT { layers: depth.to_u64(), width: width.to_u64() }
-    if bytes.len() != 12+g.count()*4 { fail std.Malformed { at: bytes.len() } }
+    let s = snapshot_header(mut reader)?
+    if !s.byte_only() || (!s.versioned && reader.pos() != 12) { fail std.Malformed { at: 0 } }
+    let g = s.g
     let p = zeros(g.count())
     for i in 0..p.len() {
-        p[i] = std.f32.from_bits(reader.u32_le() ?? 0)
-        if !std.f32.is_finite(p[i]) { fail std.Malformed { at: 12+4*i } }
+        p[i] = std.f32.from_bits(reader.u32_le() ?? 0x7fc00000)
+        if !std.f32.is_finite(p[i]) { fail std.Malformed { at: reader.pos()-4 } }
     }
-    Weights { g, p }
+    Weights { g,p }
+}
+
+// Keep eager byte-model I/O bounded too. Custom models cannot exceed
+// 150 million FP32 weights plus the fixed 48-byte header.
+fn read_weights(path: str) -> Weights needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,600000048)?
+    decode(bytes.view_of())?
+}
+
+fn write_weights(path: str, g: GPT, p: [f32], versioned: bool) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { fail std.Malformed { at: 0 } }
+    for x in p { if !std.f32.is_finite(x) { fail std.Malformed { at: 0 } } }
+    let seed = std.sys.Fs.temp_seed(path)
+    let temp = "$path.${seed.0}.${seed.1}.tmp"
+    let fd = std.sys.Fs.open(temp,.CreateNew)?
+    defer std.sys.Fs.remove(temp)?
+    {
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.write_all(fd,encode_byte_model(g,p,versioned))?
+        std.sys.Fs.sync(fd,.Stable)?
+    }
+    std.sys.Fs.link_os(std.path.OsPath.from_str(temp),std.path.OsPath.from_str(path))?
 }
 
 fn evaluate(g: GPT, p: [f32], ids: [u64]) -> f32 {

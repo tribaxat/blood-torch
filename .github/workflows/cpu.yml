@@ -30,6 +30,8 @@ jobs:
           ./verify/resume.ps1
       - name: Check CLI and worker configuration
         run: ./verify/config.ps1
+      - name: Check legacy snapshots and versioned restart
+        run: ./verify/snapshots.ps1
       - name: Check memory accounting and refusal recovery
         run: ./verify/memory.ps1
       - name: Validate archived baseline and reject broken evidence

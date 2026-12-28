@@ -1,21 +1,22 @@
 namespace bloodtorch
 
-// BT01 is unchanged. BT02 adds the vocabulary and learned memory. BTR1
-// also holds both AdamW moments, step counter and batch RNG position.
-// No training documents, file paths or application data are serialized.
-fn checkpoint(s: TrainingState, resume: bool) -> Vec<u8> {
-    assert s.g.legacy() && s.p.len() == s.g.count() && s.g.vocab == s.tok.vocab()
-    if !resume && !s.g.memory && s.g.vocab == 257 { return encode(s.g,s.inference()) }
-    let b = std.bytes.Bytes.new()
-    b.push_str(if resume && !s.average.is_empty() { "BTR2" } else if resume { "BTR1" } else { "BT02" })
-    b.push_u32_le(s.g.layers.to_u32())
-    b.push_u32_le(s.g.width.to_u32())
-    b.push_u32_le(if s.g.memory { 1 } else { 0 })
-    b.push_u32_le(s.tok.merges.len().to_u32())
+fn TrainingState.snapshot(s: TrainingState, resume: bool, context: u64, workers: u64, versioned: bool) -> Snapshot {
+    Snapshot { g: s.g, resume, averaged: resume && !s.average.is_empty(), versioned, context, workers }
+}
+
+fn snapshot_prefix(s: TrainingState, info: Snapshot, mut b: std.bytes.Bytes) {
+    assert s.p.len() == s.g.count() && s.g.vocab == s.tok.vocab()
+    info.header(mut b)
     for m in s.tok.merges {
         b.push_u32_le(m.left.to_u32())
         b.push_u32_le(m.right.to_u32())
     }
+}
+
+fn checkpoint(s: TrainingState, resume: bool) -> Vec<u8> {
+    let info = s.snapshot(resume,128,8,!s.g.legacy())
+    let b = std.bytes.Bytes.with_capacity(info.length())
+    snapshot_prefix(s,info,mut b)
     let source = if resume { s.p.view_of() } else { s.inference() }
     for w in source { b.push_u32_le(w.to_bits()) }
     if resume {
@@ -25,6 +26,7 @@ fn checkpoint(s: TrainingState, resume: bool) -> Vec<u8> {
         for x in s.opt.second { b.push_u32_le(x.to_bits()) }
         for x in s.average { b.push_u32_le(x.to_bits()) }
     }
+    assert b.len() == info.length()
     std.bytes.Bytes.into_vec(move b)
 }
 
@@ -41,21 +43,12 @@ priv fn read_vector(mut r: std.bytes.Reader, n: u64, nonnegative: bool) -> Vec<f
 fn restore_training(bytes: [u8], seed: u64, resume: bool) -> TrainingState fails { std.Malformed } {
     if bytes.len() < 12 || seed == 0 || seed >= 2147483647 { fail std.Malformed { at: 0 } }
     let r = std.bytes.Reader.new(bytes)
-    let magic = r.u32_le() ?? 0
-    let old = magic == 0x31305442
-    let averaged = magic == 0x32525442
-    let full = magic == 0x31525442 || averaged
-    if (!old && !full && magic != 0x32305442) || (resume && !full) { fail std.Malformed { at: 0 } }
-    let layers = (r.u32_le() ?? 0).to_u64()
-    let width = (r.u32_le() ?? 0).to_u64()
-    let flags: u32 = if old { 0 } else { r.u32_le() ?? 2 }
-    let n: u64 = if old { 0 } else { (r.u32_le() ?? 8193).to_u64() }
-    if (layers != 2 && layers != 4 && layers != 6) || width != 32*layers || flags > 1 || n > 8192 {
-        fail std.Malformed { at: 4 }
-    }
-    let g = GPT { layers, width, vocab: 257+n, memory: flags == 1 }
-    let expected = n*8+g.count()*4+(if full { 16+(if averaged {12u64} else {8u64})*g.count() } else { 0 })
-    if r.remaining() != expected { fail std.Malformed { at: r.pos() } }
+    let info = snapshot_header(mut r)?
+    if resume && !info.resume { fail std.Malformed { at: 0 } }
+    let g = info.g
+    let n = g.vocab-257
+    let full = info.resume
+    let averaged = info.averaged
     let pairs = Vec.new<Merge>()
     for _ in 0..n {
         let a = (r.u32_le() ?? 0).to_u64()

@@ -30,25 +30,99 @@ fn reply(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("$text\n")?
 }
 
-fn read_state(path: str, seed: u64, resume: bool) -> TrainingState needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let data = std.sys.Fs.read_regular_bounded_nofollow(path,521000000)?
-    if path.ends_with(".btp") && !resume { return frozen_model(data.view_of(),seed)? }
-    restore_training(data.view_of(),seed,resume)?
+// Caller-selected file budget with a hard cap of 150M parameters,
+// four FP32 vectors, the maximum merge table, header and counters.
+const MAX_SNAPSHOT: u64 = 2400065600
+
+fn unmap_snapshot(move mapping: std.ReadMap) {
+    try { std.ReadMap.close(move mapping)? } catch { std.os.Errno { .. } => () }
 }
 
-fn write_state(path: str, state: TrainingState, full: bool) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    for v in state.p { if !std.f32.is_finite(v) { fail std.Malformed { at: 0 } } }
-    if !state.g.legacy() {
-        std.sys.Stdio.eprintln("Legacy checkpoints require a preset shape.")
+fn read_state(path: str, seed: u64, resume: bool, context: u64, workers: u64, limit: u64, host: u64)
+    -> TrainingState needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if path.ends_with(".btp") && !resume {
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path,std.num.min(limit,521000000))?
+        return frozen_model(data.view_of(),seed)?
+    }
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd)?
+    if stat.kind != .File || stat.len < 12 || stat.len > std.num.min(limit,MAX_SNAPSHOT) {
+        fail std.Malformed { at: stat.len }
+    }
+    let data = std.sys.Fs.mmap_ro_fd(fd)?
+    defer unmap_snapshot(move data)
+    let bytes = data.view_of()
+    if bytes.len() != stat.len { fail std.Malformed { at: stat.len } }
+    let reader = std.bytes.Reader.new(bytes)
+    let info = snapshot_header(mut reader)?
+    if resume && info.versioned && (info.context != context || info.workers != workers) {
+        fail std.Malformed { at: 32 }
+    }
+    let plan = plan_job(info.g,context,workers,false)?
+    let extra = if info.averaged { plan.parameters } else { 0 }
+    if plan.host_bytes(cuda_backend())+extra > host { fail std.Malformed { at: 40 } }
+    restore_training(bytes,seed,resume)?
+}
+
+// Limit staging to 64 KiB of vector data per write.
+fn write_vector(fd: std.os.Fd, values: [f32], nonnegative: bool)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let chunk = std.bytes.Bytes.with_capacity(65536)
+    for v in values {
+        if !std.f32.is_finite(v) || (nonnegative && v < 0.0) { fail std.Malformed { at: 0 } }
+        chunk.push_u32_le(v.to_bits())
+        if chunk.len() == 65536 {
+            std.sys.Fs.write_all(fd,chunk.view_of())?
+            chunk.clear()
+        }
+    }
+    if !chunk.is_empty() { std.sys.Fs.write_all(fd,chunk.view_of())? }
+}
+
+fn stage_state(move fd: std.os.Fd, state: TrainingState, info: Snapshot)
+    needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    defer std.sys.Fs.close(move fd)?
+    let b = std.bytes.Bytes.new()
+    snapshot_prefix(state,info,mut b)
+    std.sys.Fs.write_all(fd,b.view_of())?
+    if info.resume {
+        write_vector(fd,state.p,false)?
+        b.clear()
+        b.push_u64_le(state.opt.step)
+        b.push_u64_le(state.rng.state)
+        std.sys.Fs.write_all(fd,b.view_of())?
+        write_vector(fd,state.opt.first,false)?
+        write_vector(fd,state.opt.second,true)?
+        write_vector(fd,state.average,false)?
+    } else {
+        write_vector(fd,state.inference(),false)?
+    }
+    if std.sys.Fs.size(fd)? != info.length() { fail std.Malformed { at: 0 } }
+    std.sys.Fs.sync(fd,.Stable)?
+}
+
+fn write_state(path: str, state: TrainingState, full: bool, context: u64, workers: u64, versioned: bool, limit: u64)
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if !versioned && !state.g.legacy() {
+        std.sys.Stdio.eprintln("Legacy checkpoints require a preset shape. Request versioned=true.")
         fail std.Malformed { at: 0 }
     }
-    let fd = std.sys.Fs.open(path,.CreateNew)?
-    defer std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.write_all(fd,checkpoint(state,full))?
+    let info = state.snapshot(full,context,workers,versioned)
+    if info.length() > std.num.min(limit,MAX_SNAPSHOT) || std.sys.Fs.exists(path)? {
+        fail std.Malformed { at: info.length() }
+    }
+    let seed = std.sys.Fs.temp_seed(path)
+    let temp = "$path.${seed.0}.${seed.1}.tmp"
+    let fd = std.sys.Fs.open(temp,.CreateNew)?
+    defer std.sys.Fs.remove(temp)?
+    stage_state(move fd,state,info)?
+    // Creating the final hard link cannot replace a concurrent writer.
+    std.sys.Fs.link_os(std.path.OsPath.from_str(temp),std.path.OsPath.from_str(path))?
 }
 
 struct Job {
-    mt: Mt, teacher: Vec<f32>, rehearsal: Vec<u64>, index: Vec<u64>, state: TrainingState, backend: Backend, context: u64, workers: u64, host_budget: u64, device_budget: u64, ids: Vec<u64>, starts: Vec<u64>
+    mt: Mt, teacher: Vec<f32>, rehearsal: Vec<u64>, index: Vec<u64>, state: TrainingState, backend: Backend, context: u64, workers: u64, host_budget: u64, device_budget: u64, snapshot_budget: u64, ids: Vec<u64>, starts: Vec<u64>
 }
 
 fn plan_job(g: GPT, ctx: u64, workers: u64, teacher: bool) -> MemoryPlan fails { std.Malformed } {
@@ -71,9 +145,10 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
     if workers < 1 || workers > 8 { fail std.Malformed { at: 0 } }
     let host_budget = req.u64_or("host_budget_bytes",std.u64.MAX)?
     let device_budget = req.u64_or("device_budget_bytes",std.u64.MAX)?
+    let snapshot_budget = req.u64_or("snapshot_budget_bytes",521000000)?
     let path = req.str_or("base","")?
     let state = if path != "" {
-        read_state(path,seed,req.bool_or("resume",false)?)?
+        read_state(path,seed,req.bool_or("resume",false)?,context,workers,snapshot_budget,host_budget)?
     } else {
         let n = req.u64_or("merges",0)?
         if n > 767 { fail std.Malformed { at: n } }
@@ -104,7 +179,7 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
     }
     starts.push(ids.len())
     let backend = open_backend(state,context,workers)?
-    Job { mt: Mt.new(seed), teacher: Vec.new<f32>(), rehearsal: Vec.new<u64>(), index: Vec.new<u64>(), state, backend, context, workers, host_budget, device_budget, ids, starts }
+    Job { mt: Mt.new(seed), teacher: Vec.new<f32>(), rehearsal: Vec.new<u64>(), index: Vec.new<u64>(), state, backend, context, workers, host_budget, device_budget, snapshot_budget, ids, starts }
 }
 
 fn advance(mut job: Job, req: std.json.Cursor) -> str needs { TrainingHost } fails { std.Malformed, std.json.Bad } {
@@ -258,11 +333,14 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
     }
     if op == "step" { return advance(mut j,req)? }
     if op == "restore" {
-        let other = read_state(req.field("path")?.as_str()?,1,true)?
+        let path = req.field("path")?.as_str()?
+        let other = read_state(path,1,true,j.context,j.workers,j.snapshot_budget,j.host_budget) ?? {
+            return "{\"error\":\"invalid_snapshot\"}"
+        }
         if other.g.layers != j.state.g.layers || other.g.width != j.state.g.width || other.g.memory != j.state.g.memory ||
-            other.tok.merges.len() != j.state.tok.merges.len() { fail std.Malformed { at: 0 } }
+            other.tok.merges.len() != j.state.tok.merges.len() { return "{\"error\":\"snapshot_shape\"}" }
         for i in 0..other.tok.merges.len() {
-            if other.tok.merges[i] != j.state.tok.merges[i] { fail std.Malformed { at: i } }
+            if other.tok.merges[i] != j.state.tok.merges[i] { return "{\"error\":\"snapshot_tokenizer\"}" }
         }
         j.backend.restore(other)?
         j.state = move other
@@ -283,7 +361,7 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
     if op == "teacher" {
         let plan = plan_job(j.state.g,j.context,j.workers,true)?
         if !plan.fits(cuda_backend(),j.host_budget,j.device_budget) { return "{\"error\":\"memory_budget\"}" }
-        let ref_model = read_state(req.field("path")?.as_str()?,1,false)?
+        let ref_model = read_state(req.field("path")?.as_str()?,1,false,j.context,j.workers,j.snapshot_budget,j.host_budget)?
         if ref_model.g.count() != j.state.g.count() || ref_model.g.vocab != j.state.g.vocab {
             fail std.Malformed { at: 0 }
         }
@@ -316,7 +394,7 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
     }
     j.backend.download(mut j.state)?
     if op == "save" {
-        write_state(req.field("path")?.as_str()?,j.state,req.bool_or("resume",false)?)?
+        write_state(req.field("path")?.as_str()?,j.state,req.bool_or("resume",false)?,j.context,j.workers,req.bool_or("versioned",false)?,j.snapshot_budget)?
         return "{\"step\":${j.state.opt.step}}"
     }
     if op == "adapt" || op == "load_adapter" || op == "save_adapter" || op == "clear_adapter" { return adjust(mut j.state,j.index,req,op)? }
@@ -324,7 +402,7 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
     if op == "projection" {
         let candidate = j.state.clone()
         candidate.p = train_projection(j.state,req.field("batches")?.decode<Vec<Vec<Answer>>>()?,req.field("seed")?.as_u64()?)?
-        write_state(req.field("path")?.as_str()?,candidate,false)?
+        write_state(req.field("path")?.as_str()?,candidate,false,j.context,j.workers,req.bool_or("versioned",false)?,j.snapshot_budget)?
         return "{\"updates\":8}"
     }
     if op == "xray" {

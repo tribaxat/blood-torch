@@ -41,7 +41,7 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fail
     let seen = Map.new<str,bool>()
     let valid = bloodtorch.corpus(mut seen,38179,32)
     if args.len() == 2 && (args[0] == "eval" || args[0] == "score") {
-        let saved = bloodtorch.decode(std.sys.Fs.read(args[1])?)?
+        let saved = bloodtorch.read_weights(args[1])?
         let loss = bloodtorch.evaluate(saved.g,saved.p,valid)
         if args[0] == "score" {
             std.sys.Stdio.write_out("validation=$loss\n")?
@@ -50,13 +50,13 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fail
         std.sys.Stdio.write_out("reloaded validation=$loss\nsample: ${bloodtorch.sample(saved.g,saved.p,91)}\n")?
         return
     }
-    if (args.len() < 4 || args.len() > 6) || args[0] != "train" {
-        std.sys.Stdio.write_out("bloodtorch config SIZE [CONTEXT [VOCAB [memory]]] | train small|medium|large STEPS NEW.bt [SEED] [WORKERS]\nbloodtorch eval|score MODEL.bt\n")?
+    if (args.len() < 4 || args.len() > 6) || (args[0] != "train" && args[0] != "train-v3") {
+        std.sys.Stdio.write_out("bloodtorch config SIZE [CONTEXT [VOCAB [memory]]] | train-v3 SIZE STEPS NEW.bt [SEED] [WORKERS] | train small|medium|large STEPS NEW.bt [SEED] [WORKERS]\nbloodtorch eval|score MODEL.bt\n")?
         return
     }
     let g = bloodtorch.model(args[1])?
-    if !g.legacy() {
-        std.sys.Stdio.eprintln("BT01 requires a preset shape. Use the worker for in-memory training.")
+    if !g.legacy() && args[0] != "train-v3" {
+        std.sys.Stdio.eprintln("BT01 requires a preset shape. Use train-v3 for custom shapes.")
         fail std.Malformed { at: 1 }
     }
     let steps = std.num.parse_u64(args[2]) ?? 0
@@ -89,8 +89,8 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fail
     std.sys.Stdio.write_out("workers=$workers training_ms=$ms\n")?
     let final_loss = bloodtorch.evaluate(g,p,valid)
     assert std.f32.is_finite(final_loss)
-    std.sys.Fs.write(args[3],bloodtorch.encode(g,p))?
-    let saved = bloodtorch.decode(std.sys.Fs.read(args[3])?)?
+    bloodtorch.write_weights(args[3],g,p,args[0] == "train-v3")?
+    let saved = bloodtorch.read_weights(args[3])?
     assert bloodtorch.evaluate(saved.g,saved.p,valid) == final_loss
     std.sys.Stdio.write_out("updates=$steps tokens=${steps*2048} validation=$final_loss checkpoint=${args[3]} reload=verified\nsample: ${bloodtorch.sample(g,p,91)}\n")?
 }

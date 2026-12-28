@@ -15,7 +15,7 @@ Use `small`, `medium` or `large` as before, or give `LAYERSxWIDTH` in decimal. F
 - Training uses 1–128 blocks and width 32–4,096 divisible by 32. Each 32-channel head uses rotary positions. The MLP width is four times the model width. Epsilon is 1e-5. The frozen absolute-position importer remains inference-only.
 - Presets use 2×64, 4×128 and 6×192 with 257 byte/marker IDs and memory off by default. Vocabulary ranges from 257 to 8,449 on CPU and up to 1,024 on CUDA. A worker learns up to 767 merges when creating a fresh tokenizer. Training contexts 128 (default), 256 and 512 use 16, 8 and 4 rows respectively.
 - For width W, layers L and vocabulary V, tied embeddings give V×W + L×(12×W² + 13×W) + 2×W parameters. Memory adds 17×W. Bounds are checked before multiplication, with a 150 million parameter ceiling to cover the proposed 125M ladder. This is a geometry check. It does not guarantee enough RAM or VRAM.
-- The [worker](../runtime/README.md#session-protocol) can train non-preset models in memory. Legacy checkpoint writes and the standalone train and benchmark commands require a preset geometry. Use `verify/config.ps1` after the CPU builds and add `-Gpu` after building the CUDA worker to verify the interface and refusal paths.
+- Use the [versioned format](snapshots.md) for non-preset models via the worker or CPU `train-v3`. Legacy checkpoint writes and the standalone GPU train and benchmark commands require a preset geometry. Use `verify/config.ps1` after the CPU builds and add `-Gpu` after building the CUDA worker to verify the interface and refusal paths.
 
 Use the [FP32 memory planner](memory.md) to estimate host and device tensor storage before training.
 

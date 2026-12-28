@@ -1,5 +1,54 @@
 namespace bloodtorch
 
+priv fn accepts_snapshot(bytes: [u8], resume: bool) -> bool {
+    try {
+        let _ = restore_training(bytes,1,resume)?
+        true
+    } catch { std.Malformed { .. } => false, }
+}
+
+test "BT03 and BTR3 preserve custom geometry, tokenizer, average and next update" {
+    provide { std.tasks.PoolTasks } {
+        let tok = Tokenizer.learn(["one two three one two three"],8)?
+        let s = TrainingState.new("1x32",move tok,true,42)?
+        let ids = Vec.new<u64>()
+        for i in 0..1024 { ids.push(i%s.g.vocab) }
+        let _ = s.advance(ids,0.002,8)?
+        s.smooth(1.0)
+        let _ = s.advance(ids,0.002,8)?
+        let weights = checkpoint(s,false)
+        let bytes = checkpoint(s,true)
+        assert weights[3] == 51 && bytes[3] == 51
+        let a = restore_training(weights,7,false)?
+        let b = restore_training(bytes,1,true)?
+        assert a.g.layers == 1 && a.g.width == 32 && a.g.memory && a.opt.step == 0
+        assert a.tok.vocab() == s.g.vocab && b.opt.step == 2 && b.rng.state == s.rng.state
+        for i in 0..s.p.len() {
+            assert a.p[i] == s.average[i] && b.average[i] == s.average[i] && b.p[i] == s.p[i]
+        }
+        assert s.advance(ids,0.002,8)? == b.advance(ids,0.002,8)?
+        for i in 0..s.p.len() {
+            assert s.p[i] == b.p[i] && s.opt.first[i] == b.opt.first[i] && s.opt.second[i] == b.opt.second[i]
+        }
+        assert !accepts_snapshot(weights,true)
+        assert !accepts_snapshot(bytes[0..(bytes.len()-1)],true)
+        for at in [0u64,4,8,12,16,20,24,28,32,36,40] {
+            let old = bytes[at]
+            bytes[at] = 255
+            assert !accepts_snapshot(bytes,true)
+            bytes[at] = old
+        }
+        bytes[bytes.len()-1] = 127
+        bytes[bytes.len()-2] = 192
+        assert !accepts_snapshot(bytes,true)
+        let plain = model("1x32")?
+        let p = plain.init(19)
+        let loaded = decode(encode(plain,p))?
+        assert loaded.g.width == 32 && loaded.g.layers == 1
+        for i in 0..p.len() { assert p[i] == loaded.p[i] }
+    }
+}
+
 test "FP32 plan matches aligned training arenas and rejects impossible sizes" {
     let g = model("small")?
     let m = memory_plan(g,16,128,8,false)?

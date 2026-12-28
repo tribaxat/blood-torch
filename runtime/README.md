@@ -34,7 +34,7 @@ $docs = @('The red kite is over the hill. Mia picks it up and walks home. ' * 16
 
 Use the [memory planner](../docs/memory.md) for budget fields, the read-only `plan` request and recoverable context refusals.
 
-On the development branch, `size` also accepts a [validated shape](../docs/configuration.md#development-checkout) such as `"1x32"`. The opening reply adds `config` with the resolved dimensions, positions, context, vocabulary, memory and parameter count. An omitted size still selects small. For a base file the stored model determines geometry. Custom shapes can train in memory but cannot be saved in a legacy format.
+On the development branch, `size` also accepts a [validated shape](../docs/configuration.md#development-checkout) such as `"1x32"`. The opening reply adds `config` with the resolved dimensions, positions, context, vocabulary, memory and parameter count. An omitted size still selects small. For a base file the stored model determines geometry. For custom shapes, request `"versioned":true` on save. See [snapshot formats and recovery](../docs/snapshots.md) for file budgets, compatibility and exact CPU continuation.
 
 The opening object requires an array of UTF-8 strings named `docs`. For inference, pass an empty array and `base` pointing at the chosen checkpoint. For a new run, select a supported `size`, `seed`, a BPE merge limit from 0 through 767 and an optional `memory` boolean. The default batch has 16 sequences of length 128. Contexts of 256 and 512 use 8 and 4 rows to preserve 2,048 predictions. The CPU backend defaults to eight independent groups. Its fixed-order gradient reduction precedes one global norm clip and one AdamW update.
 
@@ -51,7 +51,7 @@ The opening object requires an array of UTF-8 strings named `docs`. For inferenc
 | `teacher`, `fit` | Fit a copy using an optional frozen teacher for rehearsal. CUDA uses a second forward-only graph |
 | `projection`, `quiz` | Train and fold a rank-four final attention update, or evaluate exact synthetic completions |
 
-Check [worker.blood](worker.blood) for field names. An invalid request or a failed write terminates the worker. A controller must reject incomplete replies and failed exits. The protocol contains private model data and is intended for a local pipe, never a public endpoint.
+Check [worker.blood](worker.blood) for field names. A rejected context change or live restore returns an error without replacing the active job. Other invalid requests and failed writes can terminate the worker. A controller must reject incomplete replies and failed exits. The protocol contains private model data and is intended for a local pipe, never a public endpoint.
 
 ## Files and recovery
 
