@@ -36,6 +36,9 @@ try {
     }
     $null = & $cli train 1x32 1 $path 42 2>&1
     if (!$LASTEXITCODE -or (Test-Path -LiteralPath $path)) { throw 'Custom CLI created a legacy file' }
+    # Actions propagates the last native exit code. End with a positive control.
+    $preset = & $cli config small | ConvertFrom-Json
+    if ($LASTEXITCODE -or $preset.params -ne 116544) { throw 'Preset configuration failed' }
 } finally {
     $env:Path = $old
 }
