@@ -1,0 +1,151 @@
+namespace operators_bench
+
+// Timing windows for the tensor operators against a plain scalar loop on the
+// same fixture. Run by verify/operators-benchmark.ps1, which copies this file
+// to app/main.blood next to the library. Output is one CSV-like line each:
+//   window,<case>,<variant>,<phase>,<index>,<reps>,<ns>
+//   alloc,<case>,<variant>,<allocs>,<bytes>
+// Variant "op" is the library, "scalar" a loop written here. The scalar loop
+// of a contiguous case walks the storage slice, of a strided case it calls
+// TensorView.at for every element.
+
+const WARMUPS: u64 = 2
+const WINDOWS: u64 = 5
+
+fn fill(shape: [u64], salt: u64) -> bloodtorch.Tensor fails { bloodtorch.TensorError } {
+    let n: u64 = 1
+    for s in shape { n = n*s }
+    let data = Vec.with_capacity<f32>(n)
+    for i in 0..n { data.push(((i*7+salt*3) % 17).to_f32()/4.0-2.0) }
+    bloodtorch.Tensor.from_vec(move data,shape)?
+}
+
+// kind: 0 add, 1 mul, 2 sum over axis 1, 3 sum over axis 0, 4 max over axis 1, 5 matmul.
+fn op(kind: u64, a: bloodtorch.TensorView, b: bloodtorch.TensorView) -> f32 fails { bloodtorch.TensorError } {
+    let r = match kind {
+        0 => a.add(b)?,
+        1 => a.mul(b)?,
+        2 => a.sum([1],false)?,
+        3 => a.sum([0],false)?,
+        4 => a.max([1],false)?,
+        _ => a.matmul(b)?,
+    }
+    r.values()[0]
+}
+
+fn scalar(kind: u64, a: bloodtorch.TensorView, b: bloodtorch.TensorView, flat: bool) -> f32 fails { bloodtorch.TensorError } {
+    let r = a.layout().shape()[0]
+    let c = a.layout().shape()[1]
+    if kind < 2 {
+        let out = bloodtorch.Tensor.zeros([r,c])?
+        let o = out.values_mut()
+        if flat {
+            let x = a.storage()
+            let y = b.storage()
+            for i in 0..r*c { o[i] = if kind == 0 { x[i]+y[i] } else { x[i]*y[i] } }
+        } else {
+            for i in 0..r { for j in 0..c {
+                let p = a.at([i,j])
+                let q = b.at([i,j])
+                o[i*c+j] = if kind == 0 { p+q } else { p*q }
+            } }
+        }
+        return o[0]
+    }
+    if kind < 5 {
+        let by_row = kind != 3
+        let groups = if by_row { r } else { c }
+        let length = if by_row { c } else { r }
+        let out = bloodtorch.Tensor.zeros([groups])?
+        let o = out.values_mut()
+        let s = a.storage()
+        for g in 0..groups {
+            let acc: f64 = 0.0
+            let peak: f32 = std.f32.NEG_INFINITY
+            for k in 0..length {
+                let i = if by_row { g } else { k }
+                let j = if by_row { k } else { g }
+                let x = if flat { s[i*c+j] } else { a.at([i,j]) }
+                if kind == 4 { if x > peak { peak = x } } else { acc = acc+x.to_f64() }
+            }
+            o[g] = if kind == 4 { peak } else { acc.to_f32() }
+        }
+        return o[0]
+    }
+    let n = b.layout().shape()[1]
+    let out = bloodtorch.Tensor.zeros([r,n])?
+    let o = out.values_mut()
+    let x = a.storage()
+    let y = b.storage()
+    for i in 0..r { for j in 0..n {
+        let acc: f32 = 0.0
+        for p in 0..c { acc = acc+(if flat { x[i*c+p]*y[p*n+j] } else { a.at([i,p])*b.at([p,j]) }) }
+        o[i*n+j] = acc
+    } }
+    o[0]
+}
+
+fn window(name: str, variant: str, phase: str, index: u64, reps: u64, kind: u64, a: bloodtorch.TensorView, b: bloodtorch.TensorView, flat: bool) -> f32
+    needs { std.sys.Stdio } fails { bloodtorch.TensorError, std.sys.IoError } {
+    let sink: f32 = 0.0
+    let t0 = std.perf.now_ns()
+    for k in 0..reps { sink = sink+(if variant == "op" { op(kind,a,b)? } else { scalar(kind,a,b,flat)? }) }
+    let ns = std.perf.now_ns()-t0
+    std.sys.Stdio.write_out("window,$name,$variant,$phase,$index,$reps,$ns\n")?
+    sink
+}
+
+// Windows alternate which variant goes first, so drift does not favour one.
+fn run_case(name: str, kind: u64, a: bloodtorch.TensorView, b: bloodtorch.TensorView, flat: bool, reps: u64, scalar_reps: u64) -> f32
+    needs { std.sys.Stdio } fails { bloodtorch.TensorError, std.sys.IoError } {
+    let sink: f32 = 0.0
+    for variant in ["op","scalar"] {
+        let a0 = std.perf.heap_allocs()
+        let b0 = std.perf.heap_bytes()
+        sink = sink+(if variant == "op" { op(kind,a,b)? } else { scalar(kind,a,b,flat)? })
+        let allocs = std.perf.heap_allocs()-a0
+        let bytes = std.perf.heap_bytes()-b0
+        std.sys.Stdio.write_out("alloc,$name,$variant,$allocs,$bytes\n")?
+    }
+    for i in 0..(WARMUPS+WINDOWS) {
+        let phase = if i < WARMUPS { "warmup" } else { "sample" }
+        let first_op = i % 2 == 0
+        for step in 0..2 {
+            let is_op = (step == 0) == first_op
+            if is_op { sink = sink+window(name,"op",phase,i,reps,kind,a,b,flat)? } else {
+                sink = sink+window(name,"scalar",phase,i,scalar_reps,kind,a,b,flat)?
+            }
+        }
+    }
+    sink
+}
+
+pub fn main() fails { bloodtorch.TensorError, std.sys.IoError } {
+    provide { std.sys.Host } {
+        let sink: f32 = 0.0
+        let a = fill([256,1024],0)?
+        let b = fill([256,1024],1)?
+        let at = fill([1024,256],2)?
+        sink = sink+run_case("add_contiguous_256x1024",0,a.view(),b.view(),true,40,40)?
+        sink = sink+run_case("add_strided_256x1024",0,at.view().transpose(0,1)?,b.view(),false,40,10)?
+        let odd_a = fill([255,1021],3)?
+        let odd_b = fill([255,1021],4)?
+        sink = sink+run_case("mul_contiguous_255x1021",1,odd_a.view(),odd_b.view(),true,40,40)?
+        sink = sink+run_case("sum_axis1_contiguous_256x1024",2,a.view(),b.view(),true,40,40)?
+        sink = sink+run_case("sum_axis0_contiguous_256x1024",3,a.view(),b.view(),true,40,40)?
+        sink = sink+run_case("sum_axis1_strided_256x1024",2,at.view().transpose(0,1)?,b.view(),false,40,10)?
+        sink = sink+run_case("max_axis1_contiguous_256x1024",4,a.view(),b.view(),true,40,40)?
+        let m = fill([128,256],5)?
+        let n = fill([256,128],6)?
+        let mt = fill([256,128],7)?
+        let nt = fill([128,256],8)?
+        sink = sink+run_case("matmul_nn_128x256x128",5,m.view(),n.view(),true,3,3)?
+        sink = sink+run_case("matmul_nt_128x256x128",5,m.view(),nt.view().transpose(0,1)?,false,3,1)?
+        sink = sink+run_case("matmul_tn_128x256x128",5,mt.view().transpose(0,1)?,n.view(),false,3,1)?
+        sink = sink+run_case("matmul_tt_128x256x128",5,mt.view().transpose(0,1)?,nt.view().transpose(0,1)?,false,3,1)?
+        let po = fill([65,255],9)?
+        let qo = fill([255,127],10)?
+        sink = sink+run_case("matmul_nn_odd_65x255x127",5,po.view(),qo.view(),true,10,10)?
+        std.sys.Stdio.write_out("sink,$sink\n")?
+    }
+}

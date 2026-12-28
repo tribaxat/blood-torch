@@ -137,7 +137,7 @@ priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor 
         if (seen >> i) & 1 == 1 {
             order[p] = i
             p = p+1
-            if l.dims[i] == 0 { hole = i } else { group = group*l.dims[i] }
+            if l.dims[i] == 0 { if hole == l.rank { hole = i } } else { group = group*l.dims[i] }
         }
     }
     let ol = Layout.new(dims[0..r],.F32)?

@@ -1,0 +1,76 @@
+# CPU tensor operators
+
+This API is unreleased. It builds on [CPU tensors](tensor.md) and is not used by the GPT library, the workers or any file format. The code is in [operators.blood](../operators.blood), the tests in `operators_tests.blood`.
+
+```blood
+let a = bloodtorch.Tensor.zeros([2,3,4])?
+let b = bloodtorch.Tensor.zeros([4,5])?
+let c = a.view().matmul(b.view())?              // shape [2,3,5]
+let m = c.view().mean([2],true)?                // shape [2,3,1]
+let d = c.view().sub(m.view())?                 // broadcast back to [2,3,5]
+```
+
+Every operator takes `TensorView` operands, reads them through their strides and returns a new contiguous `Tensor`. Inputs are never changed. A transposed, sliced or broadcast view is a valid operand and is never copied.
+
+| Operator | Result |
+| --- | --- |
+| `a.add(b)`, `a.sub(b)`, `a.mul(b)`, `a.div(b)` | Elementwise, NumPy broadcasting of both operands. |
+| `v.sum(axes, keep)`, `v.mean(axes, keep)`, `v.max(axes, keep)` | Reduction over `axes`. With `keep` the reduced axes stay with length 1, otherwise they are removed. |
+| `a.matmul(b)` | Matrix product of the last two axes. Batch axes (all earlier ones) broadcast. |
+
+## Semantics
+
+| Topic | Contract |
+| --- | --- |
+| Type promotion | None. Only FP32 can exist (`TensorSpec` refuses every other dtype and any CUDA device), so every operand and result is FP32 on the CPU. Mixed dtypes or devices cannot be built, so no operator has to refuse them. A future dtype must add its promotion rule here. |
+| Broadcasting | Shapes align from the last axis. Two lengths are compatible when equal or when one is 1. 1 against 0 gives 0. A missing leading axis counts as 1. Incompatible: `Broadcast { axis }`, where `axis` counts from the left of the result. |
+| Division by zero | IEEE 754. `x/0` is `±inf`, `0/0` is NaN. It never traps. The same holds for overflow to infinity and for NaN in any operator: `add`, `sub`, `mul`, `div`, `sum`, `mean` and `matmul` propagate them as IEEE arithmetic does. |
+| Axes | `axes` is any list of distinct axes of the operand. Order does not matter. An axis not below the rank gives `Axis { axis, rank }`, a repeated axis `Permutation` (as for `permute`). An empty list reduces nothing and returns a copy (`sum` and `max` equal the input, `mean` too). To reduce everything, list every axis. A rank 0 operand accepts only the empty list. |
+| Sum accumulation | Each element is added to a 64-bit float, and the result is rounded to FP32 once. This does not depend on the order of the axes, and a sum of more than 2^24 ones is exact where FP32 accumulation stalls at 16,777,216. The cost is a scalar loop with no vector lanes. |
+| Mean | The 64-bit sum divided by the count in 64 bits, rounded once. |
+| Max | NaN wins: a group that holds a NaN gives NaN, wherever the NaN sits. `-inf` and `inf` order normally. |
+| Empty reduced axes | The group has no elements. `sum` is 0, `mean` is NaN (0/0, as NumPy). `max` is refused with `Range { axis, start: 0, end: 1, len: 0 }`, the first empty reduced axis, because it has no identity. When the result has no elements either (another kept axis is 0), no group exists and nothing is refused. |
+| Matmul operands | Both need rank 2 or more, else `Rank { rank }` with the offending rank. Vectors are not promoted. Use `reshape` or `broadcast` to give them a matrix shape. The inner lengths must match: `Length { expected: k of a, actual: k of b }`. Batch axes broadcast like any shape, with the axis index counted in the batch part. |
+| Matmul accumulation | FP32, in the order each path adds (below). The 8-lane path keeps 8 partial sums, then adds the tail one element at a time. The bound is about `(k/8+3)·2^-24 · Σ|a·b|`. The sequential paths have `(k+1)·2^-24 · Σ|a·b|`. FP32 is chosen because it is what the specialized trainer kernels (`dot`, `add_scaled`) do, and because an FP64 inner loop would give up the vector lanes. The result therefore depends on the operand layout in the last bits: the same product through two layouts can differ by the bound, never more. |
+| Empty matmul | A zero in a batch, row or column axis gives an empty result. An inner length of 0 is a sum of nothing: a result of zeros with the full shape `[batch…, m, n]`. |
+| Size | The result is checked like any tensor: more than 4 GiB is `Oversized`, also when both operands are small, and more than 8 axes cannot occur because operands have at most 8. |
+
+## Errors and allocation
+
+Every shape error is a `TensorError` returned before the result is allocated, so a refusal allocates and writes nothing (the tests count `std.perf.heap_allocs`, with a successful call of the same shape as positive control). No operator traps on a valid view: all products of lengths are checked by the tensor size limit before they are used. Errors, in the order checked:
+
+| Operator | Errors |
+| --- | --- |
+| `add`, `sub`, `mul`, `div` | `Broadcast`, `Oversized` |
+| `sum`, `mean`, `max` | `Axis`, `Permutation`, `Range` (`max` over an empty axis) |
+| `matmul` | `Rank`, `Length`, `Broadcast`, `Oversized` |
+
+A request that is valid but larger than the free memory is not a `TensorError`, as for `Tensor.zeros`.
+
+## Copies and temporary memory
+
+No operator copies an operand or allocates a temporary. The only allocation is the result: one `Tensor` of the result shape, 4 bytes per element, zero filled. A test checks that each operator, also on transposed and sliced inputs, makes exactly one allocation. Broadcast operands are read with stride 0, so a stretched operand costs no memory.
+
+## Which layout takes which path
+
+The vector kernels use eight FP32 lanes and unaligned loads. `kernels.dot` and `kernels.add_scaled` process only multiples of 8, so the operator adds the last 0 to 7 elements itself. Existing kernels are not changed.
+
+| Operator | Vector path | Scalar path |
+| --- | --- | --- |
+| Elementwise | Both operands have stride 1 on the last axis, after broadcasting. That includes contiguous tensors, row slices, and a row-broadcast operand such as `[m,n] + [n]`. Blocks of 8, then the scalar tail. | Any other last-axis stride, such as a transposed operand or a column broadcast (`[m,1]`). Each element is read at `start + k·stride`. The start of a row is computed once per row, not per element. |
+| Reductions | None. A scalar loop over every element, with the start of each run computed once per run. | Always. |
+| Matmul | `dot` when the rows of `a` and the columns of `b` are both contiguous along the inner axis. This is `a` contiguous with `b` stored transposed (`nt`). `add_scaled` when the rows of `b` are contiguous, with any strides for `a`. This covers `nn` and `tn`, a transposed `a`. | Neither rule above holds: `a` transposed and `b` transposed (`tt`), or any layout with other strides. Element by element, FP32. |
+
+Slicing keeps stride 1, so a column slice with an offset still takes a vector path.
+
+## Verification
+
+```powershell
+pwsh -NoProfile -File build.ps1
+pwsh -NoProfile -File verify/tensor.ps1
+.tools\bin\blood.exe test -k operators      # after the session setup in stack.md
+```
+
+`operators_tests.blood` compares every operator with a scalar reference written over `TensorView.at`. Tolerances are stated at the top of that file: elementwise results and all results on the exact fixtures (multiples of 1/4) must be bit equal. Fixtures that are not exact use 1e-6 times the sum of the absolute terms, which is more than twice the bound for the sizes tested. The tests cover rectangular and odd sizes (1, 7, 8, 9, 15, 17, 33), broadcast, transposed and sliced inputs, rank 0 and rank 8, zero lengths and every refusal.
+
+`verify/operators-benchmark.ps1` times each operator against a plain scalar loop on the same fixture and writes raw windows to a new folder in `runs/`. It refuses to run beside another `bloodtorch` process. `std.perf.heap_bytes` only counts up, so the allocation figures are bytes requested by one call, not a live peak. It is not part of CI, and this page makes no speed claim.
