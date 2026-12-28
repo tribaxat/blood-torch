@@ -5,9 +5,12 @@ struct Backend { trainer: GpuTrainer, decoder: Option<Decoder> = .None, teacher:
 
 fn cuda_backend() -> bool { true }
 
-fn open_backend(s: TrainingState, context: u64, rows: u64, workers: u64, accumulating: bool) -> Backend needs { TrainingHost } fails { std.Malformed } {
-    Backend { trainer: GpuTrainer.open_mode(s.g,s.p,s.opt,rows,context,accumulating)? }
+fn open_backend(s: TrainingState, context: u64, rows: u64, workers: u64, accumulating: bool, precision: Precision) -> Backend needs { TrainingHost } fails { std.Malformed } {
+    Backend { trainer: GpuTrainer.open_precision(s.g,s.p,s.opt,rows,context,accumulating,precision)? }
 }
+
+fn Backend.skipped(engine: Backend) -> bool { engine.trainer.skipped }
+fn Backend.mma(engine: Backend) -> u64 { engine.trainer.executed }
 
 fn backend_name() -> str needs { TrainingHost } fails { std.Malformed } { device_name()? }
 

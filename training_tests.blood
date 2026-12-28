@@ -1,5 +1,18 @@
 namespace bloodtorch
 
+test "mixed projections validate scale and reject unsupported PTX targets" {
+    let half = Precision { fp16: true, scale: 128 }
+    let brain = Precision { bf16: true }
+    assert half.valid() && brain.valid() && Precision {}.valid()
+    for p in [half,brain] {
+        assert !p.supported(7,5) && !p.supported(8,0) && !p.supported(8,5)
+        assert p.supported(8,6) && p.supported(9,0)
+    }
+    assert !(Precision { bf16: true, scale: 8 }).valid()
+    assert !(Precision { fp16: true, bf16: true }).valid()
+    for bad in [0u64,3,2147483648,std.u64.MAX] { assert !(Precision { fp16: true, scale: bad }).valid() }
+}
+
 test "recomputed heads match full masked RoPE forward and backward on ragged prefixes" {
     let w: u64 = 64
     let rng = Random { state: 42 }

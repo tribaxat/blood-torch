@@ -25,7 +25,12 @@ fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
     let extra: u64 = if plan.accumulating { plan.targets+2 } else { 0 }
     let input = plan.reserve(2*plan.targets+5+extra)
     let loss = plan.reserve(plan.targets+1)
-    let norm = plan.reserve(1)
+    // Reuse the aligned norm slot for two additional FP32 status words.
+    let norm = plan.reserve(if plan.precision.mixed() { 3 } else { 1 })
+    if plan.precision.mixed() {
+        plan.dispatch = norm+1
+        plan.clear(plan.dispatch,2)
+    }
     let table = plan.reserve(context*64)
     if plan.force_tiled || (tiled_attention(context) && !plan.force_square) {
         let scratch = plan.targets*(w/32)*query_tile()
@@ -61,6 +66,7 @@ fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
     let target = plan.reserve(plan.targets*g.vocab)
     prob_kernel(mut plan,logits,plan.targets,input+plan.targets,loss,g.vocab,false,target,false)
     if g.vocab <= 1024 { distillation(mut plan,g.vocab,logits,target,input+plan.targets,loss) }
+    if plan.precision.fp16 { scale_loss_gradient(mut plan,logits,plan.targets*g.vocab) }
     let dy = dense_back(mut plan,last,g.head(),logits,dp)
     if g.memory { gpu_memory_back(mut plan,g,context,cache,input,last,logits,dp,dy) }
     let dx = layer_norm(mut plan,x,w,final_base,dy,dp,0)
@@ -78,6 +84,7 @@ fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
         dx = layer_norm(mut plan,t.x,w,b.n1,dn1,dp,dx)
     }
     embedding(mut plan,w,input,dx,dp,true)
+    if plan.precision.mixed() { unscale_gradients(mut plan,dp,g.count()) }
     let moments = optimize(mut plan,g.count(),dp,input+2*plan.targets,norm,loss)
     Buffers { target, grad: dp, input, loss, norm, table, first: moments.0, second: moments.1 }
 }

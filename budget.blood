@@ -1,5 +1,22 @@
 namespace bloodtorch
 
+// All global buffers and transfers use FP32. Only the operands of
+// eligible CUDA products are rounded into packed 16-bit registers.
+@derive(Copy)
+struct Precision { fp16: bool = false, bf16: bool = false, scale: u64 = 1 }
+
+fn Precision.mixed(p: Precision) -> bool { p.fp16 || p.bf16 }
+fn Precision.name(p: Precision) -> str { if p.fp16 { "fp16" } else if p.bf16 { "bf16" } else { "fp32" } }
+
+fn Precision.valid(p: Precision) -> bool {
+    if !p.fp16 { return p.scale == 1 }
+    !p.bf16 && p.scale >= 1 && p.scale <= 1073741824 && (p.scale & (p.scale-1)) == 0
+}
+
+fn Precision.supported(p: Precision, major: i32, minor: i32) -> bool {
+    p.valid() && (!p.mixed() || major > 8 || (major == 8 && minor >= 6))
+}
+
 // FP32 byte counts. The CUDA graph retains every allocation for replay,
 // including intermediates. CPU groups each produce a full gradient.
 @derive(Copy)

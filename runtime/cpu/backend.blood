@@ -5,9 +5,13 @@ struct Backend { workers: u64, context: u64, accumulated: Vec<f32> }
 
 fn cuda_backend() -> bool { false }
 
-fn open_backend(s: TrainingState, context: u64, rows: u64, workers: u64, accumulating: bool) -> Backend needs { TrainingHost } fails { std.Malformed } {
+fn open_backend(s: TrainingState, context: u64, rows: u64, workers: u64, accumulating: bool, precision: Precision) -> Backend needs { TrainingHost } fails { std.Malformed } {
+    if precision.mixed() { fail std.Malformed { at: 0 } }
     Backend { workers, context, accumulated: if accumulating { zeros(s.g.count()) } else { Vec.new<f32>() } }
 }
+
+fn Backend.skipped(engine: Backend) -> bool { false }
+fn Backend.mma(engine: Backend) -> u64 { 0 }
 
 fn backend_name() -> str needs { TrainingHost } fails { std.Malformed } { "cpu" }
 

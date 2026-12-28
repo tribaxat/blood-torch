@@ -69,9 +69,118 @@ priv fn compare_attention(d: Device, buf: Buffers, g: GPT, p: [f32], b: Batch, c
     if prefix != 0.0 || other != 0.0 || suffix == 0.0 || !std.f32.is_finite(suffix) { fail std.Malformed { at: context } }
 }
 
+// FP16(2^-27) rounds to zero. Multiplying by 128 before conversion
+// should recover the exact 16-term dot product after unscaling.
+priv fn tiny_product(precision: Precision) -> f32 needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    let plan = Plan { precision, commands: Vec.new<Command>() }
+    plan.dispatch = plan.reserve(2)
+    let a = plan.reserve(256)
+    let b = plan.reserve(128)
+    let c = plan.reserve(128)
+    scale_loss_gradient(mut plan,a,256)
+    plan.project(true,Matmul { a,b,c,m: 16,n: 8,k: 16 })
+    unscale_gradients(mut plan,c,128)
+    let d = prepare(plan)?
+    d.put(a,Vec.filled<f32>(256,0.000000007450580596923828125))?
+    d.put(b,Vec.filled<f32>(128,1.0))?
+    d.step()?
+    let x = zeros(128)
+    d.get(c,mut x)?
+    let status = zeros(2)
+    d.get(plan.dispatch,mut status)?
+    d.close()?
+    if status[0] != 1.0 || status[1] != 0.0 { fail std.Malformed { at: 0 } }
+    for item in x { if item != x[0] { fail std.Malformed { at: 0 } } }
+    x[0]
+}
+
+priv fn precision_trial(size: str, dtype: str, path: str)
+    needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    let g = model(size)?
+    let precision = Precision { fp16: dtype == "fp16", bf16: dtype == "bf16", scale: if dtype == "fp16" { 128 } else { 1 } }
+    if precision.name() != dtype || std.sys.Fs.exists(path)? { fail std.Malformed { at: 0 } }
+    let name = device_name()?
+    let seen = Map.new<str,bool>()
+    let valid = corpus(mut seen,38179,32)
+    let train = corpus(mut seen,51037,2048)
+    let p = g.init(42)
+    let opt = AdamW.new(g.count())
+    let rng = Random { state: 42 }
+    let inputs = Vec.new<Vec<f32>>()
+    let batches = Vec.new<Batch>()
+    for i in 1..=205 {
+        let b = batch(train,mut rng)
+        inputs.push(input_row(b,i))
+        batches.push(move b)
+    }
+    let held = zeros(valid.len())
+    for i in 0..valid.len() { held[i] = valid[i].to_f32() }
+    inputs.push(move held)
+    fixture(g,p,inputs,path)?
+    let rows = zeros(16)
+    let base = GpuTrainer.open_batch(g,p,opt,16,128)?
+    let reference = base.update(batches[0],0.003,0.05,false,mut rows)?
+    let expected = zeros(g.count())
+    base.d.get(base.buffers.grad,mut expected)?
+    base.close()?
+
+    let ctx = Vec.filled<u64>(1,0)
+    check(Cuda.retain(mut ctx,0),"precision retain")?
+    check(Cuda.current(ctx[0]),"precision context")?
+    let before = free_vram()?
+    let s = GpuTrainer.open_precision(g,p,opt,16,128,false,precision)?
+    let prepared = free_vram()?
+    let arena = memory_plan(g,16,128,1,false)?.workspace()
+    std.sys.Stdio.write_out("device=$name size=$size dtype=$dtype storage=fp32 scale=${precision.scale} rows=16 context=128 vocab=257 workspace=$arena\n")?
+    let loss = s.update(batches[0],0.003,0.05,false,mut rows)?
+    let first = free_vram()?
+    let observed = zeros(g.count())
+    s.d.get(s.buffers.grad,mut observed)?
+    let absolute = max_diff(expected,observed)
+    let diff: f64 = 0.0
+    let norm: f64 = 0.0
+    for i in 0..expected.len() {
+        let x = expected[i].to_f64()
+        let delta = observed[i].to_f64()-x
+        norm = norm+x*x
+        diff = diff+delta*delta
+    }
+    let relative = std.f64.sqrt(diff/norm)
+    std.sys.Stdio.write_out("fp32_loss=$reference loss=$loss max_grad_diff=$absolute relative_l2=$relative mma_products=${s.executed}\n")?
+    if !(std.f32.abs(reference-loss) < 0.003 && absolute < 0.005 && relative < 0.02) { fail std.Malformed { at: 1 } }
+    let weights = zeros(g.count())
+    let timer = std.time.Timer.start()
+    for step in 2..=205 {
+        if step > 5 && (step-6)%50 == 0 { timer = std.time.Timer.start() }
+        let train_loss = s.update(batches[step-1],0.003,0.05,false,mut rows)?
+        if step >= 5 && (step-5)%50 == 0 {
+            let ns = timer.elapsed_ns()
+            s.d.get(0,mut weights)?
+            let score = evaluate(g,weights,valid)
+            if !std.f32.is_finite(score) { fail std.Malformed { at: step } }
+            let elapsed: u64 = if step == 5 { 0 } else { ns }
+            std.sys.Stdio.write_out("step=$step train=$train_loss held_out=$score window_ns=$elapsed mma_products=${s.executed}\n")?
+        }
+    }
+    let last = free_vram()?
+    s.close()?
+    check(Cuda.release(0),"precision release")?
+    std.sys.Stdio.write_out("free_before=$before free_prepared=$prepared free_first=$first free_last=$last\n")?
+}
+
 fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    if args.len() == 1 && args[0] == "check-underflow" {
+        let _ = device_name()?
+        let raw = tiny_product(Precision { fp16: true })?
+        let scaled = tiny_product(Precision { fp16: true, scale: 128 })?
+        let brain = tiny_product(Precision { bf16: true })?
+        std.sys.Stdio.write_out("fp16=$raw fp16_scaled=$scaled bf16=$brain\n")?
+        if raw != 0.0 || scaled != 0.00000011920928955078125 || brain != scaled { fail std.Malformed { at: 0 } }
+        return
+    }
+    if args.len() == 4 && args[0] == "precision" { return precision_trial(args[1],args[2],args[3])? }
     if args.len() < 2 {
-        std.sys.Stdio.write_out("bloodtorch-gpu check SIZE [VOCAB CONTEXT] | check-batch SIZE ROWS CONTEXT [MEMORY_VOCAB] | attention SIZE ROWS CONTEXT square|tiled [NEW.bin] | train SIZE STEPS NEW.bt [SEED] | bench SIZE NEW.bt NEW.bin\n")?
+        std.sys.Stdio.write_out("bloodtorch-gpu check SIZE [VOCAB CONTEXT] | check-batch SIZE ROWS CONTEXT [MEMORY_VOCAB] | check-underflow | precision SIZE fp32|bf16|fp16 NEW.bin | attention SIZE ROWS CONTEXT square|tiled [NEW.bin] | train SIZE STEPS NEW.bt [SEED] | bench SIZE NEW.bt NEW.bin\n")?
         return
     }
     let profile = args[0] == "attention" && (args.len() == 5 || args.len() == 6) && (args[4] == "square" || args[4] == "tiled")
