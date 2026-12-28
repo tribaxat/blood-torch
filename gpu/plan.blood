@@ -127,6 +127,25 @@ fn Device.step(d: Device) needs { Cuda, std.sys.Stdio } fails { std.Malformed } 
     check(Cuda.sync(d.stream),"training step")?
 }
 
+// Optional device-only timing for the matched worker comparison.
+// Events bracket graph replay on the trainer stream, excluding both copies.
+fn Device.timed_step(d: Device) -> f32 needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    let events = Vec.filled<u64>(1,0)
+    check(Cuda.event(mut events,0),"event")?
+    let begin = events[0]
+    defer { let _ = Cuda.drop_event(begin) }
+    check(Cuda.event(mut events,0),"event")?
+    let end = events[0]
+    defer { let _ = Cuda.drop_event(end) }
+    check(Cuda.record_event(begin,d.stream),"start")?
+    check(Cuda.replay(d.exec,d.stream),"training step")?
+    check(Cuda.record_event(end,d.stream),"stop")?
+    check(Cuda.sync(d.stream),"training step")?
+    let elapsed = zeros(1)
+    check(Cuda.elapsed(mut elapsed,begin,end),"elapsed")?
+    elapsed[0]
+}
+
 fn Device.close(d: Device) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
     check(Cuda.drop_exec(d.exec),"drop executable")?
     check(Cuda.drop_blas(d.blas),"drop blas")?

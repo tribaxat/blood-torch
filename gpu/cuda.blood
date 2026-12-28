@@ -3,6 +3,10 @@ namespace bloodtorch
 // Windows x64 CUDA driver and cuBLAS ABI. Device pointers stay on the GPU.
 extern service Cuda {
     fn attribute(@ptr mut value: [i32], attribute: i32, device: i32) -> i32 = "cuDeviceGetAttribute"
+    fn event(@ptr mut dst: [u64], flags: u32) -> i32 = "cuEventCreate"
+    fn record_event(event: u64, stream: u64) -> i32 = "cuEventRecord"
+    fn elapsed(@ptr mut dst: [f32], begin: u64, end: u64) -> i32 = "cuEventElapsedTime"
+    fn drop_event(event: u64) -> i32 = "cuEventDestroy_v2"
     fn init(flags: u32) -> i32 = "cuInit"
     fn name(@ptr mut dst: [u8], size: i32, device: i32) -> i32 = "cuDeviceGetName"
     fn available(@ptr mut free: [u64], @ptr mut total: [u64]) -> i32 = "cuMemGetInfo_v2"
