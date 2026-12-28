@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## [0.5.0](https://github.com/tribaxat/blood-torch/tree/v0.5.0) — unreleased
+## [0.5.0](https://github.com/tribaxat/blood-torch/tree/v0.5.0) — 2026-12-29
 
 [Migration and v0.4.0 file recheck](docs/release-0.5.0.md) · [CPU workflow results](https://github.com/tribaxat/blood-torch/actions/workflows/cpu.yml) · [Changes since v0.4.0](https://github.com/tribaxat/blood-torch/compare/v0.4.0...v0.5.0)
 

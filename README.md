@@ -4,11 +4,11 @@
 [![License MIT](https://img.shields.io/badge/license-MIT-27785d)](LICENSE)
 [![Blood 0.0.25](https://img.shields.io/badge/Blood-0.0.25-a33143)](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
 
-Train GPTs in [Blood](https://github.com/anomalyco/blood) on CPU or CUDA. Use the library in your own program, run the command-line trainer or stream requests to a worker that keeps the model and optimizer in memory. **Training needs no Python or PyTorch.**
+Machine learning in [Blood](https://github.com/anomalyco/blood) on CPU or CUDA. Build models from tensors, a reverse-mode tape, layers and optimizers, or train GPTs with the specialized trainer. Use the library in your own program, run the command-line trainer or stream requests to a worker that keeps the model and optimizer in memory. **Training needs no Python or PyTorch.**
 
-**BloodTorch 0.4.0** — configure a GPT, stream UTF-8 documents, train on CPU or CUDA and resume from an optimizer snapshot. [Tested combinations, migration and limits](docs/release-0.4.0.md). The [worker guide](runtime/README.md) includes a complete example. The [changelog](CHANGELOG.md) details changes since v0.3.1.
+**BloodTorch 0.5.0** adds CPU and CUDA tensors, a reverse-mode tape, named parameters, optimizers, layers and a way to extend them, on top of the unchanged GPT library, workers and model, checkpoint and resume file formats. It adds two new byte formats for named parameters (BTPS) and optimizer state (BTOP). [Migration, v0.4.0 file recheck and limits](docs/release-0.5.0.md) · [Operator and dtype matrix](docs/compatibility.md) · [Changelog](CHANGELOG.md).
 
-**BloodTorch 0.5.0** adds CPU and CUDA tensors, a reverse-mode tape, named parameters, optimizers, layers and a way to extend them, on top of the unchanged GPT library, workers and model, checkpoint and resume file formats. It adds two new byte formats for named parameters (BTPS) and optimizer state (BTOP). It is not tagged yet, and v0.4.0 is the latest tag. [Migration, v0.4.0 file recheck and limits](docs/release-0.5.0.md).
+**BloodTorch 0.4.0** configured GPTs, streamed UTF-8 documents, trained on CPU or CUDA and resumed from optimizer snapshots. All of it is unchanged in 0.5.0. [Tested combinations and limits](docs/release-0.4.0.md). The [worker guide](runtime/README.md) includes a complete example.
 
 [Quick start](#quick-start) · [Library example](#use-the-library) · [Worker benchmarks](runtime/README.md#worker-benchmark) · [PyTorch comparison](GPU.md) · [Configuration](docs/configuration.md)
 
@@ -18,9 +18,19 @@ BloodTorch provides the native training library. Five companion projects have se
 
 See [project responsibilities and dependencies](docs/ecosystem.md) or start with the [v1.0 roadmap](https://github.com/tribaxat/blood-torch/issues/2).
 
-## Try BloodTorch 0.4.0
+## Try the tensor API
 
-From the [v0.4.0 source](https://github.com/tribaxat/blood-torch/tree/v0.4.0), follow the quick start and try a [custom GPT shape](docs/configuration.md#model-shapes), [estimate its memory](docs/memory.md) and train it with a [versioned file](docs/snapshots.md).
+Three example packages use only public functions, each from its own project. The [classifier](docs/classifier.md) trains a multilayer model on generated rings, saves it and reloads it bit for bit in a second process. The [GPT example](docs/composable-gpt.md#running-it-from-your-own-project) builds the byte GPT from layers and matches the specialized trainer. The [custom layer](docs/extending.md) adds its own operator and backward rule and passes a numerical gradient check. Check what each operation supports in the [compatibility matrix](docs/compatibility.md).
+
+```powershell
+pwsh -NoProfile -File verify/classifier.ps1
+pwsh -NoProfile -File verify/custom-layer.ps1
+pwsh -NoProfile -File verify/examples.ps1 -Local
+```
+
+## Try the GPT trainer
+
+From the [v0.5.0 source](https://github.com/tribaxat/blood-torch/tree/v0.5.0), follow the quick start and try a [custom GPT shape](docs/configuration.md#model-shapes), [estimate its memory](docs/memory.md) and train it with a [versioned file](docs/snapshots.md).
 
 ```powershell
 ./bloodtorch.exe config 1x32
@@ -48,7 +58,7 @@ The v0.3.0 worker measured **2.12 million targets/s** on an RTX 3090 and **64,76
 The tested platform is **Windows x64** with PowerShell 7, Visual Studio 2022 Build Tools or Visual Studio 2022 with the C++ desktop workload, and a Windows SDK. The bootstrap downloads pinned Blood and LLVM-MinGW archives, checks SHA-256 digests and extracts build tools into `.tools`. It leaves the system PATH unchanged.
 
 ```powershell
-git clone --branch v0.4.0 https://github.com/tribaxat/blood-torch.git
+git clone --branch v0.5.0 https://github.com/tribaxat/blood-torch.git
 cd blood-torch
 pwsh -NoProfile -File bootstrap.ps1
 pwsh -NoProfile -File build.ps1
@@ -100,19 +110,14 @@ These results cover one machine and one fixed workload. The [benchmark report](G
 
 ## Use the library
 
-From another Blood 0.0.25 package with Git available, install the tagged CPU library. See the [migration guide](docs/release-0.4.0.md#migration-from-v031) for existing projects. The scheduler grant lets the library run parallel CPU tasks. Blood checks this grant even when your program only calls the sequential API.
-
-```powershell
-blood pkg add github:tribaxat/blood-torch@v0.4.0 --name bloodtorch --caps Scheduler
-blood check
-```
-
-Once the v0.5.0 tag exists, use this line instead. It does not resolve before then.
+From another Blood 0.0.25 package with Git available, install the tagged CPU library. See the [v0.5.0 migration guide](docs/release-0.5.0.md#upgrade-from-v040) for existing projects. The scheduler grant lets the library run parallel CPU tasks. Blood checks this grant even when your program only calls the sequential API.
 
 ```powershell
 blood pkg add github:tribaxat/blood-torch@v0.5.0 --name bloodtorch --caps Scheduler
 blood check
 ```
+
+A project on v0.4.0 keeps working with `@v0.4.0`.
 
 The [one-step example](examples/one-step/main.blood) is a second package in the [workspace](workspace.blood). It imports `bloodtorch`, trains on the bytes of `ABCD` and checks that the loss on the same sequence decreases. Run it after building with `.\runs\one-step.exe`.
 

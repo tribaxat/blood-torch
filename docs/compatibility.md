@@ -2,7 +2,7 @@
 
 This page is new in 0.5.0 (issue 35). It lists every public operation of the v0.5 tensor API with the dtypes it accepts on the CPU, what the CUDA path does with it, the numerical limit that is fixed for it and the typed error for each case it refuses. Every cell comes from the code, the tests or a check named in the cell. Where nothing covers a claim, the cell says so.
 
-Reproduce the rows that run on the CPU with [`verify/compatibility.ps1`](../verify/compatibility.ps1). It is not part of CI. The CUDA column is checked only by [`verify/cuda-tensors.ps1`](../verify/cuda-tensors.ps1), which needs a GPU and is not part of CI either. Performance is in [Performance against the baselines](#performance-against-the-baselines).
+Reproduce the rows that run on the CPU with [`verify/compatibility.ps1`](../verify/compatibility.ps1). CI runs it. The CUDA column is checked only by [`verify/cuda-tensors.ps1`](../verify/cuda-tensors.ps1), which needs a GPU and is not part of CI either. Performance is in [Performance against the baselines](#performance-against-the-baselines).
 
 ## How to read it
 

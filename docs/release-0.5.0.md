@@ -1,12 +1,12 @@
 # BloodTorch 0.5.0 release notes
 
-**Status** — the v0.5.0 tag does not exist yet. These notes describe the source tree that will be tagged. Until then the latest tag is [v0.4.0](release-0.4.0.md). The date, the resolved commit and the CI results are filled in when the tag is created.
+**Status** — released on 2026-12-29 as tag `v0.5.0`, source only: there is no GitHub release and no registry upload. The resolved commit, the tag's CI run and the clean installation check are linked from the [v0.5 tracker](https://github.com/tribaxat/blood-torch/issues/19).
 
 **Supported scope** — as in v0.4.0: one Windows x64 CPU or one CUDA device, source-only distribution under the [MIT license](../LICENSE), Blood 0.0.25. Version 0.5.0 adds a tensor and autograd API next to the GPT library. It does not replace the GPT library, the workers or the command line.
 
 ## What is new
 
-Everything below is opt-in. The [changelog](../CHANGELOG.md#050--unreleased) lists the issues.
+Everything below is opt-in. The [changelog](../CHANGELOG.md#050--2026-12-29) lists the issues.
 
 | Area | Guide | What it gives you |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ A comparison of the v0.4.0 tag with this tree shows no change to the GPT, tokeni
 
 ## Upgrade from v0.4.0
 
-Nothing needs converting. Keep the same worker count, rows, context, dataset identity and precision settings when you continue a run, as [before](release-0.4.0.md#migration-from-v031). Install the new tag from a fresh directory, using the commands below after the v0.5.0 tag exists. They fail before that.
+Nothing needs converting. Keep the same worker count, rows, context, dataset identity and precision settings when you continue a run, as [before](release-0.4.0.md#migration-from-v031). Install the new tag from a fresh directory with the commands below.
 
 ```powershell
 'Package { name: "demo", entry: "demo.main" }' | Set-Content package.blood -Encoding ascii
@@ -117,7 +117,7 @@ The v0.4.0 README commands also run unchanged: `config 1x32`, `plan 1x32 16 128 
 
 - The recheck is CPU only. CUDA files written by v0.4.0 were not loaded here. The documented CUDA tolerance of 0.0001 absolute loss is unchanged and was not rechecked. Run `./verify/snapshots.ps1 -Gpu` on a CUDA host.
 - One machine, one Windows x64 platform, one run. CPU results are exact for the same worker count. A different CPU count or build flags are not covered.
-- The install commands for v0.5.0 cannot be run before the tag exists. `./verify/consumer.ps1 -Revision <sha>` tests a pushed revision.
+- The tag's install is checked by its own CI run, in the step "Install the published tag outside the workspace". Repeat it with `./verify/consumer.ps1 -Revision <sha>`.
 - The CUDA tape supports a few operators. Operators, dtypes and performance are described in the individual guides, not repeated here.
 - The recheck covers files, not training quality. It adds no speed claim.
 
