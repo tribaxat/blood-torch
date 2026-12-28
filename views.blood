@@ -36,6 +36,7 @@ fn Layout.is_contiguous(l: Layout) -> bool {
 // True when two indices can name one storage position. Only a broadcast axis
 // (stride 0, length above 1) does that to a layout built by this module.
 fn Layout.overlaps(l: Layout) -> bool {
+    if l.count == 0 { return false }
     for i in 0..l.rank { if l.dims[i] > 1 && l.steps[i] == 0 { return true } }
     false
 }
@@ -151,6 +152,8 @@ fn Tensor.view_mut(mut t: Tensor) -> TensorViewMut {
     TensorViewMut { data: t.values_mut(), layout }
 }
 fn TensorViewMut.layout(v: TensorViewMut) -> Layout { v.layout }
+// The raw slice, for an operator that walks layout() itself.
+fn TensorViewMut.storage(mut v: TensorViewMut) -> [f32] { v.data }
 fn TensorViewMut.at(v: TensorViewMut, index: [u64]) -> f32 { v.data[v.layout.position(index)] }
 fn TensorViewMut.set(mut v: TensorViewMut, index: [u64], value: f32) { v.data[v.layout.position(index)] = value }
 
@@ -166,6 +169,15 @@ fn TensorViewMut.permute(move v: TensorViewMut, axes: [u64]) -> TensorViewMut fa
 }
 fn TensorViewMut.slice(move v: TensorViewMut, axis: u64, start: u64, end: u64) -> TensorViewMut fails { TensorError } {
     let layout = v.layout.sliced(axis,start,end)?
+    TensorViewMut { data: v.data, layout }
+}
+fn TensorViewMut.transpose(move v: TensorViewMut, a: u64, b: u64) -> TensorViewMut fails { TensorError } {
+    let axes: [u64; 8] = [0,1,2,3,4,5,6,7]
+    if a >= v.layout.rank { fail TensorError.Axis { axis: a, rank: v.layout.rank } }
+    if b >= v.layout.rank { fail TensorError.Axis { axis: b, rank: v.layout.rank } }
+    axes[a] = b
+    axes[b] = a
+    let layout = v.layout.permuted(axes[0..v.layout.rank])?
     TensorViewMut { data: v.data, layout }
 }
 // Stretching an axis would make two indices share one element: refused.

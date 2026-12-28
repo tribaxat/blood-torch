@@ -195,6 +195,36 @@ test "writes through broadcast views are refused and storage survives" {
     // A size-1 axis stretched to 1 or an empty target is no overlap either.
     let e = Tensor.zeros([1])?
     assert e.view_mut().broadcast([0])?.layout().len() == 0
+    // Nothing is stored in an empty broadcast, so nothing overlaps.
+    assert e.view_mut().broadcast([0,5])?.layout().len() == 0
+}
+
+test "broadcast to a higher rank keeps the stride of an equal axis" {
+    let t = ramp([3,2])?
+    let b = t.view().broadcast([4,3,2])?
+    assert b.layout().strides()[0] == 0 && b.layout().strides()[1] == 2 && b.layout().strides()[2] == 1
+    for a in 0..4 { for r in 0..3 { for c in 0..2 { assert b.at([a,r,c]) == (r*2+c).to_f32() } } }
+    // A transposed input has strides [1,2]: the equal axes must carry them over.
+    let p = t.view().permute([1,0])?.broadcast([2,2,3])?
+    assert p.layout().strides()[1] == 1 && p.layout().strides()[2] == 2 && p.at([1,1,2]) == 5.0
+}
+
+test "transpose refuses an out-of-range axis in either position" {
+    let t = ramp([2,3])?
+    assert transpose_err(t.view(), 9,0) == Option.Some(TensorError.Axis { axis: 9, rank: 2 })
+    assert transpose_err(t.view(), 0,9) == Option.Some(TensorError.Axis { axis: 9, rank: 2 })
+    let w = t.view_mut().transpose(0,1)?
+    w.set([2,1],7.0)
+    assert t.at([1,2]) == 7.0
+}
+
+test "a writable view hands its storage to an operator" {
+    let t = ramp([2,3])?
+    let w = t.view_mut().transpose(0,1)?
+    let l = w.layout()
+    let s = w.storage()
+    s[l.position([2,1])] = -1.0
+    assert t.at([1,2]) == -1.0
 }
 
 test "rejected operations change nothing and allocate nothing" {
