@@ -60,15 +60,15 @@ priv fn op_lanes(op: Arith, x: simd<f32, 8>, y: simd<f32, 8>) -> simd<f32, 8> {
     }
 }
 
-// One run along the last axis. Eight lanes at a time when both operands step
-// by one, then the remaining 0 to 7 elements, and every element when they do
-// not. Division by zero follows IEEE 754 and never traps.
+// One run along the last axis. Eight lanes at a time when each operand steps
+// by one or repeats one element, then the remaining 0 to 7 elements, and every
+// element for any other step. Division by zero follows IEEE 754 and never traps.
 priv fn op_row(mut o: [f32], at: u64, a: [f32], i: u64, sa: u64, b: [f32], j: u64, sb: u64, n: u64, op: Arith) {
     let k: u64 = 0
-    if sa == 1 && sb == 1 {
+    if sa <= 1 && sb <= 1 {
         while k+8 <= n {
-            let x = std.simd.f32x8.load_slice(a, i+k)
-            let y = std.simd.f32x8.load_slice(b, j+k)
+            let x = if sa == 1 { std.simd.f32x8.load_slice(a, i+k) } else { std.simd.f32x8.splat(a[i]) }
+            let y = if sb == 1 { std.simd.f32x8.load_slice(b, j+k) } else { std.simd.f32x8.splat(b[j]) }
             std.simd.f32x8.store_slice(op_lanes(op,x,y), mut o, at+k)
             k = k+8
         }
@@ -108,6 +108,55 @@ fn TensorView.add(a: TensorView, b: TensorView) -> Tensor fails { TensorError } 
 fn TensorView.sub(a: TensorView, b: TensorView) -> Tensor fails { TensorError } { op_binary(a,b,.Sub)? }
 fn TensorView.mul(a: TensorView, b: TensorView) -> Tensor fails { TensorError } { op_binary(a,b,.Mul)? }
 fn TensorView.div(a: TensorView, b: TensorView) -> Tensor fails { TensorError } { op_binary(a,b,.Div)? }
+
+// Reduction when the last kept axis steps less than the last reduced one, such
+// as [N,D] over axis 0. Up to 32 neighbouring results accumulate together, so
+// each stretch of storage is read once, not once per result. Each result still
+// adds the same elements in the same order as the walk in op_reduce. The first
+// `kept` axes of `l` are kept.
+priv fn op_columns(mut o: [f32], src: [f32], l: Layout, kept: u64, group: u64, fold: Fold) {
+    let top = fold is .Max
+    let start: f64 = if top { std.f32.NEG_INFINITY.to_f64() } else { -0.0 }
+    let len = l.dims[kept-1]
+    let step = l.steps[kept-1]
+    let runs: [u64; 8] = [1,1,1,1,1,1,1,1]
+    for i in kept..l.rank { runs[i-kept] = l.dims[i] }
+    let outer: [u64; 8] = [0,0,0,0,0,0,0,0]
+    let row: u64 = 0
+    while true {
+        let base = op_pos(l,outer,kept-1)
+        let c: u64 = 0
+        while c < len {
+            let w = if len-c < 32 { len-c } else { 32 }
+            let acc: [f64; 32] = [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,
+                0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+            for j in 0..w { acc[j] = start }
+            let index: [u64; 8] = [0,0,0,0,0,0,0,0]
+            while true {
+                let at = base+c*step
+                for i in kept..l.rank { at = at+index[i-kept]*l.steps[i] }
+                if top {
+                    // A NaN stays. The first of two equal values stays, as in op_reduce.
+                    for j in 0..w {
+                        let x = src[at+j*step].to_f64()
+                        if acc[j] == acc[j] && !(x <= acc[j]) { acc[j] = x }
+                    }
+                } else { for j in 0..w { acc[j] = acc[j]+src[at+j*step].to_f64() } }
+                if !op_bump(mut index,runs,l.rank-kept) { break }
+            }
+            for j in 0..w {
+                o[row*len+c+j] = match fold {
+                    .Sum => acc[j].to_f32(),
+                    .Mean => (acc[j]/group.to_f64()).to_f32(),
+                    .Max => if acc[j] == acc[j] { acc[j].to_f32() } else { std.f32.NAN },
+                }
+            }
+            c = c+w
+        }
+        row = row+1
+        if !op_bump(mut outer,l.dims,kept-1) { break }
+    }
+}
 
 priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor fails { TensorError } {
     let l = v.layout
@@ -153,6 +202,11 @@ priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor 
         return out
     }
     let pl = w.layout
+    let kept = l.rank-axes.len()
+    if kept > 0 && kept < l.rank && pl.steps[kept-1] < pl.steps[l.rank-1] {
+        op_columns(mut o,v.data,pl,kept,group,fold)
+        return out
+    }
     let n = if l.rank == 0 { 1 } else { pl.dims[l.rank-1] }
     let sn = if l.rank == 0 { 0 } else { pl.steps[l.rank-1] }
     let outer = if l.rank == 0 { 0 } else { l.rank-1 }

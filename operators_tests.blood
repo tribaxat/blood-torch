@@ -325,8 +325,8 @@ test "elementwise operators refuse incompatible shapes before allocating" {
     let t1 = std.perf.heap_allocs()
     assert ot_err_binary(tall.view(),wide.view()) == Option.Some(TensorError.Oversized)
     assert std.perf.heap_allocs() == t1
-    let fit = Tensor.zeros([65536,1])?.view().add(Tensor.zeros([1,16384])?.view())?
-    assert fit.layout().len() == 1073741824
+    // The limit itself is allowed. Only the layout is built, so the test needs no 4 GiB.
+    assert Layout.new([65536,16384],.F32)?.len() == 1073741824
 }
 
 test "an operator allocates its result and nothing else" {
@@ -365,6 +365,39 @@ test "reductions match a reference over every axis subset" {
             }
         }
     }
+}
+
+test "a leading axis reduces like the same data with that axis last" {
+    // The two layouts take different walks. Widths lie around the block of 32 results.
+    for cols in [1u64,31,32,33,64,71] {
+        let data = Vec.new<f32>()
+        for i in 0..9*cols {
+            let x = ((i*37+5) % 101).to_f32()*0.0137-0.6
+            data.push(if i % 13 == 0 { x*1000000.0 } else { x })
+        }
+        let a = Tensor.from_vec(move data,[9,cols])?
+        // Specials in the last column, which is in the tail of its block.
+        a.set([0,cols-1],std.f32.NEG_INFINITY)
+        a.set([4,cols-1],std.f32.NAN)
+        a.set([5,cols-1],3.0)
+        for r in 0..9 { a.set([r,0],if cols == 1 { a.at([r,0]) } else { -0.0 }) }
+        let t = a.view().transpose(0,1)?.to_tensor()?
+        let pairs = [(a.view().sum([0],false)?,t.view().sum([1],false)?),
+            (a.view().mean([0],false)?,t.view().mean([1],false)?),
+            (a.view().max([0],false)?,t.view().max([1],false)?)]
+        for p in pairs {
+            let x = p.0.values()
+            let y = p.1.values()
+            assert x.len() == cols && y.len() == cols && std.f32.is_nan(x[cols-1])
+            for i in 0..cols { assert x[i].to_bits() == y[i].to_bits() }
+        }
+    }
+    // Two leading axes at once, the gradient of a bias, and a strided kept axis with an offset.
+    let b = ot_fill([3,5,40],2)?
+    ot_same(b.view().sum([0,1],false)?,ot_ref_reduce(b.view(),3,false,0),0.0)
+    let v = b.view().slice(2,3,37)?.slice(1,1,4)?
+    ot_same(v.sum([0,1],true)?,ot_ref_reduce(v,3,true,0),0.0)
+    ot_same(v.max([0],false)?,ot_ref_reduce(v,1,false,2),0.0)
 }
 
 test "reduction results have the documented shape and ignore the axis order" {
@@ -587,9 +620,6 @@ test "matmul refuses vectors, inner and batch mismatches before allocating" {
     let t2 = std.perf.heap_allocs()
     assert ot_err_matmul(tall.view(),wide.view()) == Option.Some(TensorError.Oversized)
     assert std.perf.heap_allocs() == t2
-    // And a fitting output is accepted: 65536 x 16384 = 2^30 elements is the limit. The inner length 0 keeps
-    // the 2^30 multiply-adds out of the test. The 4 GiB result remains, as in the elementwise limit test.
-    assert Tensor.zeros([65536,0])?.view().matmul(Tensor.zeros([0,16384])?.view())?.layout().len() == 1073741824
 }
 
 test "inputs are unchanged by an operator" {
