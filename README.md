@@ -8,6 +8,9 @@ Train GPTs in [Blood](https://github.com/anomalyco/blood) on CPU or CUDA. Use th
 
 **BloodTorch 0.4.0** — configure a GPT, stream UTF-8 documents, train on CPU or CUDA and resume from an optimizer snapshot. [Tested combinations, migration and limits](docs/release-0.4.0.md). The [worker guide](runtime/README.md) includes a complete example. The [changelog](CHANGELOG.md) details changes since v0.3.1.
 
+**BloodTorch 0.5.0** adds CPU and CUDA tensors, a reverse-mode tape, named parameters, optimizers, layers and a way to extend them, on top of the unchanged GPT library, workers and file formats. It is not tagged yet, and v0.4.0 is the latest tag. [Migration, v0.4.0 file recheck and limits](docs/release-0.5.0.md).
+
+
 [Quick start](#quick-start) · [Library example](#use-the-library) · [Worker benchmarks](runtime/README.md#worker-benchmark) · [PyTorch comparison](GPU.md) · [Configuration](docs/configuration.md)
 
 ## BloodTorch ecosystem
@@ -105,6 +108,13 @@ blood pkg add github:tribaxat/blood-torch@v0.4.0 --name bloodtorch --caps Schedu
 blood check
 ```
 
+Once the v0.5.0 tag exists, use this line instead. It does not resolve before then.
+
+```powershell
+blood pkg add github:tribaxat/blood-torch@v0.5.0 --name bloodtorch --caps Scheduler
+blood check
+```
+
 The [one-step example](examples/one-step/main.blood) is a second package in the [workspace](workspace.blood). It imports `bloodtorch`, trains on the bytes of `ABCD` and checks that the loss on the same sequence decreases. Run it after building with `.\runs\one-step.exe`.
 
 ```blood
@@ -119,7 +129,7 @@ let grad = g.backward(weights,x,4,pred)
 let norm = optimizer.update(mut weights,grad,0.0001)
 ```
 
-See the [library guide](docs/library.md) for the manifest, tensor layout and checkpoint format. BloodTorch implements the gradients for this GPT architecture. The session worker supports custom corpora and checkpoint resume. General automatic differentiation, distributed training and mixed precision remain outside this version.
+See the [library guide](docs/library.md) for the manifest, tensor layout and checkpoint format. BloodTorch implements the gradients for this GPT architecture. The session worker supports custom corpora and checkpoint resume. The opt-in [reverse-mode tape](docs/autograd.md) differentiates the listed tensor operators. Distributed training remains outside this version.
 
 ## Inside the implementation
 
