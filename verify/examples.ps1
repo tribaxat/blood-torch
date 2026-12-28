@@ -32,13 +32,14 @@ $tools = "$root/.tools/bin;$root/.tools/llvm/bin"
 $restricted = "$tools;$env:WINDIR/System32"
 
 # No CUDA library on the restricted path, and no Python. nvcuda.dll is the driver and sits in System32
-# on a machine with a GPU, so it is reported and not required to be absent; the programs must not import it.
+# on a machine with a GPU, so it is printed once and not required to be absent; the programs must not import it.
 function Assert-NoCuda {
     foreach ($dir in $restricted -split ';') {
         $hit = Get-ChildItem -Path $dir -File -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -match '^(cublas|cublasLt|cudart|cudnn|curand|cusolver|cusparse|cufft|nvrtc)\w*\.dll$' }
         Need (!$hit) "A CUDA library is reachable: $($hit.FullName -join ', ')"
     }
+    if (Test-Path "$env:WINDIR/System32/nvcuda.dll") { Write-Output 'note: the GPU driver nvcuda.dll is in System32; the programs must not import it (checked below)' }
     if (Get-Command python,python3,py -ErrorAction SilentlyContinue) { throw 'Python is on the restricted path' }
 }
 function Assert-NoCudaImport($exe) {
@@ -62,6 +63,11 @@ try {
                 'Workspace { members: ["lib","app"] }' | Set-Content workspace.blood -Encoding ascii
                 Copy-Item "$root/examples/$name/main.blood" app
                 (Get-Content "$root/examples/$name/package.blood" -Raw).Replace('"../.."','"../lib"') | Set-Content app/package.blood -Encoding ascii
+                # The workspace below replaces the committed package.blood, so check that file itself: right entry, path that resolves.
+                $pkg = Get-Content "$root/examples/$name/package.blood" -Raw
+                Need ($pkg -match 'source: \.Path \{ path: "(\.\./\.\.)" \}' -and (Test-Path (Join-Path "$root/examples/$name" "$($Matches[1])/package.blood"))) "examples/$name/package.blood does not depend on the library by a path that resolves to it"
+                Need ($pkg -match "entry: `"$ns\.main`"") "examples/$name/package.blood has the wrong entry"
+                Pass "$name committed package.blood: entry $ns.main, path dependency that resolves to the library"
                 Set-Location app
                 Skip "$name lock names the commit (a path dependency has no lock)"
                 Skip "$name grant is exactly Scheduler, and is refused without it (a path dependency is not checked for grants)"
