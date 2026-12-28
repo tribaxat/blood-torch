@@ -10,6 +10,8 @@
 - [#9](https://github.com/tribaxat/blood-torch/issues/9) added opt-in [masked gradient accumulation](docs/accumulation.md) with cancellation and one optimizer step per effective batch. [Measurements](benchmarks/accumulation/README.md) include the throughput cost of splitting a batch.
 - [#10](https://github.com/tribaxat/blood-torch/issues/10) added a [bounded UTF-8 host stream](docs/stream.md) with deterministic ordering and a model-bound resume cursor.
 
+- [#11](https://github.com/tribaxat/blood-torch/issues/11) verified the [9.95M single-GPU pilot](benchmarks/pilot/README.md) twice. A bounded CUDA gradient-norm reduction corrected a first-step parity failure on the larger model.
+
 ## [0.3.1](https://github.com/tribaxat/blood-torch/compare/v0.3.0...v0.3.1) — 2026-12-28
 
 - Corrected the [GitHub installation command](docs/library.md#install-from-github) to include `--caps Scheduler`. Blood 0.0.25 requires this grant for the parallel CPU routines, including when an application only uses the sequential example.

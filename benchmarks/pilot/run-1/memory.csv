@@ -1,0 +1,12 @@
+"phase","peak_working_set_bytes","whole_gpu_mib"
+"cpu-control","438972416",
+"cpu-resumed","439529472",
+"cuda-ready","680239104","3014"
+"cuda-control","680239104","3046"
+"cuda-resumed","564817920","3046"
+"cuda-8","564817920","3046"
+"cuda-16","564817920","3046"
+"cuda-24","564817920","3046"
+"cuda-32","564817920","3046"
+"cuda-export","668745728","3046"
+"cpu-export","225357824",

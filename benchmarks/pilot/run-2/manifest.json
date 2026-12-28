@@ -1,0 +1,153 @@
+{
+  "revision": "6fa7633ee88e61b9381d82a0a132b78f5ea772d5",
+  "dirty": false,
+  "sources_dirty": false,
+  "started_utc": "2026-12-28T16:49:32.9298905Z",
+  "compiler": "blood 0.0.25 (#02fef4fd, store vintage #e480e909)",
+  "cpu": "AMD Ryzen 7 5700X 8-Core Processor",
+  "gpu": "NVIDIA GeForce RTX 3090, 621.14, 24576 MiB",
+  "plan": {
+    "config": {
+      "layers": 8,
+      "width": 320,
+      "heads": 10,
+      "head_width": 32,
+      "mlp": 1280,
+      "vocab": 257,
+      "context": 128,
+      "position": "rotary",
+      "memory": false,
+      "params": 9946560
+    },
+    "plan": {
+      "dtype": "fp32",
+      "unit": "bytes",
+      "rows": 4,
+      "context": 128,
+      "targets": 512,
+      "parameters": 39786240,
+      "optimizer": 79572480,
+      "persistent": 119358720,
+      "cpu": {
+        "groups": 4,
+        "gradient": 198931200,
+        "activations": 94472192,
+        "attention": 23592960,
+        "logits": 526336,
+        "teacher": 0,
+        "estimated_peak": 436889600
+      },
+      "cuda": {
+        "supported": true,
+        "gradient": 39786240,
+        "activations": 212336640,
+        "attention": 41943040,
+        "logits": 1052672,
+        "scratch": 39680,
+        "workspace": 414516992,
+        "teacher": 0,
+        "device_total": 414516992,
+        "host_staging": 47144,
+        "host_total": 119405864
+      }
+    }
+  },
+  "seed": 42,
+  "rate": 0.001,
+  "updates": 32,
+  "training_targets": 16384,
+  "minimum_improvement_bits_per_byte": 0.5,
+  "dataset_identity": "CCF7701E8FA1F6EB838B58A65ABE5CDF074FC7F42CDCBB330FC93914DC035A1B",
+  "status": "complete",
+  "cpu-step1-sha256": "C98C757812993468DCF037F440E55C6F8EA0F842EBB30BBBDC5EBD65E997F9D5",
+  "cpu-control-sha256": "338A0398E4F53A0CAB99B75E5DC1DD22A58FF22BF711E0BE1B55942784E2E91D",
+  "cpu-replay-sha256": "338A0398E4F53A0CAB99B75E5DC1DD22A58FF22BF711E0BE1B55942784E2E91D",
+  "cpu-wall-ms": 3773.9918,
+  "before_mib": 2341,
+  "initial": {
+    "bits": 8.237108174497191,
+    "bytes": 576,
+    "tokens": 577,
+    "context": 128,
+    "windows": 5
+  },
+  "active_plan": {
+    "dtype": "fp32",
+    "unit": "bytes",
+    "rows": 4,
+    "context": 128,
+    "targets": 512,
+    "parameters": 39786240,
+    "optimizer": 79572480,
+    "persistent": 119358720,
+    "cpu": {
+      "groups": 4,
+      "gradient": 238717440,
+      "activations": 94472192,
+      "attention": 23592960,
+      "logits": 526336,
+      "teacher": 0,
+      "estimated_peak": 476677888
+    },
+    "cuda": {
+      "supported": true,
+      "gradient": 79572480,
+      "activations": 212336640,
+      "attention": 41943040,
+      "logits": 1052672,
+      "scratch": 41728,
+      "workspace": 454305280,
+      "teacher": 0,
+      "device_total": 454305280,
+      "host_staging": 49200,
+      "host_total": 119407920
+    }
+  },
+  "cuda-step1-sha256": "0F2076B3C1725817791CF69FF9EA961CC827DB58C4A10A2C1997CCBE92A7E913",
+  "cuda-control-sha256": "B85C65B3FE5799C5DF6D339FEEE5A58990F52E9D764E69B8AC9A87D847771D84",
+  "cuda-replay-sha256": "47FE0F598CBC2D42ECBA03C2F2EF9AAE9393992AE9D48D1BA0C6F12D3C1558A1",
+  "training_ms": 209.4731,
+  "targets_per_second": 78215.0,
+  "final": {
+    "bits": 1.0897435151758712,
+    "bytes": 576,
+    "tokens": 577,
+    "context": 128,
+    "windows": 5
+  },
+  "export_sha256": "024E813ECC070F9AD96B01EAB60156ED18DFF4B7BC38A0E2AFCD2940205B0E51",
+  "reloaded": {
+    "bits": 1.0897435151758712,
+    "bytes": 576,
+    "tokens": 577,
+    "context": 128,
+    "windows": 5
+  },
+  "generated": " a has a has a holue. ha a a a holue. ha a as ho",
+  "cuda-wall-ms": 6580.3931,
+  "cpu_gradients": [
+    0.0013207110506138998,
+    0.0015119432363117813,
+    0.01869838253454305,
+    0.0014059878083167133,
+    0.0008362772815709469,
+    8.781234438804405E-06,
+    -0.010845018467402552,
+    0.008342465543781872,
+    -0.0011287221537521692,
+    0.007230384923686506
+  ],
+  "cuda_gradients": [
+    0.0013207094901165693,
+    0.001511943756477558,
+    0.018698367969901302,
+    0.0014059668716441957,
+    0.0008362772815709469,
+    8.781319778502167E-06,
+    -0.010845028870718088,
+    0.008342461382455658,
+    -0.0011287221537521692,
+    0.0072303859640180605
+  ],
+  "finished_utc": "2026-12-28T16:49:47.6302994Z"
+}

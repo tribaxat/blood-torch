@@ -23,6 +23,8 @@ The latest release remains [v0.3.1](https://github.com/tribaxat/blood-torch/rele
 
 The [worker protocol](runtime/README.md#batch-geometry) supports explicit row counts. The original presets, batch defaults and checkpoint readers remain available. See the [reference measurements](benchmarks/v0.3.1/README.md) and [v0.4 tracker](https://github.com/tribaxat/blood-torch/issues/3) for tested cases and remaining experiments.
 
+A [9,946,560-parameter pilot](benchmarks/pilot/README.md) trained for 32 updates on one RTX 3090, resumed from a checkpoint and reloaded the exported model. The report includes the initial failed check and the repeat from a clean clone.
+
 ## Training on your own data
 
 Build the CPU worker after the [quick start](#quick-start) with `pwsh -File runtime/build.ps1`. Send JSON lines on standard input to control each update. A [CUDA library example](runtime/README.md#in-process-cuda-api) shows how to call the GPU directly from Blood.

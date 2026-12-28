@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "seed": 73,
+  "tokenizer": "byte257",
+  "train": [
+    {
+      "name": "train-0.txt",
+      "sha256": "FDB33F6EF47572725E88460880CEE34B178AF72ABA47B510A4A4BA7E5B65CB5E"
+    },
+    {
+      "name": "train-1.txt",
+      "sha256": "54B144B69F44FFCE411E213DB8CEBFC05AA1D983F5AC1F1565664EF002EF8DEE"
+    },
+    {
+      "name": "train-2.txt",
+      "sha256": "0C44F8C9B6ED3F798CC8525DBDF9E9E1EA34F094E71ACAE12843BFE1409DD954"
+    },
+    {
+      "name": "train-3.txt",
+      "sha256": "540108399A1C0B8B937AC7A5668C7CF991EE6901783F19F6035383B3E24784EC"
+    }
+  ],
+  "validation": [
+    {
+      "name": "valid.txt",
+      "sha256": "0ED4D9062F8AFFC758B70A67076829001E5FAB34B7B58F65A61C04FC0C0DCD1B"
+    }
+  ]
+}
