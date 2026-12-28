@@ -4,7 +4,7 @@ namespace bloodtorch
 
 // step is relative: each element moves by step*max(1,|x|). The error budget per
 // element is abs_tol + rel_tol*max(|analytic|,|numeric|). Two one-sided slopes
-// that differ by more than kink mean a nondifferentiable point inside the step.
+// that differ by more than kink, and whose gap does not halve with the step, mean a nondifferentiable point.
 @derive(Copy)
 struct GradCheck { step: f32 = 0.01, abs_tol: f32 = 0.001, rel_tol: f32 = 0.005, kink: f32 = 0.25 }
 
@@ -23,6 +23,7 @@ priv fn gc_abs(x: f64) -> f64 { if x < 0.0 { -x } else { x } }
 // f(ps, false) only returns the scalar and must not touch gradients. A failure
 // inside f is reported by returning NaN, which fails every element.
 // The gradients are zeroed before and after the check, and every value is restored exactly.
+// Every poke counts as an edit, so a tape recorded over ps before run() is stale after it.
 fn GradCheck.run(c: GradCheck, mut ps: ParamSet, f: (mut ParamSet, bool) -> f32) -> GradReport {
     ps.zero_grad()
     let base = f(mut ps,true).to_f64()
@@ -44,7 +45,18 @@ fn GradCheck.run(c: GradCheck, mut ps: ParamSet, f: (mut ParamSet, bool) -> f32)
             let mid = (fp-fm)/(xp.to_f64()-xm.to_f64())
             let ref = if gc_abs(mid) > gc_abs(g) { gc_abs(mid) } else { gc_abs(g) }
             let tol = c.abs_tol.to_f64()+c.rel_tol.to_f64()*ref
-            let bent = !(gc_abs(up-down) <= c.kink.to_f64())
+            let d1 = gc_abs(up-down)
+            let bent = if d1 <= c.kink.to_f64() { false } else {
+                // A smooth function's slope gap halves with the step (within 20%), a kink's does not.
+                gc_poke(mut ps,slot,k,x+h*0.5)
+                let fp2 = f(mut ps,false).to_f64()
+                gc_poke(mut ps,slot,k,x-h*0.5)
+                let fm2 = f(mut ps,false).to_f64()
+                gc_poke(mut ps,slot,k,x)
+                let hh = (x+h*0.5).to_f64()-x.to_f64()
+                let gh = x.to_f64()-(x-h*0.5).to_f64()
+                !(gc_abs(gc_abs((fp2-base)/hh-(base-fm2)/gh)-0.5*d1) <= 0.1*d1)
+            }
             // At a kink any slope between the two one-sided ones is a valid answer.
             let lo = if up < down { up } else { down }
             let hi = if up < down { down } else { up }

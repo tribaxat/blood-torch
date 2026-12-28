@@ -393,3 +393,80 @@ test "the checker fails on NaN, restores values and leaves gradients zero" {
     let right = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => gv_by_hand(mut p,g,0,1.0) })
     assert gv_grad_is(ps,[3],[0.0,0.0,0.0]) && ps.value(id).at([1]) == -2.0
 }
+
+// Slot 0 is 100*w^2 (gradient 200w), slot 1 is w^4 (gradient 4w^3). The gradient is added, as a tape does,
+// and scaled by s0 and s1.
+priv fn gv_poly(mut ps: ParamSet, grad: bool, s0: f32, s1: f32) -> f32 {
+    let a = ps.values[0].values()[0]
+    let b = ps.values[1].values()[0]
+    if grad {
+        let g0 = ps.grads[0].values_mut()
+        g0[0] = g0[0]+s0*200.0*a
+        let g1 = ps.grads[1].values_mut()
+        g1[0] = g1[0]+s1*4.0*b*b*b
+    }
+    100.0*a*a+b*b*b*b
+}
+
+priv fn gv_run_poly(a: f32, b: f32, s0: f32, s1: f32, dirty: bool) -> GradReport fails { TapeError, TensorError } {
+    let ps = ParamSet.new()
+    let _ = ps.add(gv_nums([a],[1])?)?
+    let _ = ps.add(gv_nums([b],[1])?)?
+    if dirty { let g = ps.grads[0].values_mut(); g[0] = 7.0 }
+    (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => gv_poly(mut p,g,s0,s1) })
+}
+
+test "the checker holds smooth curved functions to the tolerance in every slot" {
+    // 100*w^2 at 0.05 has slope 10 and a one-sided slope gap of 2: not a kink, so 10% off fails.
+    let ok = gv_run_poly(0.05,1.0,1.0,1.0,false)?
+    assert ok.ok() && ok.checked == 2 && ok.kinks == 0
+    let off0 = gv_run_poly(0.05,1.0,1.1,1.0,false)?
+    assert !off0.ok() && off0.kinks == 0 && off0.slot == 0
+    // w^4 at 10 has slope 4000 and a gap of 120. 1.9% off in slot 1 fails and names slot 1.
+    let big = gv_run_poly(0.5,10.0,1.0,1.0,false)?
+    assert big.ok() && big.kinks == 0
+    let off1 = gv_run_poly(0.5,10.0,1.0,1.019,false)?
+    assert !off1.ok() && off1.slot == 1 && off1.failures == 1 && off1.kinks == 0
+    // A gradient left in the set before the check is cleared, not added to.
+    assert gv_run_poly(0.05,1.0,1.0,1.0,true)?.ok()
+}
+
+// |w - 10.08|: at 10 the relative step 0.1 reaches past the kink, an absolute step of 0.01 would not.
+priv fn gv_far(mut ps: ParamSet, grad: bool) -> f32 {
+    let w = ps.values[0].values()[0]
+    if grad { let g = ps.grads[0].values_mut(); g[0] = -1.0 }
+    if w < 10.08 { 10.08-w } else { w-10.08 }
+}
+
+test "the step scales with the size of the value" {
+    let ps = ParamSet.new()
+    let _ = ps.add(gv_nums([10.0],[1])?)?
+    let r = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => gv_far(mut p,g) })
+    assert r.ok() && r.kinks == 1
+}
+
+test "the checker leaves a tape recorded before it stale" {
+    let ps = ParamSet.new()
+    let w = ps.add(gv_nums([1.0,2.0,3.0],[3])?)?
+    let t = GradTape.new(true)
+    let x = t.param(ps,w)?
+    let y = t.reshape(ps,x,[3,1])?
+    let _ = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => gv_by_hand(mut p,g,0,1.0) })
+    let seed = gv_nums([1.0,1.0,1.0],[3,1])?
+    let r: Option<TapeError> = try { t.backward_with(mut ps,y,seed)?; Option.None } catch { e => .Some(e) }
+    assert r == Option.Some(TapeError.Stale { param: w })
+}
+
+test "every view refuses an unknown variable" {
+    let ps = ParamSet.new()
+    let w = ps.add(gv_nums([1.0,2.0],[2])?)?
+    let t = GradTape.new(true)
+    let _ = t.param(ps,w)?
+    let bad = Var { at: 9 }
+    let r1: Option<TapeError> = try { let _ = t.slice(ps,bad,0,0,1)?; Option.None } catch { e => .Some(e) }
+    let r2: Option<TapeError> = try { let _ = t.permute(ps,bad,[0])?; Option.None } catch { e => .Some(e) }
+    let r3: Option<TapeError> = try { let _ = t.broadcast(ps,bad,[2])?; Option.None } catch { e => .Some(e) }
+    let r4: Option<TapeError> = try { let _ = t.transpose(ps,bad,0,0)?; Option.None } catch { e => .Some(e) }
+    let r5: Option<TapeError> = try { let _ = t.reshape(ps,bad,[2])?; Option.None } catch { e => .Some(e) }
+    assert r1 == Option.Some(TapeError.UnknownVar) && r2 == r1 && r3 == r1 && r4 == r1 && r5 == r1
+}
