@@ -1,0 +1,112 @@
+namespace bloodtorch
+
+// One warp per query, with a uniform loop over the key prefix. Widths
+// are multiples of 32. Every query includes itself, even the first one.
+// Keep a fixed register footprint as the prefix grows to 4096.
+priv fn next_stripe(mut op: Kernel, col: str, width: u64, label: str) {
+    op.line("add.u32 $col, $col, 32")
+    op.line("setp.lt.u32 %skip, $col, $width")
+    op.line("@%skip bra $label")
+    op.line("mov.u32 $col, %lane")
+}
+
+priv fn tile_probabilities(mut plan: Plan, first: u64, count: u64, heads: u64, backward: bool) {
+    // No other kernels are emitted between tiles. Because their buffers
+    // are shared, one run of contiguous IDs per direction serves all layers.
+    let start = if backward { plan.derivative_base } else { plan.softmax_base }
+    let id = start+first/query_tile()
+    if id < plan.kernels {
+        plan.commands.push(.Launch { id, threads: heads*count*32 })
+        return
+    }
+    assert id == plan.kernels
+    let width = first+count
+    let op = Kernel {}
+    let base = op.idx("mul.lo.u32","%row",width)
+    let col = op.emit("r","mov.u32","%lane")
+    if backward {
+        let dot = op.emit("f","mov.f32","0.0")
+        op.body.push("DOT:\n")
+        let at = op.emit("r","add.u32","$base, $col")
+        let p = op.read(plan.tile,at)
+        let dp = op.read(plan.tile_grad,at)
+        op.line("fma.rn.f32 $dot, $p, $dp, $dot")
+        next_stripe(mut op,col,width,"DOT")
+        let mean = op.sum(dot)
+        op.body.push("GRAD:\n")
+        let j = op.emit("r","add.u32","$base, $col")
+        let delta = op.minus(op.read(plan.tile_grad,j),mean)
+        let ds = op.mul(op.read(plan.tile,j),delta)
+        op.store(plan.tile_grad,j,ds)
+        next_stripe(mut op,col,width,"GRAD")
+    } else {
+        let row = op.idx("rem.u32","%row",count)
+        let last = op.idx("add.u32",row,first)
+        let peak = op.emit("f","mov.f32","0fFF800000")
+        op.body.push("PEAK:\n")
+        let at = op.emit("r","add.u32","$base, $col")
+        let score = op.read(plan.tile,at)
+        op.line("setp.le.u32 %skip, $col, $last")
+        op.line("@%skip max.f32 $peak, $peak, $score")
+        next_stripe(mut op,col,width,"PEAK")
+        let top = op.warp(peak,"max.f32")
+        let sum = op.emit("f","mov.f32","0.0")
+        op.body.push("EXPONENT:\n")
+        let j = op.emit("r","add.u32","$base, $col")
+        let value = op.read(plan.tile,j)
+        let within = op.emit("p","setp.le.u32","$col, $last")
+        let masked = op.emit("f","selp.f32","$value, 0fFF800000, $within")
+        let z = op.exp(op.minus(masked,top))
+        op.line("add.f32 $sum, $sum, $z")
+        op.store(plan.tile,j,z)
+        next_stripe(mut op,col,width,"EXPONENT")
+        let inv = op.emit("f","rcp.rn.f32",op.sum(sum))
+        op.body.push("SCALE:\n")
+        let k = op.emit("r","add.u32","$base, $col")
+        let prob = op.mul(op.read(plan.tile,k),inv)
+        op.store(plan.tile,k,prob)
+        next_stripe(mut op,col,width,"SCALE")
+    }
+    op.finish(mut plan,heads*count*32)
+}
+
+// [batch*heads, query tile, prefix] overwrites the same scratch on every
+// tile and layer. The matmuls for Q, K and V retain the full head stride.
+// Backward rebuilds each probability tile. dQ has disjoint output rows,
+// while dK and dV sum overlapping prefixes in increasing query order.
+fn tiled_heads(mut plan: Plan, context: u64, q: u64, w: u64, out: u64, dy: u64, dq: u64) {
+    let n = plan.targets*w
+    let stride = context*32
+    let b = n/stride
+    let p = plan.tile
+    let ds = plan.tile_grad
+    let scale: f32 = 0.1767766953
+    if plan.softmax_base == 0 { plan.softmax_base = plan.kernels }
+    if dy != 0 {
+        if plan.derivative_base == 0 { plan.derivative_base = plan.kernels }
+        plan.clear(dq+n,2*n)
+    }
+    for i in 0..((context+query_tile()-1)/query_tile()) {
+        let first = i*query_tile()
+        let count = std.num.min(context-first,query_tile())
+        let keys = first+count
+        let offset = first*32
+        plan.mm(Matmul { a: q+offset, b: q+n, c: p, m: count, n: keys, k: 32, tb: true,
+            stride_a: stride, stride_b: stride, batch: b, scale })
+        tile_probabilities(mut plan,first,count,b,false)
+        if dy == 0 {
+            plan.mm(Matmul { a: p, b: q+2*n, c: out+offset, m: count, n: 32, k: keys,
+                stride_b: stride, stride_c: stride, batch: b })
+            continue
+        }
+        plan.mm(Matmul { a: p, b: dy+offset, c: dq+2*n, m: keys, n: 32, k: count, ta: true,
+            stride_b: stride, stride_c: stride, batch: b, add: true })
+        plan.mm(Matmul { a: dy+offset, b: q+2*n, c: ds, m: count, n: keys, k: 32, tb: true,
+            stride_a: stride, stride_b: stride, batch: b })
+        tile_probabilities(mut plan,first,count,b,true)
+        plan.mm(Matmul { a: ds, b: q+n, c: dq+offset, m: count, n: 32, k: keys,
+            stride_b: stride, stride_c: stride, batch: b, scale })
+        plan.mm(Matmul { a: ds, b: q+offset, c: dq+n, m: keys, n: 32, k: count, ta: true,
+            stride_b: stride, stride_c: stride, batch: b, scale, add: true })
+    }
+}

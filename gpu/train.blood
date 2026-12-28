@@ -10,7 +10,7 @@ fn training_graph(mut plan: Plan, g: GPT) -> Buffers {
 
 fn training_graph_at(mut plan: Plan, g: GPT, context: u64) -> Buffers {
     let result = graph(mut plan,g,context,false)
-    let expected = memory_plan(g,plan.targets/context,context,1,false) ?? { assert false; return result }
+    let expected = attention_plan(g,plan.targets/context,context,1,false,plan.tile != 0) ?? { assert false; return result }
     if plan.accumulating { expected = expected.accumulating() }
     assert expected.workspace() == 4*plan.slots
     result
@@ -27,6 +27,11 @@ fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
     let loss = plan.reserve(plan.targets+1)
     let norm = plan.reserve(1)
     let table = plan.reserve(context*64)
+    if plan.force_tiled || (tiled_attention(context) && !plan.force_square) {
+        let scratch = plan.targets*(w/32)*query_tile()
+        plan.tile = plan.reserve(scratch)
+        if !frozen { plan.tile_grad = plan.reserve(scratch) }
+    }
     let x = plan.reserve(plan.targets*w)
     plan.clear(dp,g.count())
     plan.clear(loss,1)

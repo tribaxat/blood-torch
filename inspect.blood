@@ -61,7 +61,7 @@ fn xray_at(s: TrainingState, index: [u64], context: u64, prompt: str) -> str fai
     for layer in base.layers {
         for h in 0..heads {
             for j in 0..n {
-                let idx = ((n-1)*heads+h)*n+j
+                let idx = layer.att.probs.len()-heads*n+h*n+j
                 looks[j] = looks[j]+layer.att.probs[idx]/heads.to_f32()/denom
             }
         }

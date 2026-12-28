@@ -12,12 +12,70 @@ fn fixture(g: GPT, p: [f32], inputs: Vec<Vec<f32>>, path: str)
     std.sys.Fs.write(path,std.bytes.Bytes.into_vec(move bytes))?
 }
 
+priv fn free_vram() -> u64 needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    let free = Vec.filled<u64>(1,0)
+    let total = Vec.filled<u64>(1,0)
+    check(Cuda.available(mut free,mut total),"attention sample")?
+    free[0]
+}
+
+priv fn compare_attention(d: Device, buf: Buffers, g: GPT, p: [f32], b: Batch, context: u64, train: [u64],
+    valid: [u64], mut rng: Random, before: u64, prepared: u64, fixture_path: str)
+    needs { Cuda, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let rows = b.x.len()/context
+    let baseline = zeros(b.x.len())
+    d.get(buf.loss+1,mut baseline)?
+    let first = free_vram()?
+    let inputs = Vec.new<Vec<f32>>()
+    inputs.push(input_row(b,1))
+    for i in 2..=65 { inputs.push(input_row(batch_at(train,mut rng,rows,context),i)) }
+    if !fixture_path.is_empty() {
+        let held = zeros(context+1)
+        for i in 0..=context { held[i] = valid[i].to_f32() }
+        inputs.push(move held)
+        fixture(g,p,inputs,fixture_path)?
+    }
+    let v = zeros(1)
+    let timer = std.time.Timer.start()
+    for step in 2..=65 {
+        if step > 5 && (step-6)%20 == 0 { timer = std.time.Timer.start() }
+        d.put(buf.input,inputs[step-1])?
+        d.step()?
+        d.get(buf.loss,mut v)?
+        if !std.f32.is_finite(v[0]) { fail std.Malformed { at: step } }
+        if step > 5 && (step-5)%20 == 0 {
+            let ns = timer.elapsed_ns()
+            std.sys.Stdio.write_out("step=$step window_ns=$ns loss=${v[0]}\n")?
+        }
+    }
+    let last = free_vram()?
+    let weights = zeros(g.count())
+    d.get(0,mut weights)?
+    let score = objective(g,weights,valid[0..context],valid[1..(context+1)],context)
+    if !std.f32.is_finite(score) { fail std.Malformed { at: 65 } }
+    // Change the second half of the first input row, keeping all labels
+    // and the initial weights fixed. All other rows must also be unaffected.
+    let changed = input_row(b,1)
+    for i in (context/2)..context { changed[i] = ((b.x[i]+1)%g.vocab).to_f32() }
+    d.put(0,p)?
+    d.put(buf.input,changed)?
+    d.step()?
+    let observed = zeros(b.x.len())
+    d.get(buf.loss+1,mut observed)?
+    let prefix = max_diff(observed[0..(context/2)],baseline[0..(context/2)])
+    let other = max_diff(observed[context..observed.len()],baseline[context..baseline.len()])
+    let suffix = max_diff(observed[(context/2)..context],baseline[(context/2)..context])
+    std.sys.Stdio.write_out("held_out=$score prefix_diff=$prefix other_row_diff=$other changed_suffix_diff=$suffix free_before=$before free_prepared=$prepared free_first=$first free_last=$last\n")?
+    if prefix != 0.0 || other != 0.0 || suffix == 0.0 || !std.f32.is_finite(suffix) { fail std.Malformed { at: context } }
+}
+
 fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
     if args.len() < 2 {
-        std.sys.Stdio.write_out("bloodtorch-gpu check SIZE [VOCAB CONTEXT] | check-batch SIZE ROWS CONTEXT [MEMORY_VOCAB] | train SIZE STEPS NEW.bt [SEED] | bench SIZE NEW.bt NEW.bin\n")?
+        std.sys.Stdio.write_out("bloodtorch-gpu check SIZE [VOCAB CONTEXT] | check-batch SIZE ROWS CONTEXT [MEMORY_VOCAB] | attention SIZE ROWS CONTEXT square|tiled [NEW.bin] | train SIZE STEPS NEW.bt [SEED] | bench SIZE NEW.bt NEW.bin\n")?
         return
     }
-    let custom = args[0] == "check-batch" && (args.len() == 4 || args.len() == 5)
+    let profile = args[0] == "attention" && (args.len() == 5 || args.len() == 6) && (args[4] == "square" || args[4] == "tiled")
+    let custom = profile || (args[0] == "check-batch" && (args.len() == 4 || args.len() == 5))
     let test_only = custom || (args[0] == "check" && (args.len() == 2 || args.len() == 4))
     let bench = args[0] == "bench" && args.len() == 4
     let training = args[0] == "train" && (args.len() == 4 || args.len() == 5)
@@ -36,7 +94,7 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
     if custom {
         rows = std.num.parse_u64(args[2]) ?? 0
         context = std.num.parse_u64(args[3]) ?? 0
-        if args.len() == 5 {
+        if args.len() == 5 && !profile {
             g = GPT { vocab: std.num.parse_u64(args[4]) ?? 0, memory: true, ..g }
         }
     }
@@ -53,8 +111,8 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
     let steps: u64 = if test_only { 1 } else if bench { 525 } else { std.num.parse_u64(args[2]) ?? 0 }
     let seed: u64 = if training && args.len() == 5 { std.num.parse_u64(args[4]) ?? 0 } else { 42 }
     if steps == 0 || steps > 1000000 || seed == 0 || seed >= 2147483647 { fail std.Malformed { at: 2 } }
-    let path = if test_only { "" } else if bench { args[2].clone() } else { args[3].clone() }
-    if (!test_only && std.sys.Fs.exists(path)?) || (bench && (path == args[3] || std.sys.Fs.exists(args[3])?)) {
+    let path = if profile && args.len() == 6 { args[5].clone() } else if test_only { "" } else if bench { args[2].clone() } else { args[3].clone() }
+    if (!path.is_empty() && std.sys.Fs.exists(path)?) || (bench && (path == args[3] || std.sys.Fs.exists(args[3])?)) {
         std.sys.Stdio.eprintln("Choose distinct new output paths.")
         fail std.Malformed { at: 2 }
     }
@@ -67,9 +125,21 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
     if g.memory { p[g.memory_offset()+16*g.width] = 0.03 }
     let rng = Random { state: seed }
     let plan = Plan { targets, commands: Vec.new<Command>() }
+    let before: u64 = 0
+    if profile {
+        plan.force_tiled = args[4] == "tiled"
+        plan.force_square = !plan.force_tiled
+        if plan.force_square && targets*(g.width/32)*context > 4294967295 { fail std.Malformed { at: context } }
+        let ctx = Vec.filled<u64>(1,0)
+        check(Cuda.retain(mut ctx,0),"attention retain")?
+        check(Cuda.current(ctx[0]),"attention context")?
+        before = free_vram()?
+        std.sys.Stdio.write_out("attention=${args[4]}\n")?
+    }
     let buf = training_graph_at(mut plan,g,context)
     std.sys.Stdio.write_out("workspace_bytes=${plan.slots*4} generated_kernels=${plan.kernels}\n")?
     let d = prepare(plan)?
+    let prepared: u64 = if profile { free_vram()? } else { 0 }
     d.put(0,p)?
     d.put(buf.table,rotation_table(context))?
     d.put(buf.input+2*targets+2,[0.003,-0.05])?
@@ -87,7 +157,9 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
         d.step()?
         d.get(buf.loss,mut v)?
         verify_step(d,buf,g,p,b,v[0],context)?
+        if profile { compare_attention(d,buf,g,p,b,context,train,valid,mut rng,before,prepared,path)? }
         d.close()?
+        if profile { check(Cuda.release(0),"attention release")? }
         return
     }
     let inputs = Vec.new<Vec<f32>>()

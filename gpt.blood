@@ -26,10 +26,15 @@ fn GPT.planning_error(g: GPT) -> str {
     ""
 }
 
+fn tiled_attention(context: u64) -> bool {
+    context != 128 && context != 256 && context != 512
+}
+
 fn GPT.config_error(g: GPT, context: u64, cuda: bool) -> str {
     let problem = g.shape_error()
     if !problem.is_empty() { return problem }
-    if context != 128 && context != 256 && context != 512 { return "context must be 128, 256 or 512" }
+    if context < 128 || context > 4096 || context%32 != 0 { return "context must be a multiple of 32 in 128..4096" }
+    if g.memory && tiled_attention(context) { return "auxiliary memory requires context 128, 256 or 512" }
     ""
 }
 
@@ -39,7 +44,7 @@ fn GPT.validate(g: GPT, context: u64, cuda: bool) -> u64 fails { std.Malformed }
 }
 
 fn default_rows(context: u64) -> u64 {
-    if context == 0 { 0 } else { 2048/context }
+    if context == 0 { 0 } else if context > 2048 { 1 } else { 2048/context }
 }
 
 fn GPT.batch_error(g: GPT, rows: u64, context: u64, cuda: bool) -> str {
@@ -134,7 +139,7 @@ fn GPT.forward(g: GPT, p: [f32], ids: [u64], time: u64) -> Prediction {
 
 fn GPT.forward_prefix(g: GPT, p: [f32], ids: [u64], time: u64, depth: u64, with_memory: bool) -> Prediction {
     assert depth <= g.layers && (g.absolute_head == 0 || time <= 128)
-    assert time > 0 && time <= 512 && ids.len()%time == 0
+    assert time > 0 && time <= 4096 && ids.len()%time == 0
     assert p.len() == g.count()
     let w = g.width
     let x = zeros(ids.len()*w)
