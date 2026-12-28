@@ -21,7 +21,7 @@ try {
     $env:LIB="$msvc\lib\x64;$sdk\ucrt\x64;$sdk\um\x64;$env:LIB"
     $env:BLOOD_CC="$Tools\llvm\bin\clang-23.exe"
     $env:Path="$Tools\bin;$Tools\llvm\bin;$env:Path"
-    & "$Tools\bin\blood.exe" build --release -o fixture.exe
+    & "$Tools\bin\blood.exe" build bloodtorch.main --release -o fixture.exe
     if ($LASTEXITCODE) { throw 'Fixture compilation failed' }
     .\fixture.exe
     if ($LASTEXITCODE) { throw 'Fixture failed' }

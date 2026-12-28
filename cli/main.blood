@@ -1,23 +1,23 @@
-namespace bloodtorch
+namespace btcli
 
 fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let seen = Map.new<str,bool>()
-    let valid = corpus(mut seen,38179,32)
+    let valid = bloodtorch.corpus(mut seen,38179,32)
     if args.len() == 2 && (args[0] == "eval" || args[0] == "score") {
-        let saved = decode(std.sys.Fs.read(args[1])?)?
-        let loss = evaluate(saved.g,saved.p,valid)
+        let saved = bloodtorch.decode(std.sys.Fs.read(args[1])?)?
+        let loss = bloodtorch.evaluate(saved.g,saved.p,valid)
         if args[0] == "score" {
             std.sys.Stdio.write_out("validation=$loss\n")?
             return
         }
-        std.sys.Stdio.write_out("reloaded validation=$loss\nsample: ${sample(saved.g,saved.p,91)}\n")?
+        std.sys.Stdio.write_out("reloaded validation=$loss\nsample: ${bloodtorch.sample(saved.g,saved.p,91)}\n")?
         return
     }
     if (args.len() != 4 && args.len() != 5) || args[0] != "train" {
         std.sys.Stdio.write_out("bloodtorch train small|medium|large STEPS NEW.bt [SEED]\nbloodtorch eval|score MODEL.bt\n")?
         return
     }
-    let g = model(args[1])?
+    let g = bloodtorch.model(args[1])?
     let steps = std.num.parse_u64(args[2]) ?? 0
     let seed: u64 = if args.len() == 5 { std.num.parse_u64(args[4]) ?? 0 } else { 42 }
     if steps == 0 || steps > 1000000 || seed == 0 || seed >= 2147483647 { fail std.Malformed { at: 2 } }
@@ -25,16 +25,16 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoErr
         std.sys.Stdio.write_out("Choose a new checkpoint path. File already exists.\n")?
         fail std.Malformed { at: 3 }
     }
-    let train = corpus(mut seen,51037,2048)
+    let train = bloodtorch.corpus(mut seen,51037,2048)
     let p = g.init(seed)
-    let opt = AdamW.new(p.len())
-    let rng = Random { state: seed }
-    let initial = evaluate(g,p,valid)
+    let opt = bloodtorch.AdamW.new(p.len())
+    let rng = bloodtorch.Random { state: seed }
+    let initial = bloodtorch.evaluate(g,p,valid)
     std.sys.Stdio.write_out("BloodTorch CPU size=${args[1]} parameters=${p.len()} seed=$seed batch=16 context=128 train_tokens=${train.len()} validation_tokens=${(valid.len()-1)/128*128}\nstep=0 validation=$initial\n")?
     for step in 1..=steps {
-        let b = batch(train,mut rng)
+        let b = bloodtorch.batch(train,mut rng)
         let pred = g.forward(p,b.x,128)
-        let loss = cross_entropy(mut pred.logits,b.y,257)
+        let loss = bloodtorch.cross_entropy(mut pred.logits,b.y,257)
         assert std.f32.is_finite(loss)
         let grad = g.backward(p,b.x,128,pred)
         let norm = opt.update(mut p,grad,0.003)
@@ -42,12 +42,12 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoErr
             std.sys.Stdio.write_out("step=$step train=$loss grad_norm=$norm\n")?
         }
     }
-    let final_loss = evaluate(g,p,valid)
+    let final_loss = bloodtorch.evaluate(g,p,valid)
     assert std.f32.is_finite(final_loss)
-    std.sys.Fs.write(args[3],encode(g,p))?
-    let saved = decode(std.sys.Fs.read(args[3])?)?
-    assert evaluate(saved.g,saved.p,valid) == final_loss
-    std.sys.Stdio.write_out("updates=$steps tokens=${steps*2048} validation=$final_loss checkpoint=${args[3]} reload=verified\nsample: ${sample(g,p,91)}\n")?
+    std.sys.Fs.write(args[3],bloodtorch.encode(g,p))?
+    let saved = bloodtorch.decode(std.sys.Fs.read(args[3])?)?
+    assert bloodtorch.evaluate(saved.g,saved.p,valid) == final_loss
+    std.sys.Stdio.write_out("updates=$steps tokens=${steps*2048} validation=$final_loss checkpoint=${args[3]} reload=verified\nsample: ${bloodtorch.sample(g,p,91)}\n")?
 }
 
 pub fn main() fails { std.sys.IoError, std.Malformed } {

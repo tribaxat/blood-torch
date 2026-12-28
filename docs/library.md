@@ -2,6 +2,17 @@
 
 The package name is `bloodtorch`. [The consumer package](../examples/one-step/package.blood) and [its complete program](../examples/one-step/main.blood) run during the CPU build. You can use the CPU API with your own token arrays, independently of the built-in stories.
 
+## Install from GitHub
+
+From an existing Blood 0.0.25 package with Git installed, run the following commands.
+
+```powershell
+blood pkg add github:tribaxat/blood-torch@v0.2.0 --name bloodtorch
+blood check
+```
+
+Commit the generated `package.lock` to keep the resolved revision pinned. The library requires no host capability grants. The CPU CLI lives in [its own workspace member](../cli/main.blood), so it does not grant file or console access to the library. The CUDA trainer is a separate executable.
+
 ## Local dependency
 
 For a project with sibling folders `blood-torch/` and `app/`, put a `workspace.blood` at their shared parent.

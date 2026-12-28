@@ -67,6 +67,12 @@ These results cover one machine and one fixed workload. The [benchmark report](G
 
 ## Use the library
 
+From another Blood 0.0.25 package with Git available, install the CPU library with the package manager.
+
+```powershell
+blood pkg add github:tribaxat/blood-torch@v0.2.0 --name bloodtorch
+```
+
 The [one-step example](examples/one-step/main.blood) is a second package in the [workspace](workspace.blood). It imports `bloodtorch`, trains on the bytes of `ABCD` and checks that the loss on the same sequence decreases. Run it after building with `.\runs\one-step.exe`.
 
 ```blood

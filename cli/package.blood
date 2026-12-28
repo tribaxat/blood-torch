@@ -1,0 +1,5 @@
+Package {
+    name: "btcli"
+    entry: "btcli.main"
+    deps: [Dep { name: "bloodtorch", source: .Path { path: ".." } }]
+}

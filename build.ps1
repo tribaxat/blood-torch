@@ -19,7 +19,7 @@ try {
     if (!$CheckOnly) {
         & $blood test
         if ($LASTEXITCODE) { throw 'Blood tests failed' }
-        & $blood build bloodtorch.main --release -o $OutputFile
+        & $blood build btcli.main --release -o $OutputFile
         if ($LASTEXITCODE) { throw 'Build failed' }
         New-Item -ItemType Directory -Force -Path "$PSScriptRoot\runs" | Out-Null
         & $blood build demo.main --release -o runs/one-step.exe
