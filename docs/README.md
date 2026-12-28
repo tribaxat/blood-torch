@@ -8,6 +8,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | --- | --- |
 | [Library guide](library.md) | Call BloodTorch from a Blood program or need the BT01 layout |
 | [Tensors](tensor.md) | Allocate, reshape, slice, broadcast, copy or release CPU tensors (unreleased) |
+| [Autograd](autograd.md) | Record operations and compute gradients (unreleased) |
 | [Worker guide](../runtime/README.md) | Control training through JSON lines |
 | [Configuration](configuration.md) | Choose a model shape or look up historical settings |
 | [Memory](memory.md) | Estimate or limit memory before training |

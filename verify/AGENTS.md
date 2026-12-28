@@ -10,7 +10,7 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | --- | --- |
 | Save, restore and replay | `resume.ps1`, `snapshots.ps1`* |
 | CLI or worker configuration | `config.ps1`* |
-| Tensor ownership, aliasing and index traps | `tensor.ps1` |
+| Tensor and tape ownership, aliasing and index traps | `tensor.ps1` |
 | Vocabulary or BPE | `vocabulary.ps1`* |
 | Memory accounting and refusals | `memory.ps1`* |
 | Rows, context and scoring | `batches.ps1`* |

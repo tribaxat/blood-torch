@@ -1,6 +1,6 @@
 namespace bloodtorch
 
-priv fn flat(values: [f32]) -> Tensor fails { TensorError } {
+priv fn flat_tensor(values: [f32]) -> Tensor fails { TensorError } {
     let d = Vec.new<f32>()
     for x in values { d.push(x) }
     Tensor.from_vec(move d,[values.len()])?
@@ -68,20 +68,20 @@ test "gradients accumulate until they are cleared explicitly" {
 
 test "seeds set the shape of the root gradient" {
     let ps = ParamSet.new()
-    let a = ps.add(flat([1.0,2.0])?)?
-    let b = ps.add(flat([3.0,4.0])?)?
+    let a = ps.add(flat_tensor([1.0,2.0])?)?
+    let b = ps.add(flat_tensor([3.0,4.0])?)?
     let t = GradTape.new(true)
     let y = t.mul(ps,t.param(ps,a)?,t.param(ps,b)?)?
     let none: Option<TapeError> = try { t.backward(mut ps,y)?; Option.None } catch { e => .Some(e) }
     assert none == Option.Some(TapeError.NonScalarRoot { len: 2 })
-    let long = flat([1.0,1.0,1.0])?
+    let long = flat_tensor([1.0,1.0,1.0])?
     let bad: Option<TapeError> = try { t.backward_with(mut ps,y,long)?; Option.None } catch { e => .Some(e) }
     assert bad == Option.Some(TapeError.SeedShape)
     let one_seed = scalar(1.0)?
     let rank: Option<TapeError> = try { t.backward_with(mut ps,y,one_seed)?; Option.None } catch { e => .Some(e) }
     assert rank == Option.Some(TapeError.SeedShape)
     assert grads_are(ps,a,[0.0,0.0]) && grads_are(ps,b,[0.0,0.0])
-    t.backward_with(mut ps,y,flat([10.0,100.0])?)?
+    t.backward_with(mut ps,y,flat_tensor([10.0,100.0])?)?
     assert grads_are(ps,a,[30.0,400.0]) && grads_are(ps,b,[10.0,200.0])
     // A one-element root of any rank takes the default seed.
     let one = ps.add(Tensor.from_vec(Vec.filled<f32>(1,2.0),[1,1])?)?
@@ -185,7 +185,7 @@ test "a replaced or cloned set is caught by its digest" {
     assert grads_are(same,sw,[2.0])
     // A set of another shape is refused too.
     let wide = ParamSet.new()
-    let ww = wide.add(flat([3.0])?)?
+    let ww = wide.add(flat_tensor([3.0])?)?
     let shape: Option<TapeError> = try { t.backward(mut wide,y)?; Option.None } catch { e => .Some(e) }
     assert shape == Option.Some(TapeError.Stale { param: ww })
 }
@@ -226,33 +226,33 @@ test "inference records nothing and backward refuses it" {
 
 test "refusals leave the tape and the set unchanged" {
     let ps = ParamSet.new()
-    let a = ps.add(flat([1.0,2.0])?)?
+    let a = ps.add(flat_tensor([1.0,2.0])?)?
     let t = GradTape.new(true)
     let av = t.param(ps,a)?
-    let c = t.input(flat([1.0,2.0,3.0])?)
+    let c = t.input(flat_tensor([1.0,2.0,3.0])?)
     let n = t.len()
     let shape: Option<TapeError> = try { let _ = t.add(ps,av,c)?; Option.None } catch { e => .Some(e) }
     assert shape == Option.Some(TapeError.Shape) && t.len() == n && t.ops() == n
     let unknown: Option<TapeError> = try { let _ = t.mul(ps,av,Var { at: 99 })?; Option.None } catch { e => .Some(e) }
     assert unknown == Option.Some(TapeError.UnknownVar) && t.len() == n
-    let pair = flat([1.0,1.0])?
+    let pair = flat_tensor([1.0,1.0])?
     let root: Option<TapeError> = try { t.backward_with(mut ps,Var { at: 99 },pair)?; Option.None } catch { e => .Some(e) }
     assert root == Option.Some(TapeError.UnknownVar)
     let missing: Option<TapeError> = try { let _ = t.param(ps,ParamId { at: 4 })?; Option.None } catch { e => .Some(e) }
     assert missing == Option.Some(TapeError.UnknownParam) && t.len() == n
     // The graph still works after the refusals.
-    t.backward_with(mut ps,av,flat([1.0,2.0])?)?
+    t.backward_with(mut ps,av,flat_tensor([1.0,2.0])?)?
     assert grads_are(ps,a,[1.0,2.0])
 }
 
 test "a refused backward allocates nothing and changes nothing" {
     let ps = ParamSet.new()
-    let w = ps.add(flat([1.0,2.0])?)?
+    let w = ps.add(flat_tensor([1.0,2.0])?)?
     let t = GradTape.new(true)
     let x = t.param(ps,w)?
     let loss = t.mul(ps,x,x)?
-    let seed = flat([1.0,1.0])?
-    let wrong = flat([1.0])?
+    let seed = flat_tensor([1.0,1.0])?
+    let wrong = flat_tensor([1.0])?
     let c0 = std.perf.heap_allocs()
     t.backward_with(mut ps,loss,seed)?
     let ok = std.perf.heap_allocs()-c0
@@ -318,6 +318,22 @@ test "the edit count follows every write path" {
     assert c.edits() == 2 && Tensor.zeros([2])?.edits() == 0
     c.set([0],5.0)
     assert c.edits() == 3 && t.edits() == 2
+}
+
+test "a write through a writable view makes a recorded parameter stale" {
+    let ps = ParamSet.new()
+    let w = ps.add(flat_tensor([1.0,2.0,3.0,4.0])?)?
+    let t = GradTape.new(true)
+    let x = t.param(ps,w)?
+    let loss = t.mul(ps,x,x)?
+    let seed = flat_tensor([1.0,1.0,1.0,1.0])?
+    t.backward_with(mut ps,loss,seed)?
+    assert grads_are(ps,w,[2.0,4.0,6.0,8.0])
+    let v = ps.values[w.at].view_mut().slice(0,1,3)?.reshape([2,1])?
+    v.set([1,0],9.0)
+    let stale: Option<TapeError> = try { t.backward_with(mut ps,loss,seed)?; Option.None } catch { e => .Some(e) }
+    assert stale == Option.Some(TapeError.Stale { param: w })
+    assert ps.value(w).at([2]) == 9.0 && grads_are(ps,w,[2.0,4.0,6.0,8.0])
 }
 
 test "inference does not copy a parameter" {
