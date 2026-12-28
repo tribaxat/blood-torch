@@ -1,0 +1,23 @@
+namespace btcli
+
+// Keep eager byte-model I/O bounded too. Custom models cannot exceed
+// 150 million FP32 weights plus the fixed 48-byte header.
+fn read_weights(path: str) -> bloodtorch.Weights needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,600000048)?
+    bloodtorch.decode(bytes.view_of())?
+}
+
+fn write_weights(path: str, g: bloodtorch.GPT, p: [f32], versioned: bool) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { fail std.Malformed { at: 0 } }
+    for x in p { if !std.f32.is_finite(x) { fail std.Malformed { at: 0 } } }
+    let seed = std.sys.Fs.temp_seed(path)
+    let temp = "$path.${seed.0}.${seed.1}.tmp"
+    let fd = std.sys.Fs.open(temp,.CreateNew)?
+    defer std.sys.Fs.remove(temp)?
+    {
+        defer std.sys.Fs.close(move fd)?
+        std.sys.Fs.write_all(fd,bloodtorch.encode_byte_model(g,p,versioned))?
+        std.sys.Fs.sync(fd,.Stable)?
+    }
+    std.sys.Fs.link_os(std.path.OsPath.from_str(temp),std.path.OsPath.from_str(path))?
+}

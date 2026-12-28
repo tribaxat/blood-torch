@@ -36,6 +36,9 @@ jobs:
         run: ./verify/memory.ps1
       - name: Validate archived baseline and reject broken evidence
         run: ./verify/test-baseline.ps1
+      - name: Exercise the pushed revision outside the workspace
+        if: github.event_name == 'push' && github.repository == 'tribaxat/blood-torch' && startsWith(github.ref, 'refs/heads/')
+        run: ./verify/consumer.ps1 -Revision $env:GITHUB_SHA
       - name: Install the published tag outside the workspace
         if: startsWith(github.ref, 'refs/tags/v')
         run: |

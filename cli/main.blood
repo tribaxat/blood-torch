@@ -41,7 +41,7 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fail
     let seen = Map.new<str,bool>()
     let valid = bloodtorch.corpus(mut seen,38179,32)
     if args.len() == 2 && (args[0] == "eval" || args[0] == "score") {
-        let saved = bloodtorch.read_weights(args[1])?
+        let saved = read_weights(args[1])?
         let loss = bloodtorch.evaluate(saved.g,saved.p,valid)
         if args[0] == "score" {
             std.sys.Stdio.write_out("validation=$loss\n")?
@@ -89,8 +89,8 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fail
     std.sys.Stdio.write_out("workers=$workers training_ms=$ms\n")?
     let final_loss = bloodtorch.evaluate(g,p,valid)
     assert std.f32.is_finite(final_loss)
-    bloodtorch.write_weights(args[3],g,p,args[0] == "train-v3")?
-    let saved = bloodtorch.read_weights(args[3])?
+    write_weights(args[3],g,p,args[0] == "train-v3")?
+    let saved = read_weights(args[3])?
     assert bloodtorch.evaluate(saved.g,saved.p,valid) == final_loss
     std.sys.Stdio.write_out("updates=$steps tokens=${steps*2048} validation=$final_loss checkpoint=${args[3]} reload=verified\nsample: ${bloodtorch.sample(g,p,91)}\n")?
 }
