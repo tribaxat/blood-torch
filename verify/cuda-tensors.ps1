@@ -14,7 +14,12 @@ $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
 if (!$smi) { throw 'No NVIDIA driver found (nvidia-smi is missing). This check needs a CUDA GPU and cannot run in CI.' }
 $gpu = @(& nvidia-smi --query-gpu=name,driver_version,memory.total,memory.used,compute_cap --format=csv,noheader 2>&1)
 if ($LASTEXITCODE -or !$gpu.Count -or "$gpu" -match 'failed|error|No devices') { throw "No usable NVIDIA GPU: $gpu" }
-$cudaRoot = (Resolve-Path -LiteralPath $Cuda -ErrorAction Stop).Path
+$found = Resolve-Path -LiteralPath $Cuda -ErrorAction SilentlyContinue
+if (!$found -or !(Test-Path -LiteralPath "$($found.Path)/bin/x86_64/cublas64_13.dll")) { throw "CUDA 13 toolkit not found at '$Cuda' (cublas64_13.dll missing). Set BLOODTORCH_CUDA or pass -Cuda." }
+$cudaRoot = $found.Path
+# On Windows the compute-process list also names desktop apps, so judge the load instead.
+$load = @(1..4 | ForEach-Object { Start-Sleep -Milliseconds 250; [int](& nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits) })
+if (($load | Measure-Object -Maximum).Maximum -ge 40) { throw "The GPU is busy (utilization $($load -join ',')%). Run this check alone: free memory is part of it." }
 . "$root/scripts/windows.ps1"
 $busy = @(& nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader)
 $old = $env:Path,$env:LIB,$env:BLOOD_CC
@@ -40,7 +45,7 @@ $meta = [ordered]@{
     os = [Environment]::OSVersion.VersionString
     program_sha256 = (Get-FileHash "$PSScriptRoot/cuda-tensors.blood.txt").Hash
     library_sha256 = (Get-FileHash "$root/gpu/tensor_cuda.blood").Hash
-    tolerances = 'add, mul, sum: bit-identical to the CPU (NaNs equal). matmul: 2*k*u/(1-k*u)*sum(|a||b|), u=2^-24, per element. Memory: context count exact, free-memory drift at most 64 MiB.'
+    tolerances = 'add, mul: bit-identical to the CPU (NaNs equal). sum: infinities, NaNs and zeros bit-identical, others within 2*n*2^-53*sum(|x|)+2^-23*|cpu|. A case passes only if the context counted the launch. matmul: 2*k*u/(1-k*u)*sum(|a||b|), u=2^-24, per element. Memory: context count exact, free-memory drift at most 64 MiB.'
 }
 Push-Location $dir
 try {
