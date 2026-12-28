@@ -41,6 +41,11 @@ fn Backend.download(engine: Backend, mut s: TrainingState) needs { TrainingHost 
 fn Backend.restore(mut engine: Backend, s: TrainingState) needs { TrainingHost } fails { std.Malformed } {}
 fn Backend.close(engine: Backend) needs { TrainingHost } fails { std.Malformed } {}
 
+fn Backend.invalidate(mut engine: Backend) needs { TrainingHost } fails { std.Malformed } {}
+
+fn Backend.cached(mut engine: Backend, s: TrainingState, index: [u64], op: str, req: std.json.Cursor)
+    -> str needs { TrainingHost } fails { std.Malformed, std.json.Bad } { "" }
+
 pub fn main() fails { std.Malformed, std.json.Bad, std.sys.IoError } {
     provide { std.sys.Host, std.tasks.PoolTasks } { serve()? }
 }

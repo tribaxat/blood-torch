@@ -1,7 +1,7 @@
 namespace bloodtorch
 
 bundle TrainingHost = { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks, Cuda }
-struct Backend { trainer: GpuTrainer, teacher: Option<Teacher> = .None }
+struct Backend { trainer: GpuTrainer, decoder: Option<Decoder> = .None, teacher: Option<Teacher> = .None }
 
 fn cuda_backend() -> bool { true }
 
@@ -34,6 +34,7 @@ fn Backend.restore(mut engine: Backend, s: TrainingState) needs { TrainingHost }
 }
 
 fn Backend.close(engine: Backend) needs { TrainingHost } fails { std.Malformed } {
+    if engine.decoder is .Some(dec) { dec.d.close()? }
     if engine.teacher is .Some(t) { t.d.close()? }
     engine.trainer.close()?
 }
@@ -46,6 +47,90 @@ fn kl_step(mut j: Job, rate: f32) -> f32 needs { TrainingHost } fails { std.Malf
     let loss = j.backend.trainer.update(b,rate,0.1,true,mut rows)?
     j.state.opt.step = j.backend.trainer.step
     loss
+}
+
+fn Backend.invalidate(mut engine: Backend) needs { TrainingHost } fails { std.Malformed } {
+    if engine.decoder is .Some(dec) { dec.d.close()? }
+    engine.decoder = .None
+}
+
+fn Backend.cached(mut engine: Backend, s: TrainingState, index: [u64], op: str, req: std.json.Cursor)
+    -> str needs { TrainingHost } fails { std.Malformed, std.json.Bad } {
+    if s.g.memory || s.g.vocab > 1024 || !s.average.is_empty() || !index.is_empty() ||
+        s.adapter is .Some(_) || s.translation is .Some(_) { return "" }
+    if op == "generate" && req.f64_or("temperature",0.8)? != 0.0 { return "" }
+    if op == "decode" && engine.decoder is .None { return "{\"error\":\"prefill_required\"}" }
+    let cold = engine.decoder is .None
+    let existing = move engine.decoder
+    engine.decoder = .None
+    let dec = if move existing is .Some(d) { d } else { Decoder.open(engine.trainer)? }
+    let start = dec.replays
+    let cache_bytes = 2*dec.g.layers*dec.g.width*dec.context*4
+    let setup = if cold { dec.context*64*4 } else { 0 }
+    let copy = if cold { dec.g.count()*4 } else { 0 }
+    let downloads: u64 = 0
+    let result = ""
+    if op == "score" {
+        let docs = req.field("docs")?.decode<Vec<str>>()?
+        let ids = s.tok.documents(docs)
+        let n = ids.len()
+        let bytes: u64 = 0
+        for text in docs { bytes = bytes+text.len() }
+        if bytes == 0 { fail std.Malformed { at: n } }
+        ids.push(256)
+        let total: f64 = 0.0
+        for i in 0..n {
+            if i%dec.context == 0 { dec.ids = Vec.new<u64>() }
+            dec.append(ids[i],ids[i+1])?
+            total = total+dec.prediction()?.1.to_f64()
+        }
+        downloads = 8*n
+        let bits = total/(0.6931471805599453*bytes.to_f64())
+        dec.ids = Vec.new<u64>()
+        result = "\"bits\":$bits,\"tokens\":$n,\"bytes\":$bytes"
+    } else {
+        if op == "decode" {
+            if dec.ids.is_empty() {
+                engine.decoder = .Some(move dec)
+                return "{\"error\":\"prefill_required\"}"
+            }
+            dec.next(req.field("token")?.as_u64()?)?
+        } else {
+            let ids = s.tok.documents([req.str_or("prompt","")?])
+            dec.prefill(ids)?
+        }
+        let pred = dec.prediction()?
+        downloads = 8
+        if op == "generate" {
+            let length = req.u64_or("length",100)?
+            if length > 2048 { fail std.Malformed { at: length } }
+            let generated = Vec.new<u64>()
+            for i in 0..length {
+                if pred.0 == 256 { break }
+                generated.push(pred.0)
+                if i+1 < length {
+                    dec.next(pred.0)?
+                    pred = dec.prediction()?
+                    downloads = downloads+8
+                }
+            }
+            let text = s.tok.text(generated)?
+            result = "\"text\":${std.json.encode(text)},\"generated\":${generated.len()}"
+            dec.ids = Vec.new<u64>()
+        } else {
+            result = "\"token\":${pred.0},\"length\":${dec.ids.len()}"
+            if req.bool_or("logits",false)? {
+                let values = zeros(s.g.vocab)
+                dec.d.get(dec.logits,mut values)?
+                downloads = downloads+4*s.g.vocab
+                result.push(",\"logits\":${std.json.encode(values)}")
+            }
+        }
+    }
+    let passes = dec.replays-start
+    let response = "{\"backend\":\"cuda\",\"cache_bytes\":$cache_bytes,\"arena_bytes\":${dec.bytes},\"replays\":$passes,\"upload_bytes\":${setup+12*passes},\"download_bytes\":$downloads,\"device_copy_bytes\":$copy,$result}"
+    engine.decoder = .Some(move dec)
+    response
 }
 
 pub fn main() fails { std.Malformed, std.json.Bad, std.sys.IoError } {
