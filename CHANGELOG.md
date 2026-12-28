@@ -15,6 +15,7 @@
 - [#13](https://github.com/tribaxat/blood-torch/issues/13) added [tiled CUDA attention and CPU recomputation](docs/attention.md) through 4,096 positions. The measured memory reduction costs throughput. Auxiliary memory retains its original contexts.
 - [#14](https://github.com/tribaxat/blood-torch/issues/14) added [experimental BF16 and FP16 block projections](docs/precision.md) with explicit Tensor Core dispatch checks. Both modes were slower on the measured small model. FP32 remains the default.
 - [#15](https://github.com/tribaxat/blood-torch/issues/15) added opt-in [CUDA scoring and cached greedy decoding](docs/decode.md). The original CPU path remains the default.
+- [#16](https://github.com/tribaxat/blood-torch/issues/16) qualified [three single-GPU FP32 training sizes](benchmarks/ladder/README.md) up to 123,253,600 parameters with a bounded restart and export test.
 
 ## [0.3.1](https://github.com/tribaxat/blood-torch/compare/v0.3.0...v0.3.1) — 2026-12-28
 

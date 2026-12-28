@@ -1,0 +1,61 @@
+{
+  "size": "12x672",
+  "status": "passed",
+  "plan": {
+    "config": {
+      "layers": 12,
+      "width": 672,
+      "heads": 21,
+      "head_width": 32,
+      "mlp": 2688,
+      "vocab": 257,
+      "context": 128,
+      "position": "rotary",
+      "memory": false,
+      "params": 65306976
+    },
+    "plan": {
+      "dtype": "fp32",
+      "unit": "bytes",
+      "rows": 4,
+      "context": 128,
+      "targets": 512,
+      "parameters": 261227904,
+      "optimizer": 522455808,
+      "persistent": 783683712,
+      "cpu": {
+        "groups": 4,
+        "gradient": 1306139520,
+        "activations": 286377984,
+        "attention": 71565312,
+        "logits": 526336,
+        "teacher": 0,
+        "estimated_peak": 2448301056
+      },
+      "cuda": {
+        "supported": true,
+        "gradient": 261227904,
+        "activations": 666107904,
+        "attention": 132120576,
+        "logits": 1052672,
+        "scratch": 40192,
+        "workspace": 1844232960,
+        "teacher": 0,
+        "device_total": 1844232960,
+        "host_staging": 47144,
+        "host_total": 783730856
+      }
+    }
+  },
+  "gpu_before_mib": 2341,
+  "initial": 8.179084153381037,
+  "snapshot_bytes": 783683780,
+  "snapshot_sha256": "F1E03BF83356223CA19D5E601D8F9793063472978EA92C91278D0FC76B5B6FE6",
+  "replay_delta": 1.4000000003733248E-06,
+  "training_ms": 665.1618000000002,
+  "targets_s": 24632.0,
+  "final": 2.5669089363357753,
+  "export_sha256": "D3E36BC5C00DF712388F89E10FBE6B0558D93BE23227DC3D99955446B4D71399",
+  "reloaded": 2.5669089363357753,
+  "elapsed_ms": 12486.4044
+}
