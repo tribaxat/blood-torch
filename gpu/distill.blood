@@ -66,6 +66,7 @@ fn distillation(mut plan: Plan, width: u64, data: u64, teacher: u64, targets: u6
 struct Teacher { d: Device, buf: Buffers }
 
 fn Teacher.open(g: GPT, p: [f32]) -> Teacher needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    if p.len() != g.validate(128,true)? { fail std.Malformed { at: 0 } }
     let plan = Plan { commands: Vec.new<Command>() }
     let buf = graph(mut plan,g,128,true)
     let d = prepare(plan)?

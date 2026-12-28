@@ -6,7 +6,8 @@ struct GpuTrainer { d: Device, buffers: Buffers, g: GPT, context: u64, step: u64
 
 fn GpuTrainer.open(g: GPT, p: [f32], opt: AdamW, context: u64) -> GpuTrainer
     needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
-    if g.vocab < 257 || g.vocab > 1024 || (context != 128 && context != 256 && context != 512) {
+    let count = g.validate(context,true)?
+    if p.len() != count || opt.first.len() != count || opt.second.len() != count {
         fail std.Malformed { at: 0 }
     }
     let _ = device_name()?

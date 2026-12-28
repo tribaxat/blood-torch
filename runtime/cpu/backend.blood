@@ -3,6 +3,8 @@ namespace bloodtorch
 bundle TrainingHost = { std.sys.Stdio, std.sys.Fs, std.tasks.Tasks }
 struct Backend { workers: u64, context: u64 }
 
+fn cuda_backend() -> bool { false }
+
 fn open_backend(s: TrainingState, context: u64, workers: u64) -> Backend needs { TrainingHost } fails { std.Malformed } {
     Backend { workers, context }
 }

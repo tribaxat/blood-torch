@@ -1,5 +1,24 @@
 # Training configuration
 
+## Development checkout
+
+Use `small`, `medium` or `large` as before, or give `LAYERSxWIDTH` in decimal. For example, `2x64` and `small` have the same layout and initialization. This opt-in syntax is available on the development branch. The released v0.3.1 package still uses preset names.
+
+```powershell
+./bloodtorch.exe config 1x32
+./bloodtorch.exe config 8x320 512 768 memory
+./gpu/run.ps1 check 1x32
+```
+
+`config SIZE [CONTEXT [VOCAB [memory]]]` prints JSON without allocating weights. In Blood call `let g = bloodtorch.model("8x320")?` and `let count = g.validate(128,false)?` before allocation. For custom vocabulary or memory use `bloodtorch.GPT { layers: 8, width: 320, vocab: 768, memory: true }`. The second argument of `validate` selects CUDA constraints. Use `g.config_error(context,cuda)` for a diagnostic, `g.describe(context)` for resolved JSON, and `TrainingState.configured` with a matching tokenizer to start a session.
+
+- Training uses 1–128 blocks and width 32–4,096 divisible by 32. Each 32-channel head uses rotary positions. The MLP width is four times the model width. Epsilon is 1e-5. The frozen absolute-position importer remains inference-only.
+- Presets use 2×64, 4×128 and 6×192 with 257 byte/marker IDs and memory off by default. Vocabulary ranges from 257 to 8,449 on CPU and up to 1,024 on CUDA. A worker learns up to 767 merges when creating a fresh tokenizer. Training contexts 128 (default), 256 and 512 use 16, 8 and 4 rows respectively.
+- For width W, layers L and vocabulary V, tied embeddings give V×W + L×(12×W² + 13×W) + 2×W parameters. Memory adds 17×W. Bounds are checked before multiplication, with a 150 million parameter ceiling to cover the proposed 125M ladder. This is a geometry check. It does not guarantee enough RAM or VRAM.
+- The [worker](../runtime/README.md#session-protocol) can train non-preset models in memory. Legacy checkpoint writes and the standalone train and benchmark commands require a preset geometry. Use `verify/config.ps1` after the CPU builds and add `-Gpu` after building the CUDA worker to verify the interface and refusal paths.
+
+## Historical settings
+
 These are the settings for the published December 2026 runs. They describe the tested machine. The CPU trainer does not need a CUDA installation.
 
 ## Machine and software

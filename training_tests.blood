@@ -1,5 +1,54 @@
 namespace bloodtorch
 
+test "explicit shapes preserve preset layout, initialization, logits and gradients" {
+    let sizes = ["small","medium","large"]
+    let shapes = ["2x64","4x128","6x192"]
+    let counts = [116544u64,826240,2718912]
+    let x = [256u64,65,66,67]
+    let y = [65u64,66,67,68]
+    for i in 0..3 {
+        let a = model(sizes[i])?
+        let b = model(shapes[i])?
+        assert b.legacy() && b.validate(128,true)? == counts[i] && a.count() == counts[i]
+        let weights = a.init(42)
+        let other = b.init(42)
+        for j in 0..weights.len() { assert weights[j] == other[j] }
+        let l = a.forward(weights,x,4)
+        let r = b.forward(other,x,4)
+        for j in 0..l.logits.len() { assert l.logits[j] == r.logits[j] }
+        assert cross_entropy(mut l.logits,y,a.vocab) == cross_entropy(mut r.logits,y,b.vocab)
+        let u = a.backward(weights,x,4,l)
+        let v = b.backward(other,x,4,r)
+        for j in 0..u.len() { assert u[j] == v[j] }
+    }
+}
+
+test "one head non-preset trains and size validation precedes arithmetic" {
+    let g = model("1x32")?
+    assert !g.legacy() && g.validate(256,true)? == 20992
+    let weights = g.init(71)
+    let x = [256u64,65,66,67]
+    let y = [65u64,66,67,68]
+    let grad = gradient(g,weights,x,y,4)
+    let opt = AdamW.new(g.count())
+    assert opt.update(mut weights,grad.values,0.0001) > 0.0
+    assert objective(g,weights,x,y,4) < grad.loss
+    assert model("8x320")?.count() == 9946560
+    for bad in ["0x32","1x33","1x0","-1x64","1x","x32","1x32x2","128x4096","18446744073709551615x32","1x18446744073709551616"] {
+        let valid = try {
+            let _ = model(bad)?
+            true
+        } catch { std.Malformed { .. } => false, }
+        assert !valid
+    }
+    let huge = GPT { width: std.u64.MAX, ..g }
+    let wide = GPT { vocab: 1025, ..g }
+    let frozen = GPT { absolute_head: 32, ..g }
+    assert !huge.shape_error().is_empty() && !frozen.shape_error().is_empty()
+    assert !g.config_error(4096,false).is_empty()
+    assert wide.config_error(512,false).is_empty() && !wide.config_error(512,true).is_empty()
+}
+
 test "BPE honors weighted frequency, first occurrence, spaces and Unicode bytes" {
     let docs = ["ab ab ab!", "aba! aaa", "café Ča 4... café", "👩‍🔬🩸!?   aa _50\n", "ab ab ab!"]
     let t = Tokenizer.learn(docs,16)?

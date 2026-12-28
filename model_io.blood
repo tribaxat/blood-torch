@@ -4,11 +4,16 @@ fn model(size: str) -> GPT fails { std.Malformed } {
     if size == "small" { return GPT { layers: 2, width: 64 } }
     if size == "medium" { return GPT { layers: 4, width: 128 } }
     if size == "large" { return GPT { layers: 6, width: 192 } }
-    fail std.Malformed { at: 0 }
+    let parts = size.split("x")
+    if parts.len() != 2 { fail std.Malformed { at: 0 } }
+    let g = GPT { layers: std.num.parse_u64(parts[0]) ?? 0, width: std.num.parse_u64(parts[1]) ?? 0 }
+    let _ = g.validate(128,false)?
+    g
 }
 
 // Inference weights only. "BT01", layer count, width, then little-endian floats.
 fn encode(g: GPT, p: [f32]) -> Vec<u8> {
+    assert g.legacy() && !g.memory && g.vocab == 257 && p.len() == g.count()
     let bytes = std.bytes.Bytes.with_capacity(12+p.len()*4)
     bytes.push_str("BT01")
     bytes.push_u32_le(g.layers.to_u32())

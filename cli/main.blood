@@ -1,6 +1,23 @@
 namespace btcli
 
 fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    if args.len() >= 2 && args.len() <= 5 && args[0] == "config" {
+        let basic = bloodtorch.model(args[1]) ?? {
+            std.sys.Stdio.eprintln("Use small, medium, large or LAYERSxWIDTH with 32-channel heads.")
+            fail std.Malformed { at: 1 }
+        }
+        let context: u64 = if args.len() > 2 { std.num.parse_u64(args[2]) ?? 0 } else { 128 }
+        let vocab: u64 = if args.len() > 3 { std.num.parse_u64(args[3]) ?? 0 } else { 257 }
+        if args.len() == 5 && args[4] != "memory" { fail std.Malformed { at: 4 } }
+        let g = bloodtorch.GPT { vocab, memory: args.len() == 5, ..basic }
+        let problem = g.config_error(context,false)
+        if !problem.is_empty() {
+            std.sys.Stdio.eprintln(problem)
+            fail std.Malformed { at: 2 }
+        }
+        std.sys.Stdio.write_out("${g.describe(context)}\n")?
+        return
+    }
     let seen = Map.new<str,bool>()
     let valid = bloodtorch.corpus(mut seen,38179,32)
     if args.len() == 2 && (args[0] == "eval" || args[0] == "score") {
@@ -14,10 +31,14 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fail
         return
     }
     if (args.len() < 4 || args.len() > 6) || args[0] != "train" {
-        std.sys.Stdio.write_out("bloodtorch train small|medium|large STEPS NEW.bt [SEED] [WORKERS]\nbloodtorch eval|score MODEL.bt\n")?
+        std.sys.Stdio.write_out("bloodtorch config SIZE [CONTEXT [VOCAB [memory]]] | train small|medium|large STEPS NEW.bt [SEED] [WORKERS]\nbloodtorch eval|score MODEL.bt\n")?
         return
     }
     let g = bloodtorch.model(args[1])?
+    if !g.legacy() {
+        std.sys.Stdio.eprintln("BT01 requires a preset shape. Use the worker for in-memory training.")
+        fail std.Malformed { at: 1 }
+    }
     let steps = std.num.parse_u64(args[2]) ?? 0
     let seed: u64 = if args.len() >= 5 { std.num.parse_u64(args[4]) ?? 0 } else { 42 }
     let workers: u64 = if args.len() == 6 { std.num.parse_u64(args[5]) ?? 0 } else { 4 }

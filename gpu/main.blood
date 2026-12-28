@@ -31,6 +31,11 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
         }
         g = GPT { vocab, memory: true, ..g }
     }
+    let _ = g.validate(context,true)?
+    if !test_only && !g.legacy() {
+        std.sys.Stdio.eprintln("Legacy files require a preset shape. Use check for custom shapes.")
+        fail std.Malformed { at: 1 }
+    }
     let steps: u64 = if test_only { 1 } else if bench { 525 } else { std.num.parse_u64(args[2]) ?? 0 }
     let seed: u64 = if args.len() == 5 { std.num.parse_u64(args[4]) ?? 0 } else { 42 }
     if steps == 0 || steps > 1000000 || seed == 0 || seed >= 2147483647 { fail std.Malformed { at: 2 } }

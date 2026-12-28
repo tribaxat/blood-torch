@@ -4,7 +4,7 @@ namespace bloodtorch
 // also holds both AdamW moments, step counter and batch RNG position.
 // No training documents, file paths or application data are serialized.
 fn checkpoint(s: TrainingState, resume: bool) -> Vec<u8> {
-    assert s.p.len() == s.g.count() && s.g.vocab == s.tok.vocab()
+    assert s.g.legacy() && s.p.len() == s.g.count() && s.g.vocab == s.tok.vocab()
     if !resume && !s.g.memory && s.g.vocab == 257 { return encode(s.g,s.inference()) }
     let b = std.bytes.Bytes.new()
     b.push_str(if resume && !s.average.is_empty() { "BTR2" } else if resume { "BTR1" } else { "BT02" })

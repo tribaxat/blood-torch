@@ -5,6 +5,42 @@ namespace bloodtorch
 @derive(Copy)
 struct GPT { layers: u64, width: u64, vocab: u64 = 257, memory: bool = false, absolute_head: u64 = 0, epsilon: f32 = 0.00001 }
 
+// Bound operands before computing offsets. Even the largest candidate block
+// (4096 channels) fits in u32. Check depth by division before multiplying.
+fn GPT.shape_error(g: GPT) -> str {
+    if g.layers == 0 || g.layers > 128 { return "layers must be in 1..128" }
+    if g.width == 0 || g.width > 4096 || g.width%32 != 0 { return "width must be a multiple of 32 in 32..4096" }
+    if g.vocab < 257 || g.vocab > 8449 { return "CPU vocabulary must be in 257..8449" }
+    if g.absolute_head != 0 || g.epsilon != 0.00001 { return "training requires rotary positions and epsilon 1e-5" }
+    let w = g.width
+    let fixed = w*(g.vocab+2+(if g.memory { 17 } else { 0 }))
+    if g.layers > (150000000-fixed)/(12*w*w+13*w) { return "model exceeds 150000000 parameters" }
+    ""
+}
+
+fn GPT.config_error(g: GPT, context: u64, cuda: bool) -> str {
+    let problem = g.shape_error()
+    if !problem.is_empty() { return problem }
+    if context != 128 && context != 256 && context != 512 { return "context must be 128, 256 or 512" }
+    if cuda && g.vocab > 1024 { return "CUDA vocabulary exceeds 1024" }
+    ""
+}
+
+fn GPT.validate(g: GPT, context: u64, cuda: bool) -> u64 fails { std.Malformed } {
+    if !g.config_error(context,cuda).is_empty() { fail std.Malformed { at: 0 } }
+    g.count()
+}
+
+fn GPT.legacy(g: GPT) -> bool {
+    (g.layers == 2 || g.layers == 4 || g.layers == 6) && g.width == g.layers*32 && g.shape_error().is_empty()
+}
+
+fn GPT.describe(g: GPT, context: u64) -> str {
+    let hd = if g.absolute_head == 0 { 32u64 } else { g.absolute_head }
+    let position = if g.absolute_head == 0 { "rotary" } else { "absolute" }
+    "{\"layers\":${g.layers},\"width\":${g.width},\"heads\":${g.width/hd},\"head_width\":$hd,\"mlp\":${4*g.width},\"vocab\":${g.vocab},\"context\":$context,\"position\":\"$position\",\"memory\":${g.memory},\"params\":${g.count()}}"
+}
+
 struct Block { n1: u64, n2: u64, qkv: Dense, out: Dense, up: Dense, down: Dense }
 
 fn GPT.start(g: GPT, index: u64) -> u64 {
@@ -36,6 +72,7 @@ fn GPT.head(g: GPT) -> Dense {
 }
 
 fn GPT.init(g: GPT, seed: u64) -> Vec<f32> {
+    assert g.shape_error().is_empty()
     let w = g.width
     let rng = Random { state: seed }
     let p = zeros(g.count())
