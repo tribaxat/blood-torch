@@ -25,7 +25,8 @@ $cases = [ordered]@{
 }
 Push-Location $dir
 try {
-    $env:Path = "$root/.tools/bin;$root/.tools/llvm/bin;$env:WINDIR/System32;$env:WINDIR"
+    # The Python launcher is installed in WINDIR itself, so leave that out.
+    $env:Path = "$root/.tools/bin;$root/.tools/llvm/bin;$env:WINDIR/System32"
     $env:BLOOD_CC = "$root/.tools/llvm/bin/clang-23.exe"
     $env:LIB = "$msvc\lib\x64;$sdk\ucrt\x64;$sdk\um\x64;$env:LIB"
     if (Get-Command python,python3,py -ErrorAction SilentlyContinue) { throw 'Python is on the restricted path' }
