@@ -4,7 +4,7 @@ The package name is `bloodtorch`. [The consumer package](../examples/one-step/pa
 
 ## Install from GitHub
 
-From an existing Blood 0.0.25 package with Git installed, run the following commands.
+For the published v0.3.1 library, run these commands from an existing Blood 0.0.25 package with Git installed. For the [0.4.0 candidate](release-0.4.0.md#migration-from-v031) use the verified commit.
 
 ```powershell
 blood pkg add github:tribaxat/blood-torch@v0.3.1 --name bloodtorch --caps Scheduler
@@ -38,7 +38,7 @@ For an exact copy of the tested layout, clone this repository and add a sibling 
 ## Byte-model training contract
 
 1. Call `bloodtorch.model(size)?` for `small`, `medium` or `large`. Call `g.init(seed)` once with an integer from 1 through 2,147,483,646. Keep one `bloodtorch.AdamW.new(g.count())` per training run.
-2. Pack each batch as a flat row-major array of unsigned 64-bit token IDs. For B sequences of T tokens, both arrays have B times T elements. T must be 1 through 128. IDs 0 through 255 represent bytes and 256 marks the beginning of each document. Shift the target array one token ahead within each sampled window.
+2. Pack each batch as a flat row-major array of unsigned 64-bit token IDs. For B sequences of T tokens, both arrays have B times T elements. For direct CPU rotary inference T may be 1 through 4,096. Worker training uses the [validated batch geometry](../runtime/README.md#batch-geometry). IDs 0 through 255 represent bytes and 256 marks the beginning of each document. Shift the target array one token ahead within each sampled window.
 3. `g.forward(weights, x, T)` caches the intermediate activations. Its flat logits have shape B by T by 257. Copy logits before computing loss if you need the original predictions.
 4. `bloodtorch.cross_entropy(mut pred.logits, y, g.vocab)` returns the mean loss and **replaces the logits with their gradients**. Pass that same prediction, unchanged weights and the original inputs to `g.backward(weights, x, T, pred)`. It returns a gradient for each stored scalar.
 5. `optimizer.update(mut weights, grad, rate)` returns the gradient norm before clipping. It updates the moments and weights. The tiny example uses 0.0001 for one microbatch. The CLI uses 0.003 for its 2,048-target batches.

@@ -4,15 +4,15 @@
 [![License MIT](https://img.shields.io/badge/license-MIT-27785d)](LICENSE)
 [![Blood 0.0.25](https://img.shields.io/badge/Blood-0.0.25-a33143)](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
 
-Train small GPTs in [Blood](https://github.com/anomalyco/blood) on CPU or CUDA. Use the library in your own program, run the command-line trainer or stream requests to a worker that keeps the model and optimizer in memory. **Training needs no Python or PyTorch.**
+Train GPTs in [Blood](https://github.com/anomalyco/blood) on CPU or CUDA. Use the library in your own program, run the command-line trainer or stream requests to a worker that keeps the model and optimizer in memory. **Training needs no Python or PyTorch.**
 
-**New in v0.3** — train on your own UTF-8 documents, learn BPE merges, enable a memory head, fit adapters and resume training from an optimizer snapshot. The [worker guide](runtime/README.md) includes a complete example. The [changelog](CHANGELOG.md) covers compatibility with v0.2.0.
+**BloodTorch 0.4.0 candidate** — configure a GPT, stream UTF-8 documents, train on CPU or CUDA and resume from an optimizer snapshot. [Tested combinations, migration and limits](docs/release-0.4.0.md). The [worker guide](runtime/README.md) includes a complete example. The [changelog](CHANGELOG.md) covers compatibility with v0.2.0.
 
 [Quick start](#quick-start) · [Library example](#use-the-library) · [Worker benchmarks](runtime/README.md#worker-benchmark) · [PyTorch comparison](GPU.md) · [Configuration](docs/configuration.md)
 
-## Unreleased on main
+## Try the 0.4.0 candidate
 
-The latest release remains [v0.3.1](https://github.com/tribaxat/blood-torch/releases/tag/v0.3.1). From a checkout of main, follow the quick start and try a [custom GPT shape](docs/configuration.md#development-checkout), [estimate its memory](docs/memory.md) and train it with a [versioned file](docs/snapshots.md).
+The latest release remains [v0.3.1](https://github.com/tribaxat/blood-torch/releases/tag/v0.3.1). From this checkout, follow the quick start and try a [custom GPT shape](docs/configuration.md#development-checkout), [estimate its memory](docs/memory.md) and train it with a [versioned file](docs/snapshots.md).
 
 ```powershell
 ./bloodtorch.exe config 1x32
@@ -25,7 +25,9 @@ The [worker protocol](runtime/README.md#batch-geometry) supports explicit row co
 
 A [9,946,560-parameter pilot](benchmarks/pilot/README.md) trained for 32 updates on one RTX 3090, resumed from a checkpoint and reloaded the exported model. The report includes the initial failed check and the repeat from a clean clone.
 
-Other opt-in features on main include [masked accumulation](docs/accumulation.md), [bounded streaming](docs/stream.md), [wider vocabularies](benchmarks/vocabulary/README.md), [longer contexts](docs/attention.md), [mixed-precision products](docs/precision.md) and [cached CUDA decoding](docs/decode.md). Check the individual limits before combining features.
+Additional opt-in features include [masked accumulation](docs/accumulation.md), [bounded streaming](docs/stream.md), [wider vocabularies](benchmarks/vocabulary/README.md), [longer contexts](docs/attention.md), [mixed-precision products](docs/precision.md) and [cached CUDA decoding](docs/decode.md). Check the individual limits before combining features.
+
+The largest [scale trial](benchmarks/ladder/README.md) trained 123,253,600 parameters for 32 updates with a byte vocabulary and context 128. The [matched comparison](benchmarks/matched/README.md) reports time to the same held-out score for two sizes, including the slower results.
 
 ## Training on your own data
 
@@ -90,7 +92,7 @@ These results cover one machine and one fixed workload. The [benchmark report](G
 
 ## Use the library
 
-From another Blood 0.0.25 package with Git available, install the CPU library with the package manager. The scheduler grant lets the library run parallel CPU tasks. Blood checks this grant even when your program only calls the sequential API.
+From another Blood 0.0.25 package with Git available, install the last published CPU library with the package manager. For 0.4.0 use the [candidate revision instructions](docs/release-0.4.0.md#migration-from-v031). The scheduler grant lets the library run parallel CPU tasks. Blood checks this grant even when your program only calls the sequential API.
 
 ```powershell
 blood pkg add github:tribaxat/blood-torch@v0.3.1 --name bloodtorch --caps Scheduler

@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased](https://github.com/tribaxat/blood-torch/compare/v0.3.1...main)
+## 0.4.0 candidate · Unreleased
+
+[Verification and migration](docs/release-0.4.0.md) · [Changes since v0.3.1](https://github.com/tribaxat/blood-torch/compare/v0.3.1...main)
 
 - [#4](https://github.com/tribaxat/blood-torch/issues/4) recorded a [reproducible v0.3.1 reference](docs/baseline.md), including raw timing windows, exact CPU replay and CUDA parity.
 - [#5](https://github.com/tribaxat/blood-torch/issues/5) added validated `LAYERSxWIDTH` configurations and a CLI shape report. Preset counts, initialization and layout are unchanged.
@@ -9,7 +11,6 @@
 - [#8](https://github.com/tribaxat/blood-torch/issues/8) made worker batch rows configurable on CPU and CUDA. Evaluation, generation and teacher replay follow the active context. Defaults remain 16×128, 8×256 and 4×512. [Parity results](benchmarks/batches/README.md) cover five additional shapes.
 - [#9](https://github.com/tribaxat/blood-torch/issues/9) added opt-in [masked gradient accumulation](docs/accumulation.md) with cancellation and one optimizer step per effective batch. [Measurements](benchmarks/accumulation/README.md) include the throughput cost of splitting a batch.
 - [#10](https://github.com/tribaxat/blood-torch/issues/10) added a [bounded UTF-8 host stream](docs/stream.md) with deterministic ordering and a model-bound resume cursor.
-
 - [#11](https://github.com/tribaxat/blood-torch/issues/11) verified the [9.95M single-GPU pilot](benchmarks/pilot/README.md) twice. A bounded CUDA gradient-norm reduction corrected a first-step parity failure on the larger model.
 - [#12](https://github.com/tribaxat/blood-torch/issues/12) extended deterministic [BPE and FP32 output training](benchmarks/vocabulary/README.md) through 32,768 entries, with a 1 GiB limit per logits array.
 - [#13](https://github.com/tribaxat/blood-torch/issues/13) added [tiled CUDA attention and CPU recomputation](docs/attention.md) through 4,096 positions. The measured memory reduction costs throughput. Auxiliary memory retains its original contexts.
