@@ -1,0 +1,306 @@
+namespace bloodtorch
+
+// Activations, layer normalization, embeddings and cross-entropy on the tape,
+// and the layers built from them. See docs/layers.md. Each operation is one
+// node with its own backward rule, not a composition: the loss and the
+// normalization are more stable and need fewer passes that way.
+
+// The variance floor of GPT.forward (kernels.blood normalize), so both agree.
+const LAYERS_NORM_EPS: f64 = 0.00001
+
+// The last axis of x as a width, and the rows before it. A scalar or an empty last axis is refused.
+priv fn layers_rows(x: Tensor) -> (u64, u64) fails { TapeError } {
+    let l = x.layout()
+    if l.rank == 0 { fail TapeError.Tensor { error: TensorError.Rank { rank: 0 } } }
+    let n = l.dims[l.rank-1]
+    if n == 0 { fail TapeError.Tensor { error: TensorError.Length { expected: 1, actual: 0 } } }
+    (l.count/n, n)
+}
+
+// A parameter vector of exactly [n].
+priv fn layers_vector(v: Tensor, n: u64) fails { TapeError } {
+    let l = v.layout()
+    if l.rank != 1 { fail TapeError.Tensor { error: TensorError.Rank { rank: l.rank } } }
+    if l.dims[0] != n { fail TapeError.Tensor { error: TensorError.Length { expected: n, actual: l.dims[0] } } }
+}
+
+// ReLU is 0 below 0 and the identity above. Its gradient at 0 is 0, a valid subgradient. NaN passes through.
+priv fn layers_relu(x: f32) -> f32 { if x < 0.0 { 0.0 } else { x } }
+
+// GELU(x) = x*Phi(x) with the exact normal CDF Phi(x) = (1+erf(x/sqrt(2)))/2.
+// This is the form of GPT.forward (kernels.blood gelu), not the tanh approximation.
+priv fn layers_phi(x: f32) -> f32 { 0.5*(1.0+std.f32.erf(x*0.70710678118)) }
+
+priv fn layers_unary(mut t: GradTape, ps: ParamSet, x: Var, gelu: bool) -> Var fails { TapeError } {
+    tape_check(t,ps,x)?
+    let out = {
+        let v = tape_operand(t,ps,x)
+        let o = tape_zeros(v.layout().shape())?
+        let w = o.values_mut()
+        let s = v.values()
+        for i in 0..w.len() { w[i] = if gelu { s[i]*layers_phi(s[i]) } else { layers_relu(s[i]) } }
+        o
+    }
+    tape_push(mut t,move out,if gelu { TapeOp.Gelu { x } } else { TapeOp.Relu { x } })
+}
+
+fn GradTape.relu(mut t: GradTape, ps: ParamSet, x: Var) -> Var fails { TapeError } { layers_unary(mut t,ps,x,false)? }
+fn GradTape.gelu(mut t: GradTape, ps: ParamSet, x: Var) -> Var fails { TapeError } { layers_unary(mut t,ps,x,true)? }
+
+priv fn layers_back_relu(mut d: Tensor, g: Tensor, x: Tensor) {
+    let o = d.values_mut()
+    let s = g.values()
+    let v = x.values()
+    for i in 0..o.len() { if v[i] > 0.0 { o[i] = o[i]+s[i] } }
+}
+
+// d/dx x*Phi(x) = Phi(x) + x*phi(x), phi the normal density.
+priv fn layers_back_gelu(mut d: Tensor, g: Tensor, x: Tensor) {
+    let o = d.values_mut()
+    let s = g.values()
+    let v = x.values()
+    for i in 0..o.len() { o[i] = o[i]+s[i]*(layers_phi(v[i])+v[i]*0.3989422804*std.f32.exp(-0.5*v[i]*v[i])) }
+}
+
+// Mean and 1/sqrt(variance+eps) of one row. Two passes, in f64: the deviations
+// are taken from the mean, so a large common offset costs no digits.
+priv fn layers_stats(x: [f32], at: u64, n: u64) -> (f64, f64) {
+    let sum: f64 = 0.0
+    for j in 0..n { sum = sum+x[at+j].to_f64() }
+    let mean = sum/n.to_f64()
+    let sq: f64 = 0.0
+    for j in 0..n {
+        let a = x[at+j].to_f64()-mean
+        sq = sq+a*a
+    }
+    (mean, 1.0/std.f64.sqrt(sq/n.to_f64()+LAYERS_NORM_EPS))
+}
+
+// y = (x-mean)/sqrt(var+eps)*gamma + beta over the last axis. Statistics are
+// recomputed by the backward rule instead of being stored as nodes.
+fn GradTape.layer_norm(mut t: GradTape, ps: ParamSet, x: Var, gamma: Var, beta: Var) -> Var fails { TapeError } {
+    tape_check(t,ps,x)?
+    tape_check(t,ps,gamma)?
+    tape_check(t,ps,beta)?
+    let out = {
+        let v = tape_operand(t,ps,x)
+        let shape = layers_rows(v)?
+        layers_vector(tape_operand(t,ps,gamma),shape.1)?
+        layers_vector(tape_operand(t,ps,beta),shape.1)?
+        let o = tape_zeros(v.layout().shape())?
+        let w = o.values_mut()
+        let s = v.values()
+        let gs = tape_operand(t,ps,gamma).values()
+        let bs = tape_operand(t,ps,beta).values()
+        for r in 0..shape.0 {
+            let at = r*shape.1
+            let st = layers_stats(s,at,shape.1)
+            for j in 0..shape.1 { w[at+j] = ((s[at+j].to_f64()-st.0)*st.1).to_f32()*gs[j]+bs[j] }
+        }
+        o
+    }
+    tape_push(mut t,move out,TapeOp.LayerNorm { x, gamma, beta })
+}
+
+// With xhat the normalized row and dxhat = g*gamma:
+// dx = inv*(dxhat - mean(dxhat) - xhat*mean(dxhat*xhat)), dgamma = sum g*xhat, dbeta = sum g.
+// Returns (dgamma, dbeta) to be added to their nodes and adds dx into d.
+priv fn layers_back_norm(mut d: Tensor, g: Tensor, x: Tensor, gamma: Tensor) -> (Tensor, Tensor) fails { TapeError } {
+    let shape = layers_rows(x)?
+    let n = shape.1
+    let dg = tape_zeros([n])?
+    let db = tape_zeros([n])?
+    let ag = Vec.filled<f64>(n,0.0)
+    let ab = Vec.filled<f64>(n,0.0)
+    let o = d.values_mut()
+    let s = g.values()
+    let v = x.values()
+    let gs = gamma.values()
+    for r in 0..shape.0 {
+        let at = r*n
+        let st = layers_stats(v,at,n)
+        let sum: f64 = 0.0
+        let corr: f64 = 0.0
+        for j in 0..n {
+            let xhat = (v[at+j].to_f64()-st.0)*st.1
+            let dy = s[at+j].to_f64()
+            let dxhat = dy*gs[j].to_f64()
+            ag[j] = ag[j]+dy*xhat
+            ab[j] = ab[j]+dy
+            sum = sum+dxhat
+            corr = corr+dxhat*xhat
+        }
+        for j in 0..n {
+            let xhat = (v[at+j].to_f64()-st.0)*st.1
+            let dxhat = s[at+j].to_f64()*gs[j].to_f64()
+            o[at+j] = o[at+j]+(st.1*(dxhat-(sum+xhat*corr)/n.to_f64())).to_f32()
+        }
+    }
+    let wg = dg.values_mut()
+    let wb = db.values_mut()
+    for j in 0..n { wg[j] = ag[j].to_f32(); wb[j] = ab[j].to_f32() }
+    (dg, db)
+}
+
+// Row i of the result is row ids[i] of the table, so [ids.len(), width]. An id
+// at or above the row count is BadIndex before anything is allocated.
+fn GradTape.embedding(mut t: GradTape, ps: ParamSet, table: Var, ids: [u64]) -> Var fails { TapeError } {
+    tape_check(t,ps,table)?
+    let out = {
+        let w = tape_operand(t,ps,table)
+        let l = w.layout()
+        if l.rank != 2 { fail TapeError.Tensor { error: TensorError.Rank { rank: l.rank } } }
+        for k in 0..ids.len() { if ids[k] >= l.dims[0] { fail TapeError.BadIndex { at: k, value: ids[k] } } }
+        let width = l.dims[1]
+        let o = tape_zeros([ids.len(),width])?
+        let dst = o.values_mut()
+        let src = w.values()
+        for k in 0..ids.len() {
+            let from = ids[k]*width
+            for j in 0..width { dst[k*width+j] = src[from+j] }
+        }
+        o
+    }
+    let kept = Vec.new<u64>()
+    if t.recording() { for k in 0..ids.len() { kept.push(ids[k]) } }
+    tape_push(mut t,move out,TapeOp.Embedding { table, ids: move kept })
+}
+
+// A repeated id adds all of its output gradients into one table row.
+priv fn layers_back_embedding(mut d: Tensor, g: Tensor, ids: [u64]) {
+    let width = d.layout().dims[1]
+    let o = d.values_mut()
+    let s = g.values()
+    for k in 0..ids.len() {
+        let at = ids[k]*width
+        for j in 0..width { o[at+j] = o[at+j]+s[k*width+j] }
+    }
+}
+
+// Largest logit of the row and the sum of exp(x-peak). The peak is subtracted
+// first, so no exponent is above 0 and a logit of 1e4 cannot overflow.
+priv fn layers_softmax_sum(x: [f32], at: u64, c: u64) -> (f32, f64) {
+    let peak = x[at]
+    for j in 0..c { peak = std.f32.max(peak,x[at+j]) }
+    let sum: f64 = 0.0
+    for j in 0..c { sum = sum+std.f32.exp(x[at+j]-peak).to_f64() }
+    (peak, sum)
+}
+
+// Mean over rows of -log softmax(logits)[label], as ln(sum exp(x-peak)) - (x[label]-peak).
+// Logits are [.., classes] with one label per row, and the result is a scalar.
+// A label at or above the class count is BadIndex, and a label count other
+// than the row count is Length, both before anything is allocated. Non-finite logits give a non-finite loss.
+fn GradTape.cross_entropy(mut t: GradTape, ps: ParamSet, logits: Var, labels: [u64]) -> Var fails { TapeError } {
+    tape_check(t,ps,logits)?
+    let out = {
+        let x = tape_operand(t,ps,logits)
+        let shape = layers_rows(x)?
+        if shape.0 == 0 { fail TapeError.Tensor { error: TensorError.Length { expected: 1, actual: 0 } } }
+        if labels.len() != shape.0 { fail TapeError.Tensor { error: TensorError.Length { expected: shape.0, actual: labels.len() } } }
+        for r in 0..shape.0 { if labels[r] >= shape.1 { fail TapeError.BadIndex { at: r, value: labels[r] } } }
+        let o = tape_zeros([])?
+        let s = x.values()
+        let total: f64 = 0.0
+        for r in 0..shape.0 {
+            let at = r*shape.1
+            let st = layers_softmax_sum(s,at,shape.1)
+            total = total+std.f64.ln(st.1)-(s[at+labels[r]]-st.0).to_f64()
+        }
+        let w = o.values_mut()
+        w[0] = (total/shape.0.to_f64()).to_f32()
+        o
+    }
+    let kept = Vec.new<u64>()
+    if t.recording() { for r in 0..labels.len() { kept.push(labels[r]) } }
+    tape_push(mut t,move out,TapeOp.CrossEntropy { logits, labels: move kept })
+}
+
+// d(mean loss)/d logits = (softmax - onehot)/rows, times the incoming scalar.
+priv fn layers_back_loss(mut d: Tensor, g: Tensor, x: Tensor, labels: [u64]) {
+    let c = x.layout().dims[x.layout().rank-1]
+    let scale = g.values()[0]/labels.len().to_f32()
+    let o = d.values_mut()
+    let s = x.values()
+    for r in 0..labels.len() {
+        let at = r*c
+        let st = layers_softmax_sum(s,at,c)
+        let inv = (1.0/st.1).to_f32()
+        for j in 0..c { o[at+j] = o[at+j]+scale*std.f32.exp(s[at+j]-st.0)*inv }
+        o[at+labels[r]] = o[at+labels[r]]-scale
+    }
+}
+
+// Parameter names are "<name>.weight", "<name>.bias", "<name>.gamma", "<name>.beta" and
+// "<name>.table". The first constructor argument is the whole prefix, so it picks the position in
+// a model. Initial values come from the caller's generator, so a seed reproduces a model.
+
+priv fn layers_uniform(shape: [u64], bound: f32, mut rng: Random) -> Tensor fails { TensorError } {
+    let t = Tensor.zeros(shape)?
+    let w = t.values_mut()
+    for i in 0..w.len() { w[i] = (rng.uniform()*2.0-1.0)*bound }
+    t
+}
+
+priv fn layers_filled(shape: [u64], x: f32) -> Tensor fails { TensorError } {
+    let t = Tensor.zeros(shape)?
+    let w = t.values_mut()
+    for i in 0..w.len() { w[i] = x }
+    t
+}
+
+priv fn layers_register(mut ps: ParamSet, name: str, part: str, move value: Tensor) -> ParamId fails { ParamError } {
+    ps.register("${name}.${part}",move value)?
+}
+
+priv fn layers_tensor(e: TensorError) -> ParamError { ParamError.Tape { error: TapeError.Tensor { error: e } } }
+
+// y = gamma*normalize(x) + beta over the last axis. Both start as 1 and 0.
+@derive(Copy)
+struct LayerNorm { gamma: ParamId, beta: ParamId, width: u64 }
+
+fn LayerNorm.new(mut ps: ParamSet, name: str, width: u64) -> LayerNorm fails { ParamError } {
+    let g = try { layers_filled([width],1.0)? } catch { e => fail layers_tensor(e) }
+    let b = try { layers_filled([width],0.0)? } catch { e => fail layers_tensor(e) }
+    let gamma = layers_register(mut ps,name,"gamma",move g)?
+    let beta = layers_register(mut ps,name,"beta",move b)?
+    LayerNorm { gamma, beta, width }
+}
+
+fn LayerNorm.forward(l: LayerNorm, mut t: GradTape, ps: ParamSet, x: Var) -> Var fails { TapeError } {
+    t.layer_norm(ps,x,t.param(ps,l.gamma)?,t.param(ps,l.beta)?)?
+}
+
+// A table of `count` rows of `width`, initialised uniformly in [-0.02, 0.02].
+@derive(Copy)
+struct Embedding { table: ParamId, count: u64, width: u64 }
+
+fn Embedding.new(mut ps: ParamSet, name: str, count: u64, width: u64, mut rng: Random) -> Embedding fails { ParamError } {
+    let w = try { layers_uniform([count,width],0.02,mut rng)? } catch { e => fail layers_tensor(e) }
+    Embedding { table: layers_register(mut ps,name,"table",move w)?, count, width }
+}
+
+fn Embedding.forward(e: Embedding, mut t: GradTape, ps: ParamSet, ids: [u64]) -> Var fails { TapeError } {
+    t.embedding(ps,t.param(ps,e.table)?,ids)?
+}
+
+// Why a load was refused. `at` is the position in traversal order.
+@derive(Copy, Eq, Show)
+enum LoadError { Count { expected: u64, actual: u64 }, Name { at: u64 }, Shape { at: u64 } }
+
+// Copies every value of `src` into `dst`. The two sets must have the same
+// number of entries, with the same names and shapes in the same order. All of
+// that is checked before the first value is written, so a refused load changes
+// nothing. Gradients and names stay as they are.
+fn ParamSet.load_from(mut dst: ParamSet, src: ParamSet) fails { LoadError } {
+    if dst.values.len() != src.values.len() { fail LoadError.Count { expected: dst.values.len(), actual: src.values.len() } }
+    for i in 0..dst.values.len() {
+        if dst.names[i] != src.names[i] { fail LoadError.Name { at: i } }
+        if dst.values[i].layout().shape() != src.values[i].layout().shape() { fail LoadError.Shape { at: i } }
+    }
+    for i in 0..dst.values.len() {
+        let w = dst.values[i].values_mut()
+        let s = src.values[i].values()
+        for k in 0..w.len() { w[k] = s[k] }
+    }
+}

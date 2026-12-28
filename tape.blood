@@ -9,7 +9,9 @@ enum TapeError {
     UnknownParam,
     NonScalarRoot { len: u64 },
     SeedShape,
-    Stale { param: ParamId }
+    Stale { param: ParamId },
+    // A label or embedding id that is not below the class or row count. `at` is its position.
+    BadIndex { at: u64, value: u64 }
 }
 
 priv fn tape_zeros(shape: [u64]) -> Tensor fails { TapeError } {
@@ -73,6 +75,11 @@ enum TapeOp {
     Mean { src: Var, axes: u64 },
     Max { src: Var, axes: u64 },
     MatMul { a: Var, b: Var },
+    Relu { x: Var },
+    Gelu { x: Var },
+    LayerNorm { x: Var, gamma: Var, beta: Var },
+    Embedding { table: Var, ids: Vec<u64> },
+    CrossEntropy { logits: Var, labels: Vec<u64> },
     View { src: Var, layout: Layout }
 }
 
@@ -172,6 +179,10 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
             match t.ops[i] {
                 .Add { a, b } | .Mul { a, b } | .Sub { a, b } | .Div { a, b } | .MatMul { a, b } => { live[a.at] = true; live[b.at] = true },
                 .Sum { src, .. } | .Mean { src, .. } | .Max { src, .. } => live[src.at] = true,
+                .Relu { x } | .Gelu { x } => live[x.at] = true,
+                .LayerNorm { x, gamma, beta } => { live[x.at] = true; live[gamma.at] = true; live[beta.at] = true },
+                .Embedding { table, .. } => live[table.at] = true,
+                .CrossEntropy { logits, .. } => live[logits.at] = true,
                 .View { src, .. } => live[src.at] = true,
                 .Input | .Leaf { .. } => (),
             }
@@ -248,6 +259,28 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
                     let g = tape_take(mut grads,i)?
                     if need[a.at] { tape_back_matmul_a(mut grads[a.at],g,t.operand(ps,b))? }
                     if need[b.at] { tape_back_matmul_b(mut grads[b.at],g,t.operand(ps,a))? }
+                },
+                .Relu { x } => {
+                    let g = tape_take(mut grads,i)?
+                    layers_back_relu(mut grads[x.at],g,t.operand(ps,x))
+                },
+                .Gelu { x } => {
+                    let g = tape_take(mut grads,i)?
+                    layers_back_gelu(mut grads[x.at],g,t.operand(ps,x))
+                },
+                .LayerNorm { x, gamma, beta } => {
+                    let g = tape_take(mut grads,i)?
+                    let r = layers_back_norm(mut grads[x.at],g,t.operand(ps,x),t.operand(ps,gamma))?
+                    grads[gamma.at].add_from(r.0)
+                    grads[beta.at].add_from(r.1)
+                },
+                .Embedding { table, ids } => {
+                    let g = tape_take(mut grads,i)?
+                    layers_back_embedding(mut grads[table.at],g,ids)
+                },
+                .CrossEntropy { logits, labels } => {
+                    let g = tape_take(mut grads,i)?
+                    layers_back_loss(mut grads[logits.at],g,t.operand(ps,logits),labels)
                 },
                 .View { src, layout } => {
                     let g = tape_take(mut grads,i)?
