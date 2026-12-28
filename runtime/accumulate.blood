@@ -51,7 +51,11 @@ fn accumulate_request(mut j: Job, req: std.json.Cursor, op: str) -> str
     let remaining = j.pending.total-j.pending.seen
     if count == 0 || count > remaining { return "{\"error\":\"invalid_target_count\"}" }
     let divisor: u64 = if count == remaining { j.pending.total } else { 0 }
-    let part = j.backend.micro(mut j.state,Batch { x,y },weights,j.pending.seen == 0,divisor,j.pending.rate,j.pending.decay)?
+    let part = j.backend.micro(mut j.state,Batch { x,y },weights,j.pending.seen == 0,divisor,j.pending.rate,j.pending.decay) ?? {
+        if !j.backend.skipped() { fail std.Malformed { at: j.state.opt.step } }
+        j.pending = Pending {}
+        return "{\"error\":\"nonfinite_update\",\"skipped\":true,\"step\":${j.state.opt.step}}"
+    }
     j.pending.loss = j.pending.loss+part.0
     j.pending.seen = j.pending.seen+count
     j.pending.chunks = j.pending.chunks+1
@@ -65,5 +69,5 @@ fn accumulate_request(mut j: Job, req: std.json.Cursor, op: str) -> str
     let mean = j.pending.loss/divisor.to_f64()
     let chunks = j.pending.chunks
     j.pending = Pending {}
-    "{\"step\":${j.state.opt.step},\"committed\":true,\"remaining\":0,\"targets\":$divisor,\"chunks\":$chunks,\"loss\":$mean,\"norm\":${part.1}}"
+    "{\"step\":${j.state.opt.step},\"committed\":true,\"remaining\":0,\"targets\":$divisor,\"chunks\":$chunks,\"loss\":$mean,\"mma_products\":${j.backend.mma()},\"norm\":${part.1}}"
 }

@@ -2,7 +2,9 @@ namespace bloodtorch
 
 // A long-lived graph on the current device. The caller owns its lifetime
 // and the host checkpoint. Download only at a control or scoring boundary.
-struct GpuTrainer { d: Device, buffers: Buffers, g: GPT, context: u64, targets: u64, step: u64, accumulating: bool = false }
+struct GpuTrainer {
+    precision: Precision = Precision {}, products: u64 = 0, executed: u64 = 0, skipped: bool = false,
+    d: Device, buffers: Buffers, g: GPT, context: u64, targets: u64, step: u64, accumulating: bool = false }
 
 fn GpuTrainer.open(g: GPT, p: [f32], opt: AdamW, context: u64) -> GpuTrainer
     needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
@@ -16,16 +18,21 @@ fn GpuTrainer.open_batch(g: GPT, p: [f32], opt: AdamW, rows: u64, context: u64) 
 
 fn GpuTrainer.open_mode(g: GPT, p: [f32], opt: AdamW, rows: u64, context: u64, accumulating: bool) -> GpuTrainer
     needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
-    if !g.batch_error(rows,context,true).is_empty() { fail std.Malformed { at: rows } }
+    GpuTrainer.open_precision(g,p,opt,rows,context,accumulating,Precision {})?
+}
+
+fn GpuTrainer.open_precision(g: GPT, p: [f32], opt: AdamW, rows: u64, context: u64, accumulating: bool, precision: Precision) -> GpuTrainer
+    needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    if !precision.valid() || !g.batch_error(rows,context,true).is_empty() { fail std.Malformed { at: rows } }
     let count = g.count()
     if p.len() != count || opt.first.len() != count || opt.second.len() != count {
         fail std.Malformed { at: 0 }
     }
     let _ = device_name()?
-    let plan = Plan { accumulating, targets: rows*context, commands: Vec.new<Command>() }
+    let plan = Plan { precision, accumulating, targets: rows*context, commands: Vec.new<Command>() }
     let buffers = training_graph_at(mut plan,g,context)
     let d = prepare(plan)?
-    let trainer = GpuTrainer { d, buffers, g, context, accumulating, targets: rows*context, step: opt.step }
+    let trainer = GpuTrainer { precision, products: plan.products, d, buffers, g, context, accumulating, targets: rows*context, step: opt.step }
     d.put(buffers.table,rotation_table(context))?
     trainer.restore(p,opt)?
     trainer
@@ -51,8 +58,27 @@ fn GpuTrainer.download(s: GpuTrainer, mut p: [f32], mut opt: AdamW) needs { Cuda
     opt.step = s.step
 }
 
+fn GpuTrainer.check_product_status(mut s: GpuTrainer, loss: f32) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    if !s.precision.mixed() { return }
+    let status = zeros(3)
+    s.d.get(s.buffers.norm,mut status)?
+    if status[1] != s.products.to_f32() || s.products != 12*s.g.layers {
+        std.sys.Stdio.eprintln("Unexpected Tensor Core completion count")
+        fail std.Malformed { at: s.step }
+    }
+    s.executed = status[1].to_u64()
+    if !std.f32.is_finite(loss) || !std.f32.is_finite(status[0]) || status[2] != 0.0 {
+        s.skipped = true
+        fail std.Malformed { at: s.step }
+    }
+}
+
 fn GpuTrainer.update(mut s: GpuTrainer, batch_data: Batch, rate: f32, decay: f32, distill: bool, mut rows: [f32]) -> f32
     needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    s.skipped = false
+    if s.precision.mixed() && (distill || !(rate >= 0.00001 && rate <= 0.1) || !(decay >= 0.0 && decay <= 1.0)) {
+        fail std.Malformed { at: 0 }
+    }
     if batch_data.x.len() != s.targets || batch_data.y.len() != s.targets || rows.len()*s.context != s.targets ||
         !std.f32.is_finite(rate) || rate <= 0.0 || rate > 0.1 { fail std.Malformed { at: 0 } }
     for j in 0..s.targets {
@@ -72,6 +98,7 @@ fn GpuTrainer.update(mut s: GpuTrainer, batch_data: Batch, rate: f32, decay: f32
     s.d.step()?
     let losses = zeros(s.targets+1)
     s.d.get(s.buffers.loss,mut losses)?
+    s.check_product_status(losses[0])?
     if !std.f32.is_finite(losses[0]) { fail std.Malformed { at: s.step } }
     for i in 0..rows.len() {
         let sum: f32 = 0.0
@@ -86,6 +113,8 @@ fn GpuTrainer.update(mut s: GpuTrainer, batch_data: Batch, rate: f32, decay: f32
 // loss and (on the final packet only) the pre-clip norm.
 fn GpuTrainer.micro(mut s: GpuTrainer, b: Batch, mask: [f32], first: bool, divisor: u64, rate: f32, decay: f32)
     -> (f32,f32) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    s.skipped = false
+    if s.precision.mixed() && !(decay >= 0.0 && decay <= 1.0) { fail std.Malformed { at: 0 } }
     if !s.accumulating || b.x.len() != s.targets || b.y.len() != s.targets || mask.len() != s.targets ||
         !(rate >= 0.00001 && rate <= 0.1) || !std.f32.is_finite(decay) { fail std.Malformed { at: 0 } }
     for i in 0..s.targets {
@@ -105,6 +134,7 @@ fn GpuTrainer.micro(mut s: GpuTrainer, b: Batch, mask: [f32], first: bool, divis
     let value = zeros(1)
     s.d.get(s.buffers.loss,mut value)?
     let loss = value[0]
+    s.check_product_status(loss)?
     if !std.f32.is_finite(loss) { fail std.Malformed { at: s.step } }
     if divisor == 0 { return (loss,0.0) }
     s.d.get(s.buffers.norm,mut value)?

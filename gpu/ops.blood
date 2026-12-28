@@ -3,7 +3,7 @@ namespace bloodtorch
 // Projections have row-major [out,in] weights. One token per matrix row.
 fn dense(mut plan: Plan, x: u64, d: Dense, residual: u64) -> u64 {
     let y = plan.reserve(plan.targets*d.outputs)
-    plan.mm(Matmul { a: x, b: d.offset, c: y, m: plan.targets, n: d.outputs, k: d.inputs, tb: true })
+    plan.project(d.bias,Matmul { a: x, b: d.offset, c: y, m: plan.targets, n: d.outputs, k: d.inputs, tb: true })
     if d.bias {
         let op = Kernel {}
         let j = op.idx("rem.u32","%i",d.outputs)
@@ -22,8 +22,8 @@ fn dense(mut plan: Plan, x: u64, d: Dense, residual: u64) -> u64 {
 
 fn dense_back(mut plan: Plan, x: u64, d: Dense, dy: u64, dp: u64) -> u64 {
     let dx = plan.reserve(plan.targets*d.inputs)
-    plan.mm(Matmul { a: dy, b: d.offset, c: dx, m: plan.targets, n: d.inputs, k: d.outputs })
-    plan.mm(Matmul { a: dy, b: x, c: dp+d.offset, m: d.outputs, n: d.inputs, k: plan.targets, ta: true })
+    plan.project(d.bias,Matmul { a: dy, b: d.offset, c: dx, m: plan.targets, n: d.inputs, k: d.outputs })
+    plan.project(d.bias,Matmul { a: dy, b: x, c: dp+d.offset, m: d.outputs, n: d.inputs, k: plan.targets, ta: true })
     if d.bias {
         let op = Kernel {}
         let j = op.idx("rem.u32","%i",d.outputs)
@@ -211,7 +211,15 @@ fn optimize(mut plan: Plan, count: u64, dp: u64, coeff: u64, norm: u64, loss: u6
     let op = Kernel {}
     if plan.accumulating { commit_only(mut op,coeff) }
     let ss = op.read(norm,"0")
-    if plan.accumulating {
+    if plan.precision.mixed() {
+        let executed = op.read(plan.dispatch,"0")
+        let faults = op.read(plan.dispatch+1,"0")
+        op.line("setp.ne.f32 %skip, $executed, ${plan.products}.0")
+        op.line("@%skip ret")
+        op.line("setp.ne.f32 %skip, $faults, 0.0")
+        op.line("@%skip ret")
+    }
+    if plan.accumulating || plan.precision.mixed() {
         let sum = op.read(loss,"0")
         op.line("testp.finite.f32 %skip, $ss")
         op.line("@!%skip ret")

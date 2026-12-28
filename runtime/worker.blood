@@ -124,6 +124,7 @@ fn write_state(path: str, state: TrainingState, full: bool, context: u64, rows: 
 }
 
 struct Job {
+    precision: Precision,
     mt: Mt, teacher: Vec<f32>, rehearsal: Vec<u64>, index: Vec<u64>, state: TrainingState, backend: Backend, context: u64, rows: u64, workers: u64, host_budget: u64, device_budget: u64, snapshot_budget: u64, accumulating: bool, pending: Pending = Pending {}, ids: Vec<u64>, starts: Vec<u64>
 }
 
@@ -150,6 +151,13 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
     let host_budget = req.u64_or("host_budget_bytes",std.u64.MAX)?
     let device_budget = req.u64_or("device_budget_bytes",std.u64.MAX)?
     let accumulating = req.bool_or("accumulate",false)?
+    let dtype = req.str_or("dtype","fp32")?
+    let scale = req.u64_or("loss_scale",if dtype == "fp16" { 128 } else { 1 })?
+    let precision = Precision { fp16: dtype == "fp16", bf16: dtype == "bf16", scale }
+    if dtype != precision.name() || !precision.valid() || (!cuda_backend() && precision.mixed()) {
+        std.sys.Stdio.eprintln("Use fp32 or CUDA bf16/fp16. Only fp16 accepts loss_scale other than 1 (power of two through 2^30).")
+        fail std.Malformed { at: 0 }
+    }
     let snapshot_budget = req.u64_or("snapshot_budget_bytes",521000000)?
     let path = req.str_or("base","")?
     let state = if path != "" {
@@ -182,8 +190,8 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
         if ids[i] == 256 { starts.push(i) }
     }
     starts.push(ids.len())
-    let backend = open_backend(state,context,rows,workers,accumulating)?
-    Job { mt: Mt.new(seed), teacher: Vec.new<f32>(), rehearsal: Vec.new<u64>(), index: Vec.new<u64>(), state, backend, context, rows, workers, host_budget, device_budget, snapshot_budget, accumulating, ids, starts }
+    let backend = open_backend(state,context,rows,workers,accumulating,precision)?
+    Job { precision, mt: Mt.new(seed), teacher: Vec.new<f32>(), rehearsal: Vec.new<u64>(), index: Vec.new<u64>(), state, backend, context, rows, workers, host_budget, device_budget, snapshot_budget, accumulating, ids, starts }
 }
 
 fn advance(mut job: Job, req: std.json.Cursor) -> str needs { TrainingHost } fails { std.Malformed, std.json.Bad } {
@@ -200,6 +208,7 @@ fn advance(mut job: Job, req: std.json.Cursor) -> str needs { TrainingHost } fai
             return "{\"error\":\"invalid_windows\",\"expected\":${count*(ctx+1)}}"
         }
     }
+    let saved_rng = job.state.rng.state
     let offsets = if !packed.is_empty() {
         let idx = Vec.new<u64>()
         for i in 0..count { idx.push(i*(ctx+1)) }
@@ -230,12 +239,16 @@ fn advance(mut job: Job, req: std.json.Cursor) -> str needs { TrainingHost } fai
     let decay: f32 = if req.bool_or("full",false)? { 0.1 } else { 0.05 }
     let ema = req.f64_or("ema",0.0)?.to_f32()
     if !(ema >= 0.0 && ema <= 1.0) { fail std.Malformed { at: 0 } }
-    let loss = job.backend.learn(mut job.state,b,rate,decay,mut rows)?
+    let loss = job.backend.learn(mut job.state,b,rate,decay,mut rows) ?? {
+        if !job.backend.skipped() { fail std.Malformed { at: job.state.opt.step } }
+        job.state.rng.state = saved_rng
+        return "{\"error\":\"nonfinite_update\",\"skipped\":true,\"step\":${job.state.opt.step}}"
+    }
     if ema > 0.0 {
         job.backend.weights(mut job.state)?
         job.state.smooth(ema)
     }
-    "{\"loss\":$loss,\"targets\":$targets,\"context\":$ctx,\"step\":${job.state.opt.step},\"rows\":${std.json.encode(rows)},\"bytes\":$bytes}"
+    "{\"loss\":$loss,\"targets\":$targets,\"context\":$ctx,\"step\":${job.state.opt.step},\"mma_products\":${job.backend.mma()},\"rows\":${std.json.encode(rows)},\"bytes\":$bytes}"
 }
 
 fn measure(s: TrainingState, index: [u64], ctx: u64, docs: [str]) -> str needs { std.tasks.Tasks } fails { std.Malformed } {
@@ -330,6 +343,7 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         return accumulate_request(mut j,req,op)?
     }
     if j.pending.total != 0 { return "{\"error\":\"update_pending\"}" }
+    if j.precision.mixed() && (op == "fit" || op == "teacher") { return "{\"error\":\"teacher_requires_fp32\"}" }
     if j.accumulating && (op == "fit" || op == "teacher") { return "{\"error\":\"teacher_requires_single_step\"}" }
     if op == "step" { return advance(mut j,req)? }
     if op == "restore" {
@@ -384,7 +398,7 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         if !plan.fits(cuda_backend(),host,device) { return "{\"error\":\"memory_budget\"}" }
         if ctx != j.context || rows != j.rows {
             j.backend.download(mut j.state)?
-            let next = open_backend(j.state,ctx,rows,j.workers,j.accumulating) ?? { return "{\"error\":\"backend_unavailable\"}" }
+            let next = open_backend(j.state,ctx,rows,j.workers,j.accumulating,j.precision) ?? { return "{\"error\":\"backend_unavailable\"}" }
             j.backend.close()?
             j.backend = move next
             j.context = ctx
@@ -436,7 +450,7 @@ fn serve() needs { TrainingHost } fails { std.sys.IoError, std.Malformed, std.js
     let job = make_job(std.json.Cursor.new(init))?
     let g = job.state.g
     let device = backend_name()?
-    reply("{\"device\":${std.json.encode(device)},\"params\":${g.count()},\"width\":${g.width},\"vocab\":${g.vocab},\"memory\":${g.memory},\"step\":${job.state.opt.step},\"rows\":${job.rows},\"targets\":${job.rows*job.context},\"config\":${g.describe(job.context)},\"starts\":${std.json.encode(job.starts)}}")?
+    reply("{\"device\":${std.json.encode(device)},\"dtype\":\"${job.precision.name()}\",\"storage\":\"fp32\",\"loss_scale\":${job.precision.scale},\"params\":${g.count()},\"width\":${g.width},\"vocab\":${g.vocab},\"memory\":${g.memory},\"step\":${job.state.opt.step},\"rows\":${job.rows},\"targets\":${job.rows*job.context},\"config\":${g.describe(job.context)},\"starts\":${std.json.encode(job.starts)}}")?
     loop {
         let line = r.line()?
         if line.is_empty() || line.trim() == "quit" { break }

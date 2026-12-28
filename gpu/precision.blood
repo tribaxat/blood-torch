@@ -1,0 +1,107 @@
+namespace bloodtorch
+
+fn require_tensor_cores(p: Precision) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    let major = Vec.filled<i32>(1,0)
+    let minor = Vec.filled<i32>(1,0)
+    check(Cuda.attribute(mut major,75,0),"compute major")?
+    check(Cuda.attribute(mut minor,76,0),"compute minor")?
+    if !p.supported(major[0],minor[0]) {
+        std.sys.Stdio.eprintln("Mixed precision requires the sm_86 PTX target or newer")
+        fail std.Malformed { at: 0 }
+    }
+}
+
+// A pair occupies one b32 register, with the lower k value in its low
+// half. Offsets and strides on the global side are FP32 elements.
+priv fn fragment(mut op: Kernel, kind: str, at: u64, index: str, stride: u64) -> str {
+    let lo = op.read(at,index)
+    let hi = op.read(at+stride,index)
+    let packed = "%packed${op.regs}"
+    op.line(".reg .b32 $packed")
+    op.line("cvt.rn.${kind}x2.f32 $packed, $hi, $lo")
+    packed
+}
+
+// One warp computes a 16 x 8 tile. Each four-lane group holds one row
+// of A and one column of B, then two adjacent outputs in two rows.
+// Only decoder projections are eligible. Their activation and parameter
+// products (including both transposes) are aligned by construction.
+fn Plan.project(mut plan: Plan, block: bool, mm: Matmul) {
+    if !block || !plan.precision.mixed() {
+        plan.mm(mm)
+        return
+    }
+    assert mm.m%16 == 0 && mm.n%8 == 0 && mm.k%16 == 0
+    assert mm.a%4 == 0 && mm.b%4 == 0 && mm.c%4 == 0
+    assert mm.batch == 1 && !mm.add && mm.scale == 1.0
+    let kind = if plan.precision.fp16 { "f16" } else { "bf16" }
+    let op = Kernel {}
+    let group = op.idx("shr.u32","%lane",2)
+    let lane = op.idx("and.b32","%lane",3)
+    let pair = op.idx("mul.lo.u32",lane,2)
+    let tr = op.idx("div.u32","%row",mm.n/8)
+    let tc = op.idx("rem.u32","%row",mm.n/8)
+    let row = op.emit("r","mad.lo.u32","$tr, 16, $group")
+    let col = op.emit("r","mad.lo.u32","$tc, 8, $group")
+    let ar = if mm.ta { 1u64 } else { mm.k }
+    let ak = if mm.ta { mm.m } else { 1u64 }
+    let bc = if mm.tb { mm.k } else { 1u64 }
+    let bk = if mm.tb { 1u64 } else { mm.n }
+    let i = op.idx("mul.lo.u32",row,ar)
+    let j = op.idx("mul.lo.u32",col,bc)
+    let a = op.emit("r","mad.lo.u32","$pair, $ak, $i")
+    let b = op.emit("r","mad.lo.u32","$pair, $bk, $j")
+    let k = op.emit("r","mov.u32","0")
+    let c0 = op.emit("f","mov.f32","0.0")
+    let c1 = op.emit("f","mov.f32","0.0")
+    let c2 = op.emit("f","mov.f32","0.0")
+    let c3 = op.emit("f","mov.f32","0.0")
+    op.body.push("K_TILE:\n")
+    let a0 = fragment(mut op,kind,mm.a,a,ak)
+    let a1 = fragment(mut op,kind,mm.a+8*ar,a,ak)
+    let a2 = fragment(mut op,kind,mm.a+8*ak,a,ak)
+    let a3 = fragment(mut op,kind,mm.a+8*(ar+ak),a,ak)
+    let b0 = fragment(mut op,kind,mm.b,b,bk)
+    let b1 = fragment(mut op,kind,mm.b+8*bk,b,bk)
+    let acc = "{$c0,$c1,$c2,$c3}"
+    op.line("mma.sync.aligned.m16n8k16.row.col.f32.$kind.$kind.f32 $acc, {$a0,$a1,$a2,$a3}, {$b0,$b1}, $acc")
+    op.line("add.u32 $a, $a, ${16*ak}")
+    op.line("add.u32 $b, $b, ${16*bk}")
+    op.line("add.u32 $k, $k, 16")
+    op.line("setp.lt.u32 %skip, $k, ${mm.k}")
+    op.line("@%skip bra K_TILE")
+    let out = op.emit("r","mad.lo.u32","$tc, 8, $pair")
+    let dest = op.emit("r","mad.lo.u32","$row, ${mm.n}, $out")
+    op.store(mm.c,dest,c0)
+    op.store(mm.c+1,dest,c1)
+    op.store(mm.c+8*mm.n,dest,c2)
+    op.store(mm.c+8*mm.n+1,dest,c3)
+    // Exactly one completion per executed MMA kernel. Check on device
+    // before committing and return the measured count to the caller.
+    op.line("setp.ne.u32 %skip, %i, 0")
+    op.line("@%skip ret")
+    op.sum_into(plan.dispatch,"0","1.0")
+    op.finish(mut plan,mm.m*mm.n/4)
+    plan.products = plan.products+1
+}
+
+fn scale_loss_gradient(mut plan: Plan, at: u64, count: u64) {
+    let op = Kernel {}
+    let value = op.read(at,"%i")
+    let scaled = op.mul(value,"${plan.precision.scale}.0")
+    op.store(at,"%i",scaled)
+    op.finish(mut plan,count)
+}
+
+fn unscale_gradients(mut plan: Plan, dp: u64, count: u64) {
+    let op = Kernel {}
+    let grad = op.read(dp,"%i")
+    if plan.precision.fp16 {
+        grad = op.emit("f","div.rn.f32","$grad, ${plan.precision.scale}.0")
+        op.store(dp,"%i",grad)
+    }
+    op.line("testp.finite.f32 %skip, $grad")
+    op.line("@%skip ret")
+    op.sum_into(plan.dispatch+1,"0","1.0")
+    op.finish(mut plan,count)
+}
