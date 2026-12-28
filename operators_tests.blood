@@ -1,0 +1,579 @@
+namespace bloodtorch
+
+// Reference results come from plain loops over TensorView.at. They know
+// nothing about strides, vector lanes or the walk order of operators.blood.
+//
+// Tolerances, fixed before the first run:
+// - Elementwise results are one IEEE operation on the same two FP32 values, so they must match bit for bit.
+// - ot_fill holds multiples of 1/4 in -2..2. Every product and partial sum of those is exact in FP32 and
+//   FP64, so any summation order, lane split or tail must give the reference bit for bit (tolerance 0).
+// - ot_fill_inexact has no such luck. Matmul accumulates in FP32 with 8 lanes: the bound is
+//   (k/8+3)*2^-24 times the sum of |a*b|, at most 4.2e-7 for k up to 17, and 1e-6 leaves a margin of two.
+//   Sum and mean add in FP64 and round once, so 2^-24 times the sum of |x| holds, and 1e-6 is the same margin.
+// - Max is exact.
+
+struct OpRef { shape: Vec<u64>, vals: Vec<f32>, bound: Vec<f32> }
+
+// Multiples of 1/4 in -2..2, with zeros, so division by zero occurs.
+priv fn ot_fill(shape: [u64], salt: u64) -> Tensor fails { TensorError } {
+    let n = Layout.new(shape,.F32)?.len()
+    let data = Vec.new<f32>()
+    for i in 0..n { data.push(((i*7+salt*3) % 17).to_f32()/4.0-2.0) }
+    Tensor.from_vec(move data,shape)?
+}
+
+priv fn ot_fill_inexact(shape: [u64], salt: u64) -> Tensor fails { TensorError } {
+    let n = Layout.new(shape,.F32)?.len()
+    let data = Vec.new<f32>()
+    for i in 0..n { data.push(((i*37+salt*11) % 101).to_f32()*0.0137-0.6) }
+    Tensor.from_vec(move data,shape)?
+}
+
+// A vector from a literal.
+priv fn ot_vec(xs: [f32]) -> Vec<f32> {
+    let v = Vec.new<f32>()
+    for x in xs { v.push(x) }
+    v
+}
+
+priv fn ot_dims(v: TensorView) -> Vec<u64> {
+    let d = Vec.new<u64>()
+    for x in v.layout().shape() { d.push(x) }
+    d
+}
+
+priv fn ot_count(d: [u64]) -> u64 {
+    let n: u64 = 1
+    for x in d { n = n*x }
+    n
+}
+
+// Advances a row-major index. False after the last one.
+priv fn ot_next(mut idx: Vec<u64>, dims: [u64]) -> bool {
+    let k = dims.len()
+    while k > 0 {
+        k = k-1
+        idx[k] = idx[k]+1
+        if idx[k] < dims[k] { return true }
+        idx[k] = 0
+    }
+    false
+}
+
+// Index into an operand from an index into the result. Leading axes the
+// operand lacks drop out, and an axis of length 1 always reads element 0.
+priv fn ot_src(out: [u64], dims: [u64]) -> Vec<u64> {
+    let r = Vec.new<u64>()
+    let lead = out.len()-dims.len()
+    for j in 0..dims.len() { r.push(if dims[j] == 1 { 0 } else { out[j+lead] }) }
+    r
+}
+
+priv fn ot_ref_binary(a: TensorView, b: TensorView, op: u64) -> OpRef {
+    let da = ot_dims(a)
+    let db = ot_dims(b)
+    let rank = if da.len() > db.len() { da.len() } else { db.len() }
+    let shape = Vec.new<u64>()
+    for i in 0..rank {
+        let x: u64 = if i+da.len() >= rank { da[i+da.len()-rank] } else { 1 }
+        let y: u64 = if i+db.len() >= rank { db[i+db.len()-rank] } else { 1 }
+        shape.push(if x == 1 { y } else { x })
+    }
+    let vals = Vec.new<f32>()
+    let bound = Vec.new<f32>()
+    let idx = Vec.filled<u64>(rank,0)
+    for e in 0..ot_count(shape.view_of()) {
+        let x = a.at(ot_src(idx.view_of(),da.view_of()).view_of())
+        let y = b.at(ot_src(idx.view_of(),db.view_of()).view_of())
+        vals.push(if op == 0 { x+y } else { if op == 1 { x-y } else { if op == 2 { x*y } else { x/y } } })
+        bound.push(0.0)
+        let more = ot_next(mut idx,shape.view_of())
+    }
+    OpRef { shape, vals, bound }
+}
+
+// kind 0 sum, 1 mean, 2 max. Every input element goes to the slot of its
+// kept axes, in input order, so the walk is not the one operators.blood takes.
+priv fn ot_ref_reduce(v: TensorView, mask: u64, keep: bool, kind: u64) -> OpRef {
+    let d = ot_dims(v)
+    let shape = Vec.new<u64>()
+    let groups: u64 = 1
+    let slots: u64 = 1
+    for i in 0..d.len() {
+        if (mask >> i) & 1 == 1 {
+            groups = groups*d[i]
+            if keep { shape.push(1) }
+        } else {
+            slots = slots*d[i]
+            shape.push(d[i])
+        }
+    }
+    let sum = Vec.filled<f64>(slots,0.0)
+    let mag = Vec.filled<f64>(slots,0.0)
+    let peak = Vec.filled<f32>(slots,std.f32.NEG_INFINITY)
+    let nan = Vec.filled<bool>(slots,false)
+    let idx = Vec.filled<u64>(d.len(),0)
+    for e in 0..ot_count(d.view_of()) {
+        let slot: u64 = 0
+        for i in 0..d.len() { if (mask >> i) & 1 == 0 { slot = slot*d[i]+idx[i] } }
+        let x = v.at(idx.view_of())
+        sum[slot] = sum[slot]+x.to_f64()
+        mag[slot] = mag[slot]+(if x < 0.0 { -x } else { x }).to_f64()
+        if std.f32.is_nan(x) { nan[slot] = true }
+        if x > peak[slot] { peak[slot] = x }
+        let more = ot_next(mut idx,d.view_of())
+    }
+    let vals = Vec.new<f32>()
+    let bound = Vec.new<f32>()
+    for s in 0..slots {
+        if kind == 2 {
+            vals.push(if nan[s] { std.f32.NAN } else { peak[s] })
+            bound.push(0.0)
+        } else {
+            let div: f64 = if kind == 1 { groups.to_f64() } else { 1.0 }
+            vals.push((sum[s]/div).to_f32())
+            bound.push((mag[s]/div).to_f32())
+        }
+    }
+    OpRef { shape, vals, bound }
+}
+
+priv fn ot_ref_matmul(a: TensorView, b: TensorView) -> OpRef {
+    let da = ot_dims(a)
+    let db = ot_dims(b)
+    let ra = da.len()-2
+    let rb = db.len()-2
+    let br = if ra > rb { ra } else { rb }
+    let shape = Vec.new<u64>()
+    for i in 0..br {
+        let x: u64 = if i+ra >= br { da[i+ra-br] } else { 1 }
+        let y: u64 = if i+rb >= br { db[i+rb-br] } else { 1 }
+        shape.push(if x == 1 { y } else { x })
+    }
+    let m = da[ra]
+    let k = da[ra+1]
+    let n = db[rb+1]
+    let batch = shape.clone()
+    shape.push(m)
+    shape.push(n)
+    let vals = Vec.new<f32>()
+    let bound = Vec.new<f32>()
+    let idx = Vec.filled<u64>(br,0)
+    for e in 0..ot_count(batch.view_of()) {
+        let ia = ot_src(idx.view_of(),da.view_of()[0..ra])
+        let ib = ot_src(idx.view_of(),db.view_of()[0..rb])
+        for i in 0..m {
+            for j in 0..n {
+                let s: f64 = 0.0
+                let g: f64 = 0.0
+                for p in 0..k {
+                    let ja = ia.clone()
+                    ja.push(i)
+                    ja.push(p)
+                    let jb = ib.clone()
+                    jb.push(p)
+                    jb.push(j)
+                    let t = a.at(ja.view_of()).to_f64()*b.at(jb.view_of()).to_f64()
+                    s = s+t
+                    g = g+(if t < 0.0 { -t } else { t })
+                }
+                vals.push(s.to_f32())
+                bound.push(g.to_f32())
+            }
+        }
+        let more = ot_next(mut idx,batch.view_of())
+    }
+    OpRef { shape, vals, bound }
+}
+
+priv fn ot_same(t: Tensor, r: OpRef, rel: f32) {
+    assert t.layout().shape() == r.shape.view_of()
+    assert t.values().len() == r.vals.len()
+    for i in 0..r.vals.len() {
+        let g = t.values()[i]
+        let w = r.vals[i]
+        if std.f32.is_nan(w) { assert std.f32.is_nan(g) } else {
+            if std.f32.is_infinite(w) { assert g == w } else {
+                let diff = if g > w { g-w } else { w-g }
+                assert !std.f32.is_nan(g) && diff <= rel*r.bound[i]
+            }
+        }
+    }
+}
+
+priv fn ot_axes(mask: u64, rank: u64) -> Vec<u64> {
+    let a = Vec.new<u64>()
+    for i in 0..rank { if (mask >> i) & 1 == 1 { a.push(i) } }
+    a
+}
+
+priv fn ot_check_binary(a: TensorView, b: TensorView) fails { TensorError } {
+    ot_same(a.add(b)?,ot_ref_binary(a,b,0),0.0)
+    ot_same(a.sub(b)?,ot_ref_binary(a,b,1),0.0)
+    ot_same(a.mul(b)?,ot_ref_binary(a,b,2),0.0)
+    ot_same(a.div(b)?,ot_ref_binary(a,b,3),0.0)
+}
+
+priv fn ot_err_binary(a: TensorView, b: TensorView) -> Option<TensorError> {
+    try { let _ = a.add(b)?; Option.None } catch { e => .Some(e) }
+}
+priv fn ot_err_reduce(v: TensorView, axes: [u64], kind: u64) -> Option<TensorError> {
+    try {
+        let _ = if kind == 0 { v.sum(axes,false)? } else { if kind == 1 { v.mean(axes,true)? } else { v.max(axes,false)? } }
+        Option.None
+    } catch { e => .Some(e) }
+}
+priv fn ot_err_matmul(a: TensorView, b: TensorView) -> Option<TensorError> {
+    try { let _ = a.matmul(b)?; Option.None } catch { e => .Some(e) }
+}
+
+test "elementwise operators match a scalar reference for odd lengths and broadcast" {
+    // Last axis of 1, 7, 8, 9, 15, 17 and the lane boundaries 16 and 33.
+    for n in [1u64,7,8,9,15,16,17,33] {
+        let a = ot_fill([3,n],0)?
+        let b = ot_fill([n],1)?
+        let c = ot_fill([3,1],2)?
+        let e = ot_fill([3,n],3)?
+        ot_check_binary(a.view(),e.view())?
+        ot_check_binary(a.view(),b.view())?
+        ot_check_binary(b.view(),a.view())?
+        ot_check_binary(a.view(),c.view())?
+        ot_check_binary(c.view(),b.view())?
+    }
+    let a = ot_fill([2,3,4],0)?
+    let b = ot_fill([1,3,1],1)?
+    ot_check_binary(a.view(),b.view())?
+    let s = ot_fill([],4)?
+    ot_check_binary(a.view(),s.view())?
+    ot_check_binary(s.view(),a.view())?
+    ot_check_binary(s.view(),s.view())?
+}
+
+test "elementwise operators read strided inputs by their strides" {
+    for n in [1u64,7,8,9,15,17,33] {
+        let base = ot_fill([n,5],0)?
+        let other = ot_fill([n,5],1)?
+        let wide = ot_fill([5,n+3],2)?
+        // Transposed: the last axis steps by 5, so no lane path.
+        let t = base.view().transpose(0,1)?
+        ot_check_binary(t,other.view().transpose(0,1)?)?
+        // One operand contiguous with 8-lane runs, the other transposed.
+        let flat = ot_fill([5,n],3)?
+        ot_check_binary(flat.view(),t)?
+        ot_check_binary(t,flat.view())?
+        // Sliced on both axes: offset and row gap, unit step on the last axis.
+        let s = wide.view().slice(0,1,4)?.slice(1,2,2+n)?
+        ot_check_binary(s,flat.view().slice(0,0,3)?)?
+        ot_check_binary(flat.view().slice(0,2,5)?,s)?
+        // A stretched operand has stride 0 next to a contiguous one.
+        let row = ot_fill([n],4)?
+        let col = ot_fill([3,1],5)?
+        ot_check_binary(flat.view(),row.view().broadcast([5,n])?)?
+        ot_check_binary(col.view().broadcast([3,n])?,s)?
+    }
+}
+
+test "elementwise operators handle rank 0, rank 8 and empty tensors" {
+    let a = ot_fill([2,1,2,1,2,1,2,1],0)?
+    let b = ot_fill([1,3,1,3,1,3,1,3],1)?
+    ot_check_binary(a.view(),b.view())?
+    assert a.view().add(b.view())?.layout().len() == 1296
+    let t = a.view().transpose(0,7)?
+    let b2 = ot_fill([1,3,1,3,1,3,1,1],2)?
+    ot_check_binary(t,b2.view())?
+    let z = ot_fill([0,3],0)?
+    let row = ot_fill([3],1)?
+    ot_check_binary(z.view(),row.view())?
+    assert z.view().add(row.view())?.layout().shape()[0] == 0
+    let one = ot_fill([1,1],2)?
+    ot_check_binary(ot_fill([2,0],3)?.view(),one.view())?
+    assert ot_fill([2,0],3)?.view().mul(one.view())?.layout().shape()[1] == 0
+    // 1 against 0 gives 0, both ways.
+    ot_check_binary(ot_fill([0],0)?.view(),ot_fill([1],1)?.view())?
+    ot_check_binary(ot_fill([1],0)?.view(),ot_fill([0],1)?.view())?
+}
+
+test "division by zero follows IEEE and never traps" {
+    let a = Tensor.from_vec(ot_vec([1.0,-1.0,0.0,2.0,-0.0]),[5])?
+    let z = Tensor.from_vec(ot_vec([0.0,0.0,0.0,std.f32.INFINITY,0.0]),[5])?
+    let q = a.view().div(z.view())?
+    assert q.values()[0] == std.f32.INFINITY && q.values()[1] == std.f32.NEG_INFINITY
+    assert std.f32.is_nan(q.values()[2]) && q.values()[3] == 0.0 && std.f32.is_nan(q.values()[4])
+}
+
+test "elementwise operators refuse incompatible shapes before allocating" {
+    let a = ot_fill([3,4],0)?
+    let b = ot_fill([3,5],1)?
+    let before = std.perf.heap_allocs()
+    assert ot_err_binary(a.view(),b.view()) == Option.Some(TensorError.Broadcast { axis: 1 })
+    assert ot_err_binary(ot_fill([2,3],0)?.view(),ot_fill([3,2],0)?.view()) != Option.None
+    let w = ot_fill([4,3],2)?
+    assert ot_err_binary(a.view(),w.view()) == Option.Some(TensorError.Broadcast { axis: 0 })
+    assert ot_err_binary(ot_fill([0],0)?.view(),ot_fill([2],0)?.view()) == Option.Some(TensorError.Broadcast { axis: 0 })
+    // Only the four fixtures above allocated, none of the refusals: the same call with
+    // compatible shapes is the positive control.
+    let mid = std.perf.heap_allocs()
+    let ok = a.view().add(ot_fill([4],1)?.view())?
+    assert std.perf.heap_allocs() > mid && ok.layout().len() == 12
+    let t0 = std.perf.heap_allocs()
+    assert ot_err_binary(a.view(),b.view()) == Option.Some(TensorError.Broadcast { axis: 1 })
+    assert std.perf.heap_allocs() == t0 && mid > before
+    // The result alone is over 4 GiB while both inputs are small: refused before any write.
+    let tall = Tensor.zeros([65536,1])?
+    let wide = Tensor.zeros([1,32768])?
+    let t1 = std.perf.heap_allocs()
+    assert ot_err_binary(tall.view(),wide.view()) == Option.Some(TensorError.Oversized)
+    assert std.perf.heap_allocs() == t1
+    let fit = Tensor.zeros([65536,1])?.view().add(Tensor.zeros([1,16384])?.view())?
+    assert fit.layout().len() == 1073741824
+}
+
+test "an operator allocates its result and nothing else" {
+    let a = ot_fill([9,17],0)?
+    let b = ot_fill([17,9],1)?
+    let c = ot_fill([17],2)?
+    let t = ot_fill([17,9],3)?
+    let before = std.perf.heap_allocs()
+    let bytes = std.perf.heap_bytes()
+    let r0 = a.view().matmul(b.view())?
+    assert std.perf.heap_allocs() == before+1 && std.perf.heap_bytes() >= bytes+9*9*4
+    let r1 = a.view().matmul(t.view().transpose(0,1)?.transpose(0,1)?)?
+    let r2 = a.view().transpose(0,1)?.add(t.view())?
+    let r3 = a.view().sum([1],true)?
+    let r4 = a.view().permute([1,0])?.max([0],false)?
+    let r5 = a.view().add(c.view())?
+    assert std.perf.heap_allocs() == before+6
+    assert r0.layout().len() == 81 && r1.layout().len() == 81 && r2.layout().len() == 153
+    assert r3.layout().len() == 9 && r4.layout().len() == 9 && r5.layout().len() == 153
+}
+
+test "reductions match a reference over every axis subset" {
+    let a = ot_fill([2,3,4,5],0)?
+    let base = ot_fill([5,2,4,3],1)?
+    // Transposed, sliced on two axes and permuted: no layout is contiguous.
+    let w = base.view().permute([1,3,2,0])?.slice(2,1,4)?.slice(0,0,1)?
+    for pass in 0..2 {
+        let v = if pass == 0 { a.view() } else { w }
+        let rank = v.layout().rank()
+        for mask in 0..(1 << rank) {
+            let axes = ot_axes(mask,rank)
+            for keep in [false,true] {
+                ot_same(v.sum(axes.view_of(),keep)?,ot_ref_reduce(v,mask,keep,0),0.0)
+                ot_same(v.mean(axes.view_of(),keep)?,ot_ref_reduce(v,mask,keep,1),0.0)
+                ot_same(v.max(axes.view_of(),keep)?,ot_ref_reduce(v,mask,keep,2),0.0)
+            }
+        }
+    }
+}
+
+test "reduction results have the documented shape and ignore the axis order" {
+    let a = ot_fill([2,3,4],0)?
+    let s = a.view().sum([2,0],false)?
+    assert s.layout().shape() == [3]
+    let k = a.view().sum([0,2],true)?
+    assert k.layout().shape() == [1,3,1] && k.values() == s.values()
+    // An empty axis list reduces nothing: a copy, also for max and mean.
+    let c = a.view().max([],false)?
+    assert c.layout().shape() == [2,3,4] && c.values() == a.values()
+    assert a.view().mean([],true)?.values() == a.values()
+    // Rank 0 and a full reduction both give a rank 0 result without keep.
+    let all = a.view().sum([0,1,2],false)?
+    assert all.layout().rank() == 0 && all.values().len() == 1
+    let sc = ot_fill([],1)?
+    assert sc.view().sum([],false)?.values() == sc.values()
+}
+
+test "reductions accumulate in FP64 and round once" {
+    // Added one by one in FP32 this stops at 16777216.
+    let n: u64 = 16777226
+    let big = Tensor.from_vec(Vec.filled<f32>(n,1.0),[n])?
+    assert big.view().sum([0],false)?.values()[0] == 16777226.0
+    assert big.view().mean([0],false)?.values()[0] == 1.0
+    // Without a dyadic fixture the order of addition shows up: stay within 1e-6.
+    let x = ot_fill_inexact([7,9,5],0)?
+    for mask in 0..8 {
+        let axes = ot_axes(mask,3)
+        ot_same(x.view().sum(axes.view_of(),false)?,ot_ref_reduce(x.view(),mask,false,0),0.000001)
+        ot_same(x.view().mean(axes.view_of(),true)?,ot_ref_reduce(x.view(),mask,true,1),0.000001)
+        ot_same(x.view().permute([2,0,1])?.max(axes.view_of(),false)?,ot_ref_reduce(x.view().permute([2,0,1])?,mask,false,2),0.0)
+    }
+}
+
+test "reductions over an empty axis give 0, NaN and a refusal" {
+    let e = ot_fill([3,0,2],0)?
+    let s = e.view().sum([1],false)?
+    assert s.layout().shape() == [3,2] && s.values() == [0.0,0.0,0.0,0.0,0.0,0.0]
+    let m = e.view().mean([1],true)?
+    assert m.layout().shape() == [3,1,2] && std.f32.is_nan(m.values()[0]) && std.f32.is_nan(m.values()[5])
+    assert e.view().sum([0,1,2],false)?.values() == [0.0]
+    // Max of nothing is undefined, unless the result has no elements either.
+    let before = std.perf.heap_allocs()
+    assert ot_err_reduce(e.view(),[1],2) == Option.Some(TensorError.Range { axis: 1, start: 0, end: 1, len: 0 })
+    assert ot_err_reduce(e.view(),[0,1,2],2) == Option.Some(TensorError.Range { axis: 1, start: 0, end: 1, len: 0 })
+    assert std.perf.heap_allocs() == before
+    let none = ot_fill([0,0],1)?.view().max([1],false)?
+    assert none.layout().shape() == [0] && none.layout().len() == 0
+    // Reducing a nonempty axis next to an empty kept one is fine.
+    assert ot_fill([0,4],1)?.view().sum([1],false)?.layout().shape() == [0]
+    assert ot_fill([2,0],1)?.view().sum([0],false)?.layout().shape() == [0]
+}
+
+test "max and sum propagate NaN and infinities" {
+    let nan = std.f32.NAN
+    let inf = std.f32.INFINITY
+    let t = Tensor.from_vec(ot_vec([1.0,nan,3.0,  4.0,5.0,6.0,  -inf,-inf,-inf,  inf,-inf,1.0]),[4,3])?
+    let m = t.view().max([1],false)?
+    assert std.f32.is_nan(m.values()[0]) && m.values()[1] == 6.0 && m.values()[2] == -inf && m.values()[3] == inf
+    // NaN first, last and in a column reduction.
+    let u = Tensor.from_vec(ot_vec([nan,1.0,2.0,nan]),[2,2])?
+    assert std.f32.is_nan(u.view().max([0],false)?.values()[0]) && std.f32.is_nan(u.view().max([0],false)?.values()[1])
+    assert std.f32.is_nan(u.view().max([1],false)?.values()[0]) && std.f32.is_nan(u.view().max([1],false)?.values()[1])
+    let s = t.view().sum([1],false)?
+    assert std.f32.is_nan(s.values()[0]) && s.values()[1] == 15.0 && s.values()[2] == -inf && std.f32.is_nan(s.values()[3])
+    assert std.f32.is_nan(t.view().mean([1],false)?.values()[3])
+}
+
+test "reductions refuse bad axes before allocating" {
+    let a = ot_fill([2,3],0)?
+    let sc = ot_fill([],0)?
+    let before = std.perf.heap_allocs()
+    for kind in 0..3 {
+        assert ot_err_reduce(a.view(),[2],kind) == Option.Some(TensorError.Axis { axis: 2, rank: 2 })
+        assert ot_err_reduce(a.view(),[0,5],kind) == Option.Some(TensorError.Axis { axis: 5, rank: 2 })
+        assert ot_err_reduce(a.view(),[1,1],kind) == Option.Some(TensorError.Permutation)
+        assert ot_err_reduce(a.view(),[0,1,0],kind) == Option.Some(TensorError.Permutation)
+        assert ot_err_reduce(sc.view(),[0],kind) == Option.Some(TensorError.Axis { axis: 0, rank: 0 })
+    }
+    // The control: the same call with valid axes allocates the result.
+    assert std.perf.heap_allocs() == before
+    let ok = a.view().sum([1],false)?
+    assert std.perf.heap_allocs() == before+1 && ok.layout().len() == 2
+}
+
+test "matmul matches a reference for every operand layout and odd sizes" {
+    // (m, k, n): tails in k (dot path) and in n (add_scaled path), single elements and lane multiples.
+    for dims in [[3u64,4,5],[1,1,1],[7,7,7],[8,8,8],[9,9,9],[15,17,15],[17,15,17],[2,16,3],[5,33,2],[4,9,1],[1,8,17]] {
+        let m = dims[0]
+        let k = dims[1]
+        let n = dims[2]
+        let a0 = ot_fill([m,k],0)?
+        let a1 = ot_fill([k,m],1)?
+        let b0 = ot_fill([k,n],2)?
+        let b1 = ot_fill([n,k],3)?
+        for va in 0..2 {
+            for vb in 0..2 {
+                let a = if va == 0 { a0.view() } else { a1.view().transpose(0,1)? }
+                let b = if vb == 0 { b0.view() } else { b1.view().transpose(0,1)? }
+                ot_same(a.matmul(b)?,ot_ref_matmul(a,b),0.0)
+            }
+        }
+        let x = ot_fill_inexact([m,k],4)?
+        let y = ot_fill_inexact([n,k],5)?
+        ot_same(x.view().matmul(y.view().transpose(0,1)?)?,ot_ref_matmul(x.view(),y.view().transpose(0,1)?),0.000001)
+        ot_same(x.view().matmul(y.view().transpose(0,1)?.transpose(0,1)?.transpose(0,1)?)?,ot_ref_matmul(x.view(),y.view().transpose(0,1)?),0.000001)
+    }
+}
+
+test "matmul reads sliced operands from their offsets" {
+    let big = ot_fill([6,40],0)?
+    let wide = ot_fill([40,9],1)?
+    for n in [1u64,7,9,17] {
+        let a = big.view().slice(0,1,4)?.slice(1,3,3+n)?
+        let b = wide.view().slice(0,5,5+n)?.slice(1,2,9)?
+        ot_same(a.matmul(b)?,ot_ref_matmul(a,b),0.0)
+        let bt = ot_fill([7,n],2)?.view().transpose(0,1)?
+        ot_same(a.matmul(bt)?,ot_ref_matmul(a,bt),0.0)
+    }
+}
+
+test "matmul broadcasts batch axes including rank 8" {
+    let a = ot_fill([2,1,3,4],0)?
+    let b = ot_fill([3,4,5],1)?
+    let r = a.view().matmul(b.view())?
+    assert r.layout().shape() == [2,3,3,5]
+    ot_same(r,ot_ref_matmul(a.view(),b.view()),0.0)
+    // One matrix against a batch, a batch against one matrix, and equal batches.
+    let one = ot_fill([4,5],2)?
+    ot_same(a.view().matmul(one.view())?,ot_ref_matmul(a.view(),one.view()),0.0)
+    let batch = ot_fill([3,4,2],3)?
+    let bt = batch.view().transpose(1,2)?
+    ot_same(bt.matmul(one.view())?,ot_ref_matmul(bt,one.view()),0.0)
+    let p = ot_fill([3,4,9],4)?
+    let q = ot_fill([3,9,6],5)?
+    ot_same(p.view().matmul(q.view())?,ot_ref_matmul(p.view(),q.view()),0.0)
+    let tp = ot_fill([3,9,4],6)?.view().transpose(1,2)?
+    let tq = ot_fill([3,6,9],7)?.view().transpose(1,2)?
+    ot_same(tp.matmul(tq)?,ot_ref_matmul(tp,tq),0.0)
+    // Rank 8 on both sides, with stretched and missing batch axes.
+    let u = ot_fill([2,1,2,1,2,1,3,4],8)?
+    let v = ot_fill([2,1,1,1,1,4,5],9)?
+    let w = u.view().matmul(v.view())?
+    assert w.layout().rank() == 8 && w.layout().shape() == [2,2,2,1,2,1,3,5]
+    ot_same(w,ot_ref_matmul(u.view(),v.view()),0.0)
+    let ut = ot_fill([2,1,2,1,2,1,4,3],10)?.view().transpose(6,7)?
+    ot_same(ut.matmul(v.view())?,ot_ref_matmul(ut,v.view()),0.0)
+}
+
+test "matmul handles zero-length axes and inner length 0" {
+    let a = ot_fill([3,0],0)?
+    let b = ot_fill([0,5],1)?
+    // Inner length 0 is a sum of nothing: zeros, not an error.
+    let z = a.view().matmul(b.view())?
+    assert z.layout().shape() == [3,5] && z.values() == Vec.filled<f32>(15,0.0).view_of()
+    let batched = ot_fill([2,3,0],0)?.view().matmul(b.view())?
+    assert batched.layout().shape() == [2,3,5] && batched.values()[29] == 0.0
+    // An empty outer axis, an empty column axis and an empty batch.
+    let m0 = ot_fill([0,4],2)?.view().matmul(ot_fill([4,5],3)?.view())?
+    assert m0.layout().shape() == [0,5] && m0.layout().len() == 0
+    let n0 = ot_fill([3,4],2)?.view().matmul(ot_fill([4,0],3)?.view())?
+    assert n0.layout().shape() == [3,0]
+    let b0 = ot_fill([0,3,4],2)?.view().matmul(ot_fill([4,5],3)?.view())?
+    assert b0.layout().shape() == [0,3,5]
+    let b1 = ot_fill([1,3,4],2)?.view().matmul(ot_fill([0,4,5],3)?.view())?
+    assert b1.layout().shape() == [0,3,5]
+    ot_same(a.view().matmul(b.view())?,ot_ref_matmul(a.view(),b.view()),0.0)
+}
+
+test "matmul refuses vectors, inner and batch mismatches before allocating" {
+    let a = ot_fill([3,4],0)?
+    let v4 = ot_fill([4],0)?
+    let m45 = ot_fill([4,5],1)?
+    let sc = ot_fill([],0)?
+    let b = ot_fill([5,2],1)?
+    let before = std.perf.heap_allocs()
+    assert ot_err_matmul(v4.view(),m45.view()) == Option.Some(TensorError.Rank { rank: 1 })
+    assert ot_err_matmul(a.view(),v4.view()) == Option.Some(TensorError.Rank { rank: 1 })
+    assert ot_err_matmul(sc.view(),a.view()) == Option.Some(TensorError.Rank { rank: 0 })
+    assert ot_err_matmul(a.view(),b.view()) == Option.Some(TensorError.Length { expected: 4, actual: 5 })
+    assert ot_err_matmul(a.view(),a.view()) == Option.Some(TensorError.Length { expected: 4, actual: 3 })
+    let x = ot_fill([2,3,4],2)?
+    let y = ot_fill([3,4,5],3)?
+    assert ot_err_matmul(x.view(),y.view()) == Option.Some(TensorError.Broadcast { axis: 0 })
+    let t = std.perf.heap_allocs()
+    assert ot_err_matmul(x.view(),y.view()) == Option.Some(TensorError.Broadcast { axis: 0 })
+    assert ot_err_matmul(a.view(),b.view()) == Option.Some(TensorError.Length { expected: 4, actual: 5 })
+    assert std.perf.heap_allocs() == t
+    // The control: a valid product of the same operands' shapes allocates exactly its result.
+    let ok = a.view().matmul(m45.view())?
+    assert std.perf.heap_allocs() == t+1 && ok.layout().shape() == [3,5]
+    // A result over 4 GiB from two small operands: refused before any write.
+    let tall = Tensor.zeros([65536,1])?
+    let wide = Tensor.zeros([1,32768])?
+    let t2 = std.perf.heap_allocs()
+    assert ot_err_matmul(tall.view(),wide.view()) == Option.Some(TensorError.Oversized)
+    assert std.perf.heap_allocs() == t2
+    // And the same shapes with a fitting output are accepted: 65536 x 16384 = 2^30 elements is the limit.
+    assert tall.view().matmul(Tensor.zeros([1,16384])?.view())?.layout().len() == 1073741824
+}
+
+test "inputs are unchanged by an operator" {
+    let a = ot_fill([5,9],0)?
+    let b = ot_fill([9,5],1)?
+    let c = ot_fill([5,9],2)?
+    let before = a.edits()+b.edits()+c.edits()
+    let copy = a.clone()
+    let _ = a.view().add(c.view())?
+    let _ = a.view().matmul(b.view())?
+    let _ = a.view().sum([0],true)?
+    assert a.edits()+b.edits()+c.edits() == before && a.values() == copy.values()
+}
