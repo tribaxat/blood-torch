@@ -92,7 +92,7 @@ struct Decoder {
     g: GPT, context: u64, bytes: u64, replays: u64 = 0
 }
 
-fn Decoder.open(t: GpuTrainer) -> Decoder needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+fn Decoder.open(t: GpuTrainer, budget: u64) -> Decoder needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
     let g = t.g
     let ctx = t.context
     if g.memory || g.absolute_head != 0 || g.vocab > 1024 { fail std.Malformed { at: 0 } }
@@ -119,6 +119,7 @@ fn Decoder.open(t: GpuTrainer) -> Decoder needs { Cuda, std.sys.Stdio } fails { 
     let y = layer_norm(mut plan,x,w,g.start(g.layers),0,0,0)
     let logits = dense(mut plan,y,g.head(),0)
     decode_output(mut plan,logits,g.vocab,input+2,output)
+    if plan.slots > budget/4 { fail std.Malformed { at: plan.slots } }
     let d = prepare(plan)?
     check(Cuda.copy(d.base,t.d.base,g.count()*4),"copy decoder weights")?
     d.put(table,rotation_table(ctx))?

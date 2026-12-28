@@ -54,7 +54,7 @@ fn Backend.invalidate(mut engine: Backend) needs { TrainingHost } fails { std.Ma
     engine.decoder = .None
 }
 
-fn Backend.cached(mut engine: Backend, s: TrainingState, index: [u64], op: str, req: std.json.Cursor)
+fn Backend.cached(mut engine: Backend, s: TrainingState, index: [u64], op: str, req: std.json.Cursor, budget: u64)
     -> str needs { TrainingHost } fails { std.Malformed, std.json.Bad } {
     if s.g.memory || s.g.vocab > 1024 || !s.average.is_empty() || !index.is_empty() ||
         s.adapter is .Some(_) || s.translation is .Some(_) { return "" }
@@ -63,7 +63,7 @@ fn Backend.cached(mut engine: Backend, s: TrainingState, index: [u64], op: str, 
     let cold = engine.decoder is .None
     let existing = move engine.decoder
     engine.decoder = .None
-    let dec = if move existing is .Some(d) { d } else { Decoder.open(engine.trainer)? }
+    let dec = if move existing is .Some(d) { d } else { Decoder.open(engine.trainer,budget) ?? { return "" } }
     let start = dec.replays
     let cache_bytes = 2*dec.g.layers*dec.g.width*dec.context*4
     let setup = if cold { dec.context*64*4 } else { 0 }

@@ -104,6 +104,11 @@ $proc=Start-Decoder @{size='small';memory=$true;docs=@()}
 try {
     if ((Receive-Packet $prefill).error -ne 'unsupported_cache' -or !(Receive-Packet $q).bits) {throw 'Missing CPU fallback'}
 } finally {Stop-Decoder}
+$plan = & "$root/bloodtorch.exe" plan small 1 128 257 8 | ConvertFrom-Json
+$proc=Start-Decoder @{size='small';rows=1;docs=@();device_budget_bytes=$plan.plan.cuda.workspace}
+try {
+    if ((Receive-Packet $prefill).error -ne 'unsupported_cache' -or !(Receive-Packet $q).bits) {throw 'Budget fallback failed'}
+} finally {Stop-Decoder}
 if ($Measure) {
     foreach ($round in 1..3) {
         if (Get-Process -Name bloodtorch-cpu,bloodtorch-cuda,bloodtorch-gpu,bloodtorch -ErrorAction SilentlyContinue) {

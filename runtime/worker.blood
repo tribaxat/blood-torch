@@ -326,7 +326,7 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         fail std.Malformed { at: 0 }
     }
     if op == "step" || op == "micro" || op == "fit" || op == "restore" || op == "adapt" ||
-        op == "load_adapter" || op == "clear_adapter" || op == "index" || op == "reset" {
+        op == "load_adapter" || op == "clear_adapter" || op == "teacher" || op == "index" || op == "reset" {
         j.backend.invalidate()?
     }
     if op == "reset" { return "{\"reset\":true}" }
@@ -337,7 +337,11 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
     if j.pending.total != 0 { return "{\"error\":\"update_pending\"}" }
     if j.accumulating && (op == "fit" || op == "teacher") { return "{\"error\":\"teacher_requires_single_step\"}" }
     if op == "prefill" || op == "decode" || ((op == "score" || op == "generate") && req.bool_or("cuda",false)?) {
-        let result = j.backend.cached(j.state,j.index,op,req)?
+        let used = if cuda_backend() {
+            plan_job(j.state.g,j.context,j.rows,j.workers,!j.teacher.is_empty(),j.accumulating)?.device_bytes()
+        } else { 0u64 }
+        let available = j.device_budget-std.num.min(used,j.device_budget)
+        let result = j.backend.cached(j.state,j.index,op,req,available)?
         if !result.is_empty() { return result }
         if op == "prefill" || op == "decode" { return "{\"error\":\"unsupported_cache\"}" }
     }

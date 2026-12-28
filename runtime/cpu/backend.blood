@@ -43,7 +43,7 @@ fn Backend.close(engine: Backend) needs { TrainingHost } fails { std.Malformed }
 
 fn Backend.invalidate(mut engine: Backend) needs { TrainingHost } fails { std.Malformed } {}
 
-fn Backend.cached(mut engine: Backend, s: TrainingState, index: [u64], op: str, req: std.json.Cursor)
+fn Backend.cached(mut engine: Backend, s: TrainingState, index: [u64], op: str, req: std.json.Cursor, budget: u64)
     -> str needs { TrainingHost } fails { std.Malformed, std.json.Bad } { "" }
 
 pub fn main() fails { std.Malformed, std.json.Bad, std.sys.IoError } {
