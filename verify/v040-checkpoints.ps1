@@ -11,6 +11,13 @@ $root = Split-Path -Parent $PSScriptRoot
 foreach ($exe in "$root/bloodtorch.exe", "$root/runs/bloodtorch-cpu.exe") {
     if (!(Test-Path -LiteralPath $exe)) { throw "Build the current CLI and CPU worker first ($exe)" }
 }
+# A stale build would compare the tag with itself. Both executables must be newer than every tracked source they use.
+$newest = git -C $root ls-files -- "*.blood" ":!:gpu" ":!:examples" ":!:benchmarks" ":!:verify" | ForEach-Object { (Get-Item -LiteralPath "$root/$_").LastWriteTimeUtc } | Sort-Object -Descending | Select-Object -First 1
+foreach ($exe in "$root/bloodtorch.exe", "$root/runs/bloodtorch-cpu.exe") {
+    if ((Get-Item -LiteralPath $exe).LastWriteTimeUtc -lt $newest) { throw "$exe is older than the sources. Run build.ps1 and runtime/build.ps1 first" }
+}
+# Keep bytes 1:1 in captured console text so non-UTF-8 samples stay distinct.
+[Console]::OutputEncoding = [Text.Encoding]::Latin1
 $id = [guid]::NewGuid().ToString('N')
 $scratch = "$root/runs/v040-tag-$id"
 $dir = (New-Item -ItemType Directory "$root/runs/v040-checkpoints-$id").FullName
@@ -56,8 +63,9 @@ try {
     $results = [System.Collections.Generic.List[object]]::new()
     $failures = [System.Collections.Generic.List[string]]::new()
     function Assert-Same($Case, $Check, $A, $B) {
-        $same = ($A | ConvertTo-Json -Compress -Depth 8) -ceq ($B | ConvertTo-Json -Compress -Depth 8)
-        $results.Add([pscustomobject]@{ case = $Case; check = $Check; match = $same; old = "$A"; current = "$B" })
+        $ja = $A | ConvertTo-Json -Compress -Depth 8; $jb = $B | ConvertTo-Json -Compress -Depth 8
+        $same = $ja -ceq $jb
+        $results.Add([pscustomobject]@{ case = $Case; check = $Check; match = $same; old = $ja; current = $jb })
         if (!$same) { $failures.Add("$Case $Check") }
     }
 

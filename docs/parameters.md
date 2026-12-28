@@ -1,6 +1,6 @@
 # Parameter names
 
-This API is unreleased. It adds stable names to the `ParamSet` of the [reverse-mode tape](autograd.md). It saves and loads values as bytes (below). It does not freeze or optimize anything.
+This API is new in 0.5.0. It adds stable names to the `ParamSet` of the [reverse-mode tape](autograd.md). It saves and loads values as bytes (below). It does not freeze or optimize anything.
 
 ```blood
 let ps = bloodtorch.ParamSet.new()

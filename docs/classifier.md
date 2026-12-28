@@ -1,6 +1,6 @@
 # Non-GPT classifier from an external package
 
-This page is unreleased work for issue 31. It shows a second model family, a multilayer classifier on a deterministic data set, trained and reloaded from a package outside the library using only public functions. The protocol below was committed before any training and is not changed after results exist. Anything learned later goes in a section after it.
+This page is new in 0.5.0 (issue 31). It shows a second model family, a multilayer classifier on a deterministic data set, trained and reloaded from a package outside the library using only public functions. The protocol below was committed before any training and is not changed after results exist. Anything learned later goes in a section after it.
 
 ## Protocol
 

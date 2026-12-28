@@ -1,6 +1,6 @@
 # Layers, parameters and losses
 
-This API is unreleased. It builds on the [reverse-mode tape](autograd.md) and is not used by the GPT library, the workers or any file format. It lets a model compose trainable blocks without GPT internals. The code is in `layers.blood`, the tests in `layers_tests.blood`.
+This API is new in 0.5.0. It builds on the [reverse-mode tape](autograd.md) and is not used by the GPT library, the workers or any file format. It lets a model compose trainable blocks without GPT internals. The code is in `layers.blood`, the tests in `layers_tests.blood`.
 
 ```blood
 let ps = bloodtorch.ParamSet.new()

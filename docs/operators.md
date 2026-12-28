@@ -1,6 +1,6 @@
 # CPU tensor operators
 
-This API is unreleased. It builds on [CPU tensors](tensor.md) and is not used by the GPT library, the workers or any file format. The code is in [operators.blood](../operators.blood), the tests in `operators_tests.blood`.
+This API is new in 0.5.0. It builds on [CPU tensors](tensor.md) and is not used by the GPT library, the workers or any file format. The code is in [operators.blood](../operators.blood), the tests in `operators_tests.blood`.
 
 ```blood
 let a = bloodtorch.Tensor.zeros([2,3,4])?

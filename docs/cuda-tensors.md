@@ -1,6 +1,6 @@
 # CUDA tensors
 
-This API is unreleased. It lives in [gpu/tensor_cuda.blood](../gpu/tensor_cuda.blood) (tensors and operators) and [gpu/tensor_cuda_tape.blood](../gpu/tensor_cuda_tape.blood) (the tape) and is part of the CUDA build only. The root package, the CPU worker and `Tensor.to(.Cuda { .. })` are unchanged: the root still answers `UnavailableDevice`, because it links no accelerator. The CPU tape still records CPU tensors only. Device code never falls back to the CPU. The tape and the gradients are described under [Gradients](#gradients).
+This API is new in 0.5.0. It lives in [gpu/tensor_cuda.blood](../gpu/tensor_cuda.blood) (tensors and operators) and [gpu/tensor_cuda_tape.blood](../gpu/tensor_cuda_tape.blood) (the tape) and is part of the CUDA build only. The root package, the CPU worker and `Tensor.to(.Cuda { .. })` are unchanged: the root still answers `UnavailableDevice`, because it links no accelerator. The CPU tape still records CPU tensors only. Device code never falls back to the CPU. The tape and the gradients are described under [Gradients](#gradients).
 
 ```blood
 provide { bloodtorch.Cuda } {

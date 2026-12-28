@@ -1,6 +1,6 @@
 # A composable GPT beside the specialized trainer
 
-This API is unreleased. [`gpt_tape.blood`](../gpt_tape.blood) builds the current small byte model (`gpt.blood`) from the [tape](autograd.md), the [layers](layers.md), a [`ParamSet`](parameters.md) and an [`Optimizer`](optimizers.md), using public calls only. An external project could write the same file. The specialized CPU trainer is the reference and is unchanged. The worker, the presets and every file format still use it alone.
+This API is new in 0.5.0. [`gpt_tape.blood`](../gpt_tape.blood) builds the current small byte model (`gpt.blood`) from the [tape](autograd.md), the [layers](layers.md), a [`ParamSet`](parameters.md) and an [`Optimizer`](optimizers.md), using public calls only. An external project could write the same file. The specialized CPU trainer is the reference and is unchanged. The worker, the presets and every file format still use it alone.
 
 ```blood
 let g = bloodtorch.GPT { layers: 2, width: 64 }

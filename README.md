@@ -8,8 +8,7 @@ Train GPTs in [Blood](https://github.com/anomalyco/blood) on CPU or CUDA. Use th
 
 **BloodTorch 0.4.0** — configure a GPT, stream UTF-8 documents, train on CPU or CUDA and resume from an optimizer snapshot. [Tested combinations, migration and limits](docs/release-0.4.0.md). The [worker guide](runtime/README.md) includes a complete example. The [changelog](CHANGELOG.md) details changes since v0.3.1.
 
-**BloodTorch 0.5.0** adds CPU and CUDA tensors, a reverse-mode tape, named parameters, optimizers, layers and a way to extend them, on top of the unchanged GPT library, workers and file formats. It is not tagged yet, and v0.4.0 is the latest tag. [Migration, v0.4.0 file recheck and limits](docs/release-0.5.0.md).
-
+**BloodTorch 0.5.0** adds CPU and CUDA tensors, a reverse-mode tape, named parameters, optimizers, layers and a way to extend them, on top of the unchanged GPT library, workers and model, checkpoint and resume file formats. It adds two new byte formats for named parameters (BTPS) and optimizer state (BTOP). It is not tagged yet, and v0.4.0 is the latest tag. [Migration, v0.4.0 file recheck and limits](docs/release-0.5.0.md).
 
 [Quick start](#quick-start) · [Library example](#use-the-library) · [Worker benchmarks](runtime/README.md#worker-benchmark) · [PyTorch comparison](GPU.md) · [Configuration](docs/configuration.md)
 
