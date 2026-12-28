@@ -33,7 +33,11 @@ $meta = [ordered]@{
     cpu = (Get-CimInstance Win32_Processor).Name.Trim()
     logical_cores = [Environment]::ProcessorCount
     memory_bytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
-    build = 'blood build --release, default CPU target'
+    build = 'blood build --release, default CPU target; the instruction set of the 8-lane code was not inspected'
+    clang = ((& "$root/.tools/llvm/bin/clang-23.exe" --version) | Select-Object -First 1)
+    other_processes_before = @(Get-Process -Name blood,clang*,lld*,link,pwsh -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessName):$($_.Id)" })
+    cpu_load_percent_before = (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average
+    equality_check = 'the program asserts, per case and before timing, that the library result equals the loop result element for element'
     program_sha256 = (Get-FileHash "$PSScriptRoot/operators-benchmark.blood.txt").Hash
     operators_sha256 = (Get-FileHash "$root/operators.blood").Hash
     dtype = 'fp32'
@@ -55,6 +59,8 @@ try {
     $lines = @(./bench.exe)
     if ($LASTEXITCODE) { throw "Benchmark exited with $LASTEXITCODE" }
     $meta.run_seconds = [math]::Round($watch.Elapsed.TotalSeconds,1)
+    $meta.other_processes_after = @(Get-Process -Name blood,clang*,lld*,link,pwsh -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessName):$($_.Id)" })
+    $meta.cpu_load_percent_after = (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average
 } finally {
     Pop-Location
     $env:Path,$env:BLOOD_CC,$env:LIB = $old

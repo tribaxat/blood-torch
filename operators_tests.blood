@@ -7,8 +7,9 @@ namespace bloodtorch
 // - Elementwise results are one IEEE operation on the same two FP32 values, so they must match bit for bit.
 // - ot_fill holds multiples of 1/4 in -2..2. Every product and partial sum of those is exact in FP32 and
 //   FP64, so any summation order, lane split or tail must give the reference bit for bit (tolerance 0).
-// - ot_fill_inexact has no such luck. Matmul accumulates in FP32 with 8 lanes: the bound is
-//   (k/8+3)*2^-24 times the sum of |a*b|, at most 4.2e-7 for k up to 17, and 1e-6 leaves a margin of two.
+// - ot_fill_inexact has no such luck. Matmul accumulates in FP32 with 8 lanes and a scalar tail: the bound is
+//   (k/8+4+k%8)*2^-24 times the sum of |a*b| to first order, at most 14*2^-24 = 8.3e-7 for k up to 33, and 1e-6 lies
+//   above it. The margin is small, so a fixture with cancellation could still exceed 1e-6 for k%8 near 7.
 //   Sum and mean add in FP64 and round once, so 2^-24 times the sum of |x| holds, and 1e-6 is the same margin.
 // - Max is exact.
 
@@ -399,6 +400,29 @@ test "reductions accumulate in FP64 and round once" {
     }
 }
 
+test "sum and mean keep the sign of negative zero" {
+    let t = Tensor.from_vec(ot_vec([-0.0,-0.0]),[2])?
+    assert 1.0/t.view().sum([],false)?.values()[1] == std.f32.NEG_INFINITY
+    assert 1.0/t.view().sum([0],false)?.values()[0] == std.f32.NEG_INFINITY
+    assert 1.0/t.view().mean([0],true)?.values()[0] == std.f32.NEG_INFINITY
+    // One +0.0 in the group makes it +0.0, as -0.0 + 0.0 does.
+    let u = Tensor.from_vec(ot_vec([-0.0,0.0]),[2])?
+    assert 1.0/u.view().sum([0],false)?.values()[0] == std.f32.INFINITY
+}
+
+test "matmul error stays within the documented bound with a scalar tail" {
+    // k = 15: one block of 8 and a tail of 7. Each tail element rounds the running sum once more. Here that costs
+    // about 7*2^-24, more than the (k/8+3)*2^-24 of the first documented bound, and within (k/8+4+k%8)*2^-24.
+    let x: f32 = 0.000000059664
+    let a = Tensor.from_vec(ot_vec([1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0,1.0,1.0,1.0]),[1,15])?
+    let b = Tensor.from_vec(ot_vec([1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,x,x,x,x,x,x,x]),[1,15])?
+    let r = a.view().matmul(b.view().transpose(0,1)?)?.values()[0].to_f64()
+    let exact = 1.0+7.0*x.to_f64()
+    let u = 1.0/16777216.0
+    let err = if r > exact { r-exact } else { exact-r }
+    assert err > 4.0*u && err <= 12.0*u
+}
+
 test "reductions over an empty axis give 0, NaN and a refusal" {
     let e = ot_fill([3,0,2],0)?
     let s = e.view().sum([1],false)?
@@ -563,8 +587,9 @@ test "matmul refuses vectors, inner and batch mismatches before allocating" {
     let t2 = std.perf.heap_allocs()
     assert ot_err_matmul(tall.view(),wide.view()) == Option.Some(TensorError.Oversized)
     assert std.perf.heap_allocs() == t2
-    // And the same shapes with a fitting output are accepted: 65536 x 16384 = 2^30 elements is the limit.
-    assert tall.view().matmul(Tensor.zeros([1,16384])?.view())?.layout().len() == 1073741824
+    // And a fitting output is accepted: 65536 x 16384 = 2^30 elements is the limit. The inner length 0 keeps
+    // the 2^30 multiply-adds out of the test. The 4 GiB result remains, as in the elementwise limit test.
+    assert Tensor.zeros([65536,0])?.view().matmul(Tensor.zeros([0,16384])?.view())?.layout().len() == 1073741824
 }
 
 test "inputs are unchanged by an operator" {

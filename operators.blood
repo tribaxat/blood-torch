@@ -158,7 +158,8 @@ priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor 
     let outer = if l.rank == 0 { 0 } else { l.rank-1 }
     let src = v.data
     let index: [u64; 8] = [0,0,0,0,0,0,0,0]
-    let acc: f64 = 0.0
+    // -0.0 is the identity of a sum that keeps the sign of an all -0.0 group.
+    let acc: f64 = -0.0
     let peak: f32 = std.f32.NEG_INFINITY
     let nan = false
     let filled: u64 = 0
@@ -180,7 +181,7 @@ priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor 
                 }
                 at = at+1
                 filled = 0
-                acc = 0.0
+                acc = -0.0
                 peak = std.f32.NEG_INFINITY
                 nan = false
             }
