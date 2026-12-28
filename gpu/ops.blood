@@ -191,13 +191,22 @@ fn optimize(mut plan: Plan, count: u64, dp: u64, coeff: u64, norm: u64, loss: u6
     plan.clear(norm,1)
     let red = Kernel {}
     if plan.accumulating { commit_only(mut red,coeff) }
-    let grad = red.read(dp,"%i")
-    let sq = red.mul(grad,grad)
+    // Bound the number of global FP32 atomic additions. On large models
+    // one atomic per 32 weights loses small contributions late in the sum.
+    let threads = std.num.min(count,32768)
+    let sq = red.emit("f","mov.f32","0.0")
+    let j = red.emit("r","mov.u32","%i")
+    red.body.push("L_square_sum:\n")
+    let grad = red.read(dp,j)
+    red.line("fma.rn.f32 $sq, $grad, $grad, $sq")
+    red.line("add.u32 $j, $j, $threads")
+    red.line("setp.lt.u32 %skip, $j, $count")
+    red.line("@%skip bra L_square_sum")
     let total = red.sum(sq)
     red.line("setp.ne.u32 %skip, %lane, 0")
     red.line("@%skip ret")
     red.sum_into(norm,"0",total)
-    red.finish(mut plan,count)
+    red.finish(mut plan,threads)
 
     let op = Kernel {}
     if plan.accumulating { commit_only(mut op,coeff) }
