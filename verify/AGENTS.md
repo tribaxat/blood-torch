@@ -26,7 +26,7 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | Tracked files, links and a clean build | `candidate.ps1`*, which tests the committed `HEAD` only |
 | External package use | `consumer.ps1 -Revision <sha>`, which needs a pushed revision |
 
-CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `cuda-tensors.ps1`, `cuda-tensors-benchmark.ps1`, `decode.ps1`, `gpt-benchmark.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one.
+CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `cuda-tensors.ps1`, `cuda-tensors-benchmark.ps1`, `decode.ps1`, `gpt-benchmark.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1`, `v040-checkpoints.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one. `v040-checkpoints.ps1` builds the v0.4.0 tag in a scratch worktree below `runs/`, so the tag must exist locally.
 
 ## Rules
 

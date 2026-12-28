@@ -26,7 +26,7 @@ try {
     [IO.Compression.ZipFile]::ExtractToDirectory($archive,$source)
     if (!(Select-String -Path "$source/LICENSE" -SimpleMatch 'MIT License')) { throw 'Missing distribution license' }
     foreach ($path in 'package.blood','gpu/package.blood') {
-        if (!(Select-String -Path "$source/$path" -SimpleMatch 'version: "0.4.0"')) { throw "Unexpected version $path" }
+        if (!(Select-String -Path "$source/$path" -SimpleMatch 'version: "0.5.0"')) { throw "Unexpected version $path" }
     }
     foreach ($file in Get-ChildItem $source -Filter '*.md' -File -Recurse) {
         foreach ($match in [regex]::Matches([IO.File]::ReadAllText($file.FullName),'\]\(([^)#]+)(?:#[^)]*)?\)')) {

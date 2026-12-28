@@ -11,6 +11,9 @@ blood pkg add github:tribaxat/blood-torch@v0.4.0 --name bloodtorch --caps Schedu
 blood check
 ```
 
+Once the v0.5.0 tag exists, use `@v0.5.0` in the same command. See the [v0.5.0 migration guide](release-0.5.0.md#upgrade-from-v040).
+
+
 Commit the generated `package.lock` to keep the resolved revision pinned. Blood checks the parallel CPU routines when importing the package. If you installed v0.3.0 without the flag, add `caps: [.Scheduler]` to the `bloodtorch` dependency in `package.blood` and run `blood check` again. This grants task scheduling. File and console access stay with the [CPU CLI](../cli/main.blood).
 
 For direct GPU calls, use the [CUDA consumer example](../runtime/README.md#in-process-cuda-api). The [worker protocol](../runtime/README.md#session-protocol) supports applications written in other languages.

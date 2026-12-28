@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [0.5.0](https://github.com/tribaxat/blood-torch/tree/v0.5.0) — unreleased
+
+[Migration and v0.4.0 file recheck](docs/release-0.5.0.md) · [CPU workflow results](https://github.com/tribaxat/blood-torch/actions/workflows/cpu.yml) · [Changes since v0.4.0](https://github.com/tribaxat/blood-torch/compare/v0.4.0...v0.5.0)
+
+Reproduce on a clean Windows checkout after the [setup](README.md#quick-start): `./verify/candidate.ps1`, then `./verify/consumer.ps1 -Revision <sha>` for a pushed revision, and `./verify/v040-checkpoints.ps1` for the v0.4.0 file recheck. The release notes list the rest.
+
+The GPT library, workers, command line and every file format that v0.4.0 wrote are unchanged. The entries below are additions.
+
 - [#24](https://github.com/tribaxat/blood-torch/issues/24) added [CPU tensor storage](docs/tensor.md) with checked shapes, single ownership and compiler-checked read-only views. Only FP32 on the CPU can be allocated. Existing APIs and file formats are unchanged.
 - [#25](https://github.com/tribaxat/blood-torch/issues/25) added [reshape, permute, transpose, slice and broadcast views](docs/tensor.md#views-slicing-and-broadcasting) that share storage, writable views and an explicit copy to contiguous storage. A writable view cannot be broadcast onto itself.
 - [#27](https://github.com/tribaxat/blood-torch/issues/27) added an opt-in [reverse-mode tape](docs/autograd.md) with explicit gradient accumulation and reset. Backward refuses a parameter that changed after recording, before it writes any gradient.
