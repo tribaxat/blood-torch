@@ -3,6 +3,7 @@
 ## Unreleased
 
 - [#24](https://github.com/tribaxat/blood-torch/issues/24) added [CPU tensor storage](docs/tensor.md) with checked shapes, single ownership and compiler-checked read-only views. Only FP32 on the CPU can be allocated. Existing APIs and file formats are unchanged.
+- [#25](https://github.com/tribaxat/blood-torch/issues/25) added [reshape, permute, transpose, slice and broadcast views](docs/tensor.md#views-slicing-and-broadcasting) that share storage, writable views and an explicit copy to contiguous storage. A writable view cannot be broadcast onto itself.
 
 ## [0.4.0](https://github.com/tribaxat/blood-torch/tree/v0.4.0) — 2026-12-28
 

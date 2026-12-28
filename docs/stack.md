@@ -6,7 +6,7 @@ Facts that depend on the toolchain or layout. Agent guides point here instead of
 
 | Path | Purpose | Notes |
 | --- | --- | --- |
-| Root `*.blood` | CPU library, model, optimizer, tokenizer and checkpoints. Tests are in `checks.blood`, `training_tests.blood` and `tensor_tests.blood`. | Package `bloodtorch` |
+| Root `*.blood` | CPU library, model, optimizer, tokenizer and checkpoints. Tests are in `checks.blood` and the `*_tests.blood` files. | Package `bloodtorch` |
 | [cli](../cli/main.blood) | Command-line trainer | Package `btcli`, imports the root package |
 | [gpu](../gpu/main.blood) | CUDA graph, PTX generation, cuBLAS bindings and standalone trainer | Built from staged copies in `runs/gpu-build` |
 | [runtime](../runtime/README.md) | JSON-lines training workers for CPU and CUDA | Built from staged copies in `runs/worker-cpu` and `runs/worker-cuda` |
