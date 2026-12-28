@@ -325,12 +325,31 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         op == "projection" || op == "context" || op == "restore" || op == "xray" || op == "ablated") {
         fail std.Malformed { at: 0 }
     }
+    if op == "step" || op == "micro" || op == "fit" || op == "restore" || op == "adapt" ||
+        op == "load_adapter" || op == "clear_adapter" || op == "index" || op == "reset" {
+        j.backend.invalidate()?
+    }
+    if op == "reset" { return "{\"reset\":true}" }
     if op == "begin" || op == "micro" || op == "cancel" {
         if !j.accumulating || j.state.g.absolute_head != 0 { return "{\"error\":\"accumulation_disabled\"}" }
         return accumulate_request(mut j,req,op)?
     }
     if j.pending.total != 0 { return "{\"error\":\"update_pending\"}" }
     if j.accumulating && (op == "fit" || op == "teacher") { return "{\"error\":\"teacher_requires_single_step\"}" }
+    if op == "prefill" || op == "decode" || ((op == "score" || op == "generate") && req.bool_or("cuda",false)?) {
+        let result = j.backend.cached(j.state,j.index,op,req)?
+        if !result.is_empty() { return result }
+        if op == "prefill" || op == "decode" { return "{\"error\":\"unsupported_cache\"}" }
+    }
+    if op == "logits" {
+        j.backend.weights(mut j.state)?
+        let ids = req.field("ids")?.decode<Vec<u64>>()?
+        if ids.is_empty() || ids.len() > j.context { fail std.Malformed { at: 0 } }
+        for id in ids { if id >= j.state.g.vocab { fail std.Malformed { at: id } } }
+        let pred = j.state.g.forward(j.state.inference(),ids,ids.len())
+        let values = pred.logits.slice(pred.logits.len()-j.state.g.vocab,pred.logits.len())
+        return "{\"logits\":${std.json.encode(values)}}"
+    }
     if op == "step" { return advance(mut j,req)? }
     if op == "restore" {
         let path = req.field("path")?.as_str()?
@@ -396,7 +415,7 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         let ids = j.state.tok.documents(req.field("docs")?.decode<Vec<str>>()?)
         return "{\"ids\":${std.json.encode(ids)}}"
     }
-    j.backend.download(mut j.state)?
+    if op == "save" && req.bool_or("resume",false)? { j.backend.download(mut j.state)? } else { j.backend.weights(mut j.state)? }
     if op == "save" {
         write_state(req.field("path")?.as_str()?,j.state,req.bool_or("resume",false)?,j.context,j.rows,j.workers,req.bool_or("versioned",false)?,j.snapshot_budget)?
         return "{\"step\":${j.state.opt.step}}"

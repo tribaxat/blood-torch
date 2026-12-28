@@ -1,0 +1,155 @@
+namespace bloodtorch
+
+// Single-token FP32 graph. A warp owns a head, one lane per channel.
+// Append this position and reduce the causal prefix with online softmax.
+fn cached_attention(mut plan: Plan, qkv: u64, position: u64, table: u64, context: u64, w: u64) -> u64 {
+    let keys = plan.reserve(context*w)
+    let values = plan.reserve(context*w)
+    let dst = plan.reserve(w)
+    let k = Kernel {}
+    let pos = k.emit("r","cvt.rzi.u32.f32",k.read(position,"0"))
+    let rot = k.emit("r","mad.lo.u32","$pos, 32, %lane")
+    let c = k.read(table,rot)
+    let s = k.read(table+context*32,rot)
+    let q0 = k.read(qkv,"%i")
+    let q1 = k.emit("f","shfl.sync.bfly.b32","$q0, 1, 31, 0xffffffff")
+    let q = k.mad(q1,s,k.mul(q0,c))
+    let k0 = k.read(qkv+w,"%i")
+    let k1 = k.emit("f","shfl.sync.bfly.b32","$k0, 1, 31, 0xffffffff")
+    let key = k.mad(k1,s,k.mul(k0,c))
+    let at = k.emit("r","mad.lo.u32","$pos, $w, %i")
+    k.store(keys,at,key)
+    let value = k.read(qkv+2*w,"%i")
+    k.store(values,at,value)
+    k.line("bar.warp.sync 0xffffffff")
+    let i = k.emit("r","mov.u32","0")
+    let peak = k.emit("f","mov.f32","0fFF800000")
+    let den = k.emit("f","mov.f32","0.0")
+    let y = k.emit("f","mov.f32","0.0")
+    k.body.push("next_key:\n")
+    let ix = k.emit("r","mad.lo.u32","$i, $w, %i")
+    let dot = k.sum(k.mul(q,k.read(keys,ix)))
+    let score = k.mul(dot,"0.1767766953")
+    let top = k.emit("f","max.f32","$peak, $score")
+    let prior = k.exp(k.minus(peak,top))
+    let prob = k.exp(k.minus(score,top))
+    let v = k.read(values,ix)
+    k.line("fma.rn.f32 $den, $den, $prior, $prob")
+    k.line("mul.f32 $y, $y, $prior")
+    k.line("fma.rn.f32 $y, $prob, $v, $y")
+    k.line("mov.f32 $peak, $top")
+    k.line("add.u32 $i, $i, 1")
+    k.line("setp.le.u32 %skip, $i, $pos")
+    k.line("@%skip bra next_key")
+    k.store(dst,"%i",k.emit("f","div.rn.f32","$y, $den"))
+    k.finish(mut plan,w)
+    dst
+}
+
+// Keep the logits available for parity probes. Normal calls return only
+// the greedy ID and scalar target NLL, with lowest-ID tie breaking.
+fn decode_output(mut plan: Plan, logits: u64, vocab: u64, gold: u64, output: u64) {
+    let k = Kernel {}
+    let peak = "0fFF800000"
+    let candidates = Vec.new<str>()
+    for j in 0..((vocab+31)/32) {
+        let col = k.idx("add.u32","%lane",j*32)
+        let valid = k.emit("p","setp.lt.u32","$col, $vocab")
+        let at = k.emit("r","selp.u32","$col, 0, $valid")
+        let v = k.read(logits,at)
+        let value = k.emit("f","selp.f32","$v, -3.0e38, $valid")
+        peak = k.emit("f","max.f32","$peak, $value")
+        candidates.push(move value)
+    }
+    let top = k.warp(peak,"max.f32")
+    let winner = "0.0"
+    let sum = "0.0"
+    for j in 0..candidates.len() {
+        let v = candidates[j]
+        sum = k.plus(sum,k.exp(k.minus(v,top)))
+        let match_id = k.emit("p","setp.eq.f32","$v, $top")
+        let col = k.idx("add.u32","%lane",j*32)
+        let code = k.emit("r","sub.u32","$vocab, $col")
+        let number = k.emit("f","cvt.rn.f32.u32",code)
+        let picked = k.emit("f","selp.f32","$number, 0.0, $match_id")
+        winner = k.emit("f","max.f32","$winner, $picked")
+    }
+    let best = k.warp(winner,"max.f32")
+    let id = k.minus("$vocab.0",best)
+    let den = k.sum(sum)
+    let index = k.emit("r","cvt.rzi.u32.f32",k.read(gold,"0"))
+    let target = k.read(logits,index)
+    let nll = k.mad(k.emit("f","lg2.approx.f32",den),"0.69314718056",k.minus(top,target))
+    k.line("setp.ne.u32 %skip, %lane, 0")
+    k.line("@%skip ret")
+    k.store(output,"0",id)
+    k.store(output+1,"0",nll)
+    k.finish(mut plan,32)
+}
+
+struct Decoder {
+    d: Device, input: u64, output: u64, logits: u64, ids: Vec<u64>,
+    g: GPT, context: u64, bytes: u64, replays: u64 = 0
+}
+
+fn Decoder.open(t: GpuTrainer) -> Decoder needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    let g = t.g
+    let ctx = t.context
+    if g.memory || g.absolute_head != 0 || g.vocab > 1024 { fail std.Malformed { at: 0 } }
+    let plan = Plan { targets: 1, commands: Vec.new<Command>() }
+    let _ = plan.reserve(g.count())
+    let input = plan.reserve(3)
+    let output = plan.reserve(2)
+    let table = plan.reserve(ctx*64)
+    let w = g.width
+    let x = plan.reserve(w)
+    embedding(mut plan,w,input,x,0,false)
+    for i in 0..g.layers {
+        let b = g.block(i)
+        let norm = layer_norm(mut plan,x,w,b.n1,0,0,0)
+        let qkv = dense(mut plan,norm,b.qkv,0)
+        let a = cached_attention(mut plan,qkv,input+1,table,ctx,w)
+        let mid = dense(mut plan,a,b.out,x)
+        let next = layer_norm(mut plan,mid,w,b.n2,0,0,0)
+        let pre = dense(mut plan,next,b.up,0)
+        let slope = plan.reserve(4*w)
+        let hidden = activation(mut plan,pre,slope,4*w)
+        x = dense(mut plan,hidden,b.down,mid)
+    }
+    let y = layer_norm(mut plan,x,w,g.start(g.layers),0,0,0)
+    let logits = dense(mut plan,y,g.head(),0)
+    decode_output(mut plan,logits,g.vocab,input+2,output)
+    let d = prepare(plan)?
+    check(Cuda.copy(d.base,t.d.base,g.count()*4),"copy decoder weights")?
+    d.put(table,rotation_table(ctx))?
+    Decoder { d, input, output, logits, ids: Vec.new<u64>(), g, context: ctx, bytes: plan.slots*4 }
+}
+
+fn Decoder.append(mut dec: Decoder, id: u64, target: u64) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    if id >= dec.g.vocab || target >= dec.g.vocab || dec.ids.len() >= dec.context { fail std.Malformed { at: id } }
+    dec.d.put(dec.input,[id.to_f32(),dec.ids.len().to_f32(),target.to_f32()])?
+    dec.d.step()?
+    dec.ids.push(id)
+    dec.replays = dec.replays+1
+}
+
+fn Decoder.prefill(mut dec: Decoder, ids: [u64]) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    dec.ids = Vec.new<u64>()
+    for i in (ids.len()-std.num.min(ids.len(),dec.context))..ids.len() { dec.append(ids[i],0)? }
+}
+
+fn Decoder.next(mut dec: Decoder, id: u64) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    if dec.ids.is_empty() { fail std.Malformed { at: 0 } }
+    if dec.ids.len() == dec.context {
+        let keep = dec.ids.slice(1,dec.context)
+        dec.prefill(keep)?
+    }
+    dec.append(id,0)?
+}
+
+fn Decoder.prediction(dec: Decoder) -> (u64,f32) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    let pair = zeros(2)
+    dec.d.get(dec.output,mut pair)?
+    if !std.f32.is_finite(pair[0]) || !std.f32.is_finite(pair[1]) { fail std.Malformed { at: 0 } }
+    (pair[0].to_u64(),pair[1])
+}
