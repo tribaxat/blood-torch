@@ -291,7 +291,7 @@ test "repeated graphs return their memory" {
     let k = Tensor.from_vec(Vec.filled<f32>(n,2.0),[n])?
     let base = rss()
     assert base > 0
-    // Each graph is dropped before the next is built: 100 rounds would hold 500 MB if kept.
+    // Each graph is dropped before the next is built: 100 rounds would hold about 200 MB if kept.
     for i in 0..100 {
         let t = one_graph(mut ps,w,k)?
         GradTape.release(move t)
