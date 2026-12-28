@@ -381,7 +381,12 @@ priv fn ly_one(mut ps: ParamSet, grad: bool, case: u64) -> f32 fails { TapeError
         2 => t.layer_norm(ps,x,t.param(ps,ParamId { at: 1 })?,t.param(ps,ParamId { at: 2 })?)?,
         3 => { let ids: [u64] = [1,3,1,1,4]; t.embedding(ps,x,ids)? },
         4 => { let l: [u64] = [2,0,3]; t.cross_entropy(ps,x,l)? },
-        _ => { let l: [u64] = [0,1,2,3,0,1]; t.cross_entropy(ps,x,l)? },
+        5 => { let l: [u64] = [0,1,2,3,0,1]; t.cross_entropy(ps,x,l)? },
+        // The input also feeds an add, so backward must accumulate into it, not overwrite it.
+        6 => t.add(ps,x,t.relu(ps,x)?)?,
+        7 => t.add(ps,x,t.gelu(ps,x)?)?,
+        8 => t.add(ps,x,t.layer_norm(ps,x,t.param(ps,ParamId { at: 1 })?,t.param(ps,ParamId { at: 2 })?)?)?,
+        _ => { let l: [u64] = [2,0,3]; let m: [u64] = [1,1,0]; t.add(ps,t.cross_entropy(ps,x,l)?,t.cross_entropy(ps,x,m)?)? },
     }
     let c = ly_fill(t.value(ps,y).layout().shape(),7)?
     let sum: f64 = {
@@ -682,4 +687,76 @@ test "layer normalization skips the gradient of each constant operand" {
         }
         assert !ly_zero(full.grad(ParamId { at: 0 }))
     }
+}
+
+test "a node whose input feeds another consumer accumulates its gradient" {
+    // y = x + op(x): overwriting instead of adding in a backward rule loses the identity path.
+    for c in 6..10u64 {
+        let ps = ParamSet.new()
+        let _ = ps.add(ly_fill(if c == 8 { [3,4] } else if c == 9 { [3,4] } else { [2,3] },if c == 8 { 2 } else { 4 })?)?
+        if c == 8 {
+            let _ = ps.add(ly_fill([4],5)?)?
+            let _ = ps.add(ly_fill([4],9)?)?
+        }
+        assert ly_checked(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => ly_one(mut p,g,c) ?? std.f32.NAN })
+    }
+}
+
+test "initial values lie in the documented bounds and use them" {
+    let ps = ParamSet.new()
+    let rng = Random { state: 3 }
+    let l = Linear.new(mut ps,"fc",100,10,mut rng)?
+    let e = Embedding.new(mut ps,"e",50,4,mut rng)?
+    let w = ps.value(l.weight).values()
+    let tab = ps.value(e.table).values()
+    let wmax: f32 = 0.0
+    let tmax: f32 = 0.0
+    for i in 0..w.len() { wmax = std.f32.max(wmax,std.f32.abs(w[i])) }
+    for i in 0..tab.len() { tmax = std.f32.max(tmax,std.f32.abs(tab[i])) }
+    assert wmax <= 0.1 && wmax > 0.09
+    assert tmax <= 0.02 && tmax > 0.018
+    assert ly_zero(ps.value(l.bias))
+}
+
+test "cross-entropy of an all-negative row of large magnitude is finite" {
+    // A peak started at 0 instead of the first logit would make the sum 0 and the loss infinite.
+    let a = ly_loss_of([-10000.0,-10001.0],[1,2],[0],1.0)?
+    assert ly_near(a.0,0.3132617,1e-6) && ly_grad_near(a.1,0,[-0.2689414,0.2689414],1e-6)
+    let b = ly_loss_of([-10000.0,-10001.0],[1,2],[1],1.0)?
+    assert ly_near(b.0,1.3132617,1e-6)
+}
+
+test "a refused layer forward leaves the tape as it was" {
+    let ps = ParamSet.new()
+    let rng = Random { state: 1 }
+    let l = Linear.new(mut ps,"fc",3,2,mut rng)?
+    let ln = LayerNorm.new(mut ps,"ln",3)?
+    let e = Embedding.new(mut ps,"e",4,3,mut rng)?
+    let t = GradTape.new(true)
+    let x2 = t.input(ly_fill([2,2],1)?)
+    let x1 = t.input(ly_fill([3],1)?)
+    let n = t.len()
+    let c0 = std.perf.heap_allocs()
+    // A wrong width, and rank 1 for Linear (matmul needs rank 2 or more; [1,3] works).
+    let r1 = ly_f_lin(l,mut t,ps,x2)
+    assert r1 == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 3, actual: 2 } })
+    let r2 = ly_f_lin(l,mut t,ps,x1)
+    assert r2 == Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 1 } })
+    let r3 = ly_f_norm(ln,mut t,ps,x2)
+    assert r3 == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 3, actual: 2 } })
+    let r4 = ly_f_emb(e,mut t,ps,[0,4])
+    assert r4 == Option.Some(TapeError.BadIndex { at: 1, value: 4 })
+    assert t.len() == n && t.ops() == n && std.perf.heap_allocs() == c0
+}
+
+priv fn ly_f_lin(l: Linear, mut t: GradTape, ps: ParamSet, x: Var) -> Option<TapeError> {
+    try { let _ = l.forward(mut t,ps,x)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn ly_f_norm(l: LayerNorm, mut t: GradTape, ps: ParamSet, x: Var) -> Option<TapeError> {
+    try { let _ = l.forward(mut t,ps,x)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn ly_f_emb(l: Embedding, mut t: GradTape, ps: ParamSet, ids: [u64]) -> Option<TapeError> {
+    try { let _ = l.forward(mut t,ps,ids)?; Option.None } catch { e => .Some(e) }
 }

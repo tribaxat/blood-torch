@@ -31,9 +31,9 @@ Each is one node with its own backward rule, not a composition of smaller nodes.
 
 **Layer norm.** `eps` is the constant `LAYERS_NORM_EPS = 1e-5` of `normalize` in `kernels.blood`. `x` has rank 1 or more, and `gamma` and `beta` have shape `[width]` exactly. The mean and the sum of squared deviations are two passes in f64, the deviations taken from the mean. A row of 1000 plus a few units in the last place keeps its digits, and a constant row gives `beta` exactly with finite gradients (`dx = inv*(g*gamma - mean(g*gamma))`, `inv = 1/sqrt(eps)`).
 
-**Cross-entropy.** Logits are `[.., classes]`, one label per row. The row loss is `ln(sum exp(x-peak)) - (x[label]-peak)`, with `peak` the largest logit, so every exponent is at most 0: logits of 1e4 do not overflow, and adding a constant to a row changes nothing. The sum is in f64. Non-finite logits give a non-finite loss and are not refused. The gradient needs no stored probabilities: backward recomputes the softmax from the logits.
+**Cross-entropy.** Logits are `[.., classes]`, one label per row. The row loss is `ln(sum exp(x-peak)) - (x[label]-peak)`, with `peak` the largest logit, so every exponent is at most 0: logits of 1e4 do not overflow, and adding a constant to a row changes nothing. The sum is in f64. Non-finite logits are not refused and give a non-finite loss, a `+inf` logit even when it is the label's (`inf - inf`); a `-inf` logit with a finite label is fine. Backward then carries the NaN into the gradients. The gradient needs no stored probabilities: backward recomputes the softmax from the logits.
 
-**Refusals.** All before any allocation and before the tape changes.
+**Refusals.** All before any allocation and before the tape changes. The layer `forward` methods check the width of `x` (and an embedding id against the table) before they call `t.param`, so a refusal there leaves the tape as it was.
 
 | Input | Error |
 | --- | --- |
@@ -54,7 +54,7 @@ A layer is a small `Copy` struct of `ParamId`s and sizes. It owns no tensor: the
 | `LayerNorm.new(mut ps,name,width)` | `gamma` `[width]`, `beta` `[width]` | 1 and 0 |
 | `Embedding.new(mut ps,name,count,width,mut rng)` | `table` `[count, width]` | uniform in +-0.02 |
 
-`Linear.forward` is `x*weight + bias` over the last axis of `x` of any rank, with the matrix product and the broadcasting add of the tape. A name already taken by any part of a layer refuses the whole layer with `ParamError.DuplicateName` and registers nothing. Every other `ParamError` of `ParamSet.register` is passed on, and an allocation failure arrives as `ParamError.Tape`.
+`Linear.forward` is `x*weight + bias` over the last axis of `x`, which has rank 2 or more (a single example is `[1, inputs]`, rank 1 is refused with `Rank`), with the matrix product and the broadcasting add of the tape. A name already taken by any part of a layer refuses the whole layer with `ParamError.DuplicateName` and registers nothing. Every other `ParamError` of `ParamSet.register` is passed on, and an allocation failure arrives as `ParamError.Tape`.
 
 ReLU and GELU have no parameters and are called on the tape directly.
 
@@ -69,7 +69,7 @@ None of these layers has a stochastic or stateful part: no dropout, no running s
 | Ops, stamps, digests, label and id copies | kept | none kept; `backward` gives `NotRecording` |
 | Layer normalization | statistics of the row | statistics of the row, never a running average |
 
-A layer with a mode (dropout, issue 32) will need a flag beside the tape. These layers do not pretend to have one.
+A layer with a mode, such as dropout, would need a flag beside the tape. None exists yet, and these layers do not pretend to have one.
 
 ## Names, order, shapes and ties
 
@@ -94,7 +94,7 @@ pwsh -NoProfile -File build.ps1
 pwsh -NoProfile -File verify/tensor.ps1
 ```
 
-`layers_tests.blood` fixes its tolerances in its first lines: GELU hand values 1e-5, layer norm against the f64 reference 1e-5, cross-entropy against the f64 reference 1e-6 relative, tied against split gradients 1e-6, and the `GradCheck` defaults. It holds hand values for each operation and gradient, repeated embedding ids, logits of 1e4 and a shift of 1024, the invalid labels and ids above, normalization of a constant row and of 1000 plus a few units in the last place, `GradCheck` of each gradient alone and of the whole model (linear and tied head), refusals that allocate nothing, the loads above, and bit equality of the recording and inference tapes.
+`layers_tests.blood` fixes its tolerances in its first lines: GELU hand values 1e-5, layer norm against the f64 reference 1e-5, cross-entropy against the f64 reference 1e-6 relative, tied against split gradients 1e-6, and the `GradCheck` defaults. It holds hand values for each operation and gradient, repeated embedding ids, logits of 1e4, a row near -1e4 and a shift of 1024, the documented initial bounds, a node whose input feeds an add (relu, gelu, layer norm, cross-entropy), the invalid labels and ids above, normalization of a constant row and of 1000 plus a few units in the last place, `GradCheck` of each gradient alone and of the whole model (linear and tied head), refusals that allocate nothing, the loads above, and bit equality of the recording and inference tapes.
 
 ## Limits
 

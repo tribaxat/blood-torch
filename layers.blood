@@ -276,7 +276,16 @@ fn LayerNorm.new(mut ps: ParamSet, name: str, width: u64) -> LayerNorm fails { P
     LayerNorm { gamma, beta, width }
 }
 
+// Refused before t.param, so a refusal leaves the tape as it was.
+priv fn layers_width(t: GradTape, ps: ParamSet, x: Var, rank: u64, n: u64) fails { TapeError } {
+    tape_check(t,ps,x)?
+    let l = tape_operand(t,ps,x).layout()
+    if l.rank < rank { fail TapeError.Tensor { error: TensorError.Rank { rank: l.rank } } }
+    if l.dims[l.rank-1] != n { fail TapeError.Tensor { error: TensorError.Length { expected: n, actual: l.dims[l.rank-1] } } }
+}
+
 fn LayerNorm.forward(l: LayerNorm, mut t: GradTape, ps: ParamSet, x: Var) -> Var fails { TapeError } {
+    layers_width(t,ps,x,1,l.width)?
     t.layer_norm(ps,x,t.param(ps,l.gamma)?,t.param(ps,l.beta)?)?
 }
 
@@ -290,6 +299,7 @@ fn Embedding.new(mut ps: ParamSet, name: str, count: u64, width: u64, mut rng: R
 }
 
 fn Embedding.forward(e: Embedding, mut t: GradTape, ps: ParamSet, ids: [u64]) -> Var fails { TapeError } {
+    for k in 0..ids.len() { if ids[k] >= e.count { fail TapeError.BadIndex { at: k, value: ids[k] } } }
     t.embedding(ps,t.param(ps,e.table)?,ids)?
 }
 
@@ -330,6 +340,7 @@ fn Linear.new(mut ps: ParamSet, name: str, inputs: u64, outputs: u64, mut rng: R
 }
 
 fn Linear.forward(l: Linear, mut t: GradTape, ps: ParamSet, x: Var) -> Var fails { TapeError } {
+    layers_width(t,ps,x,2,l.inputs)?
     let y = t.matmul(ps,x,t.param(ps,l.weight)?)?
     t.add(ps,y,t.param(ps,l.bias)?)?
 }
