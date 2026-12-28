@@ -10,6 +10,8 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Tensors](tensor.md) | Allocate, reshape, slice, broadcast, copy or release CPU tensors (unreleased) |
 | [Operators](operators.md) | Add, multiply, reduce or matrix-multiply CPU tensors (unreleased) |
 | [Autograd](autograd.md) | Record operations and compute gradients (unreleased) |
+| [Parameters](parameters.md) | Name, find and share trainable tensors (unreleased) |
+| [Optimizers](optimizers.md) | Update named parameters, schedule the rate and save the state (unreleased) |
 | [Worker guide](../runtime/README.md) | Control training through JSON lines |
 | [Configuration](configuration.md) | Choose a model shape or look up historical settings |
 | [Memory](memory.md) | Estimate or limit memory before training |
