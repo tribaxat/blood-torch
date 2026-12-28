@@ -13,6 +13,7 @@
 - [#11](https://github.com/tribaxat/blood-torch/issues/11) verified the [9.95M single-GPU pilot](benchmarks/pilot/README.md) twice. A bounded CUDA gradient-norm reduction corrected a first-step parity failure on the larger model.
 - [#12](https://github.com/tribaxat/blood-torch/issues/12) extended deterministic [BPE and FP32 output training](benchmarks/vocabulary/README.md) through 32,768 entries, with a 1 GiB limit per logits array.
 - [#13](https://github.com/tribaxat/blood-torch/issues/13) added [tiled CUDA attention and CPU recomputation](docs/attention.md) through 4,096 positions. The measured memory reduction costs throughput. Auxiliary memory retains its original contexts.
+- [#15](https://github.com/tribaxat/blood-torch/issues/15) added opt-in [CUDA scoring and cached greedy decoding](docs/decode.md). The original CPU path remains the default.
 
 ## [0.3.1](https://github.com/tribaxat/blood-torch/compare/v0.3.0...v0.3.1) — 2026-12-28
 
