@@ -209,6 +209,10 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
                 .Leaf { .. } => true,
                 .Add { a, b } | .Mul { a, b } | .Sub { a, b } | .Div { a, b } | .MatMul { a, b } => need[a.at] || need[b.at],
                 .Sum { src, .. } | .Mean { src, .. } | .Max { src, .. } => need[src.at],
+                .Relu { x } | .Gelu { x } => need[x.at],
+                .LayerNorm { x, gamma, beta } => need[x.at] || need[gamma.at] || need[beta.at],
+                .Embedding { table, .. } => need[table.at],
+                .CrossEntropy { logits, .. } => need[logits.at],
                 .View { src, .. } => need[src.at],
                 .Input => false,
             }
@@ -270,9 +274,9 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
                 },
                 .LayerNorm { x, gamma, beta } => {
                     let g = tape_take(mut grads,i)?
-                    let r = layers_back_norm(mut grads[x.at],g,t.operand(ps,x),t.operand(ps,gamma))?
-                    grads[gamma.at].add_from(r.0)
-                    grads[beta.at].add_from(r.1)
+                    let r = layers_back_norm(mut grads[x.at],g,t.operand(ps,x),t.operand(ps,gamma),need[x.at])?
+                    if need[gamma.at] { grads[gamma.at].add_from(r.0) }
+                    if need[beta.at] { grads[beta.at].add_from(r.1) }
                 },
                 .Embedding { table, ids } => {
                     let g = tape_take(mut grads,i)?

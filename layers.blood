@@ -104,8 +104,9 @@ fn GradTape.layer_norm(mut t: GradTape, ps: ParamSet, x: Var, gamma: Var, beta: 
 
 // With xhat the normalized row and dxhat = g*gamma:
 // dx = inv*(dxhat - mean(dxhat) - xhat*mean(dxhat*xhat)), dgamma = sum g*xhat, dbeta = sum g.
-// Returns (dgamma, dbeta) to be added to their nodes and adds dx into d.
-priv fn layers_back_norm(mut d: Tensor, g: Tensor, x: Tensor, gamma: Tensor) -> (Tensor, Tensor) fails { TapeError } {
+// Returns (dgamma, dbeta) to be added to their nodes and adds dx into d. For a constant x,
+// d is empty and is left alone.
+priv fn layers_back_norm(mut d: Tensor, g: Tensor, x: Tensor, gamma: Tensor, need_x: bool) -> (Tensor, Tensor) fails { TapeError } {
     let shape = layers_rows(x)?
     let n = shape.1
     let dg = tape_zeros([n])?
@@ -130,6 +131,7 @@ priv fn layers_back_norm(mut d: Tensor, g: Tensor, x: Tensor, gamma: Tensor) -> 
             sum = sum+dxhat
             corr = corr+dxhat*xhat
         }
+        if !need_x { continue }
         for j in 0..n {
             let xhat = (v[at+j].to_f64()-st.0)*st.1
             let dxhat = s[at+j].to_f64()*gs[j].to_f64()

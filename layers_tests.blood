@@ -651,3 +651,35 @@ priv fn ly_new_linear(mut ps: ParamSet, mut rng: Random) -> Option<ParamError> {
 priv fn ly_new_norm(mut ps: ParamSet) -> Option<ParamError> {
     try { let _ = LayerNorm.new(mut ps,"ln",3)?; Option.None } catch { e => .Some(e) }
 }
+
+// Each trainable part of layer_norm alone, the others constant: bit i of `mask` makes slot i a parameter.
+priv fn ly_norm_part(mut ps: ParamSet, grad: bool, mask: u64) -> f32 fails { TapeError, TensorError } {
+    let t = GradTape.new(grad)
+    let v = Vec.new<Var>()
+    for i in 0..3 {
+        let id = ParamId { at: i }
+        v.push(if (mask >> i) & 1 == 1 { t.param(ps,id)? } else { t.input(ps.value(id).to_owned()) })
+    }
+    let y = t.layer_norm(ps,v[0],v[1],v[2])?
+    let loss = t.sum(ps,t.mul(ps,y,y)?,[0,1],false)?
+    if grad { t.backward(mut ps,loss)? }
+    t.value(ps,loss).at([])
+}
+
+test "layer normalization skips the gradient of each constant operand" {
+    for mask in 1..8u64 {
+        let ps = ParamSet.new()
+        let _ = ps.add(ly_fill([2,3],4)?)?
+        let _ = ps.add(ly_fill([3],5)?)?
+        let _ = ps.add(ly_fill([3],9)?)?
+        let full = ParamSet.new()
+        for i in 0..3 { let _ = full.add(ps.value(ParamId { at: i }).to_owned())? }
+        let _ = ly_norm_part(mut full,true,7)?
+        let _ = ly_norm_part(mut ps,true,mask)?
+        for i in 0..3 {
+            let id = ParamId { at: i }
+            if (mask >> i) & 1 == 1 { assert ps.grad(id).values() == full.grad(id).values() } else { assert ly_zero(ps.grad(id)) }
+        }
+        assert !ly_zero(full.grad(ParamId { at: 0 }))
+    }
+}
