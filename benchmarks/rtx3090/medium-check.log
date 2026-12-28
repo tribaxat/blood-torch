@@ -1,0 +1,3 @@
+BloodTorch device=NVIDIA GeForce RTX 3090 size=medium parameters=826240 batch=16 context=128 fp32 seed=42
+workspace_bytes=220896000 generated_kernels=87
+cpu_loss=5.5635395 gpu_loss=5.5635405 cpu_norm=9.914587 gpu_norm=9.91457 max_grad_diff=6.556511e-7 max_weight_diff=6.5885484e-5

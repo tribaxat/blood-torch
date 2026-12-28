@@ -1,0 +1,96 @@
+namespace bloodtorch
+
+// Um ore.story templates with independent, reproducible Blood random draws.
+// Documents are already clean. No game files, saves or exam sets are read.
+fn pair(words: str, mut rng: Random) -> (str,str) {
+    let items = words.split(" ")
+    let i = rng.draw(items.len())
+    let j = rng.draw(items.len()-1)
+    if j >= i { j = j+1 }
+    (items[i].clone(),items[j].clone())
+}
+
+fn story(mut rng: Random) -> str {
+    let names = pair("Mia Tom Ana Leo Eva Max Zoe Sam Ida Ben Lily Jack Nora Finn Ruby Owen Ella Hugo Vera Otto Clara Felix Alma Oscar",mut rng)
+    let colors = pair("red blue green yellow white black brown pink",mut rng)
+    let things = pair("ball kite cup hat book key drum spoon shell coin ring lamp doll boat bell brush apple stone scarf whistle",mut rng)
+    let places = "park river market garden forest beach school farm hill library bakery lake".split(" ")
+    let traits = "kind shy brave quiet happy clever sleepy curious careful funny".split(" ")
+    let n = names.0
+    let f = names.1
+    let a = "${colors.0} ${things.0}"
+    let b = "${colors.1} ${things.1}"
+    let place = places[rng.draw(places.len())]
+    let t = traits[rng.draw(traits.len())]
+    let child = traits[rng.draw(traits.len())]
+    let liked = if rng.draw(2) == 0 { a.clone() } else { b.clone() }
+    let event = match rng.draw(10) {
+        0 => "They saw a $t dog near the $place.",
+        1 => "It started to rain, so they ran.",
+        2 => "They sang a song on the way.",
+        3 => "The sun was warm and the wind was soft.",
+        4 => "$f told a $t story.",
+        5 => "They ate bread and cheese.",
+        6 => "A bird sat on the fence and looked at them.",
+        7 => "$f fell down, but $n helped.",
+        8 => "They met an old man from the $place.",
+        _ => "The road was long, but they were happy.",
+    }
+    let ending = match rng.draw(6) {
+        0 => "$n smiled and went to sleep.",
+        1 => "$n was very happy.",
+        2 => "$n showed it to $f.",
+        3 => "$f laughed and clapped.",
+        4 => "$n said thank you and went home.",
+        _ => "It was a good day.",
+    }
+    let swap = rng.draw(2) == 0
+    let first = if swap { b.clone() } else { a.clone() }
+    let other = if swap { a.clone() } else { b.clone() }
+    "$n was a $child child. $n had a $a and a $b. $n went to the $place with $f. $f liked the $liked. $event Then $n came home. $n put away the $first. $f took the $other. $ending"
+}
+
+fn corpus(mut seen: Map<str,bool>, seed: u64, count: u64) -> Vec<u64> {
+    let rng = Random { state: seed }
+    let ids = Vec.new<u64>()
+    for _ in 0..count {
+        let doc = story(mut rng)
+        loop {
+            if !seen.contains(doc) { break }
+            doc = story(mut rng)
+        }
+        ids.push(256)
+        for i in 0..doc.len() { ids.push(doc.byte(i).to_u64()) }
+        seen.insert(move doc,true)
+    }
+    ids
+}
+
+struct Batch { x: Vec<u64>, y: Vec<u64> }
+
+fn batch(ids: [u64], mut rng: Random) -> Batch {
+    let x = Vec.with_capacity<u64>(2048)
+    let y = Vec.with_capacity<u64>(2048)
+    for _ in 0..16 {
+        let start = rng.draw(ids.len()-129)
+        for i in start..(start+128) {
+            x.push(ids[i])
+            y.push(ids[i+1])
+        }
+    }
+    Batch { x, y }
+}
+
+test "stories are separate and targets shifted by one" {
+    let seen = Map.new<str,bool>()
+    let train = corpus(mut seen,123,16)
+    let _ = corpus(mut seen,456,16)
+    assert seen.len() == 32
+    assert train[0] == 256
+    let rng = Random { state: 137 }
+    let b = batch(train,mut rng)
+    assert b.x.len() == 2048
+    for i in 0..2048 {
+        if i%128 != 127 { assert b.x[i+1] == b.y[i] }
+    }
+}

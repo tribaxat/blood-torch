@@ -1,0 +1,111 @@
+namespace bloodtorch
+
+// Shapes are fixed for a training job. Use float offsets into one module
+// allocation. Every operation is recorded in order, then captured by CUDA.
+@derive(Copy)
+struct Matmul {
+    a: u64, b: u64, c: u64, m: u64, n: u64, k: u64
+    ta: bool = false, tb: bool = false, batch: u64 = 1
+    scale: f32 = 1.0
+}
+enum Command { Clear { at: u64, n: u64 }, Product(Matmul), Launch { id: u64, threads: u64 } }
+struct Plan {
+    slots: u64 = 0, source: str = "", commands: Vec<Command>, kernels: u64 = 0
+}
+
+fn Plan.reserve(mut plan: Plan, n: u64) -> u64 {
+    let at = plan.slots
+    plan.slots = at+((n+63)/64)*64
+    at
+}
+
+fn Plan.clear(mut plan: Plan, at: u64, n: u64) {
+    plan.commands.push(.Clear { at, n })
+}
+
+fn Plan.mm(mut plan: Plan, move op: Matmul) { plan.commands.push(.Product(move op)) }
+
+fn Plan.code(plan: Plan) -> str {
+    ".version 7.5\n.target sm_86\n.address_size 64\n.visible .global .align 256 .b8 workspace[${plan.slots*4}];\n${plan.source}"
+}
+
+@derive(Copy)
+struct Device {
+    stream: u64, blas: u64, handle: u64, base: u64, exec: u64
+}
+
+// cuBLAS is column major. Compute transpose(C) = transpose(B) * transpose(A).
+fn Device.multiply(d: Device, op: Matmul) -> i32 needs { Cuda } {
+    let m = op.m.to_i32()
+    let n = op.n.to_i32()
+    let k = op.k.to_i32()
+    let a = d.base+4*op.a
+    let b = d.base+4*op.b
+    let c = d.base+4*op.c
+    let ta: i32 = if op.ta { 1 } else { 0 }
+    let tb: i32 = if op.tb { 1 } else { 0 }
+    let lda = if op.ta { m } else { k }
+    let ldb = if op.tb { k } else { n }
+    let beta: f32 = 0.0
+    if op.batch == 1 {
+        return Cuda.gemm(d.blas,tb,ta,n,m,k,[op.scale],b,ldb,a,lda,[beta],c,n)
+    }
+    Cuda.batched(d.blas,tb,ta,n,m,k,[op.scale],b,ldb,(n*k).to_i64(),a,lda,(m*k).to_i64(),[beta],c,n,(m*n).to_i64(),op.batch.to_i32())
+}
+
+fn prepare(plan: Plan) -> Device needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    let out = Vec.filled<u64>(1,0)
+    check(Cuda.retain(mut out,0),"retain")?
+    check(Cuda.current(out[0]),"context")?
+    check(Cuda.stream(mut out,0),"stream")?
+    let stream = out[0]
+    check(Cuda.blas(mut out),"cuBLAS")?
+    let blas = out[0]
+    check(Cuda.set_stream(blas,stream),"set stream")?
+    check(Cuda.load(mut out,zstr(plan.code())),"load PTX")?
+    let handle = out[0]
+    check(Cuda.global_addr(mut out,0,handle,zstr("workspace")),"workspace")?
+    let d = Device { stream, blas, handle, base: out[0], exec: 0 }
+    let funcs = Vec.new<u64>()
+    for i in 0..plan.kernels {
+        check(Cuda.kernel(mut out,handle,zstr("op$i")),"kernel $i")?
+        funcs.push(out[0])
+    }
+    check(Cuda.clear(d.base,0,plan.slots,stream),"zero")?
+    check(Cuda.sync(stream),"initialize")?
+    check(Cuda.begin(stream,0),"capture")?
+    for cmd in plan.commands {
+        match cmd {
+            .Clear { at, n } => check(Cuda.clear(d.base+4*at,0,n,stream),"clear")?,
+            .Product(op) => check(d.multiply(op),"SGEMM")?,
+            .Launch { id, threads } => check(Cuda.launch(funcs[id],((threads+127)/128).to_u32(),1,1,128,1,1,0,stream,0,0),"launch $id")?,
+        }
+    }
+    check(Cuda.end(stream,mut out),"finish capture")?
+    let graph = out[0]
+    check(Cuda.instantiate(mut out,graph,0),"instantiate")?
+    d.exec = out[0]
+    check(Cuda.destroy(graph),"destroy graph")?
+    d
+}
+
+fn Device.put(d: Device, at: u64, x: [f32]) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    check(Cuda.upload(d.base+at*4,x,x.len()*4),"upload")?
+}
+
+fn Device.get(d: Device, at: u64, mut x: [f32]) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    check(Cuda.download(mut x,d.base+at*4,x.len()*4),"download")?
+}
+
+fn Device.step(d: Device) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    check(Cuda.replay(d.exec,d.stream),"replay")?
+    check(Cuda.sync(d.stream),"training step")?
+}
+
+fn Device.close(d: Device) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    check(Cuda.drop_exec(d.exec),"drop executable")?
+    check(Cuda.drop_blas(d.blas),"drop blas")?
+    check(Cuda.unload(d.handle),"unload")?
+    check(Cuda.close(d.stream),"close stream")?
+    check(Cuda.release(0),"release")?
+}

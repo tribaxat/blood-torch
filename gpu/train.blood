@@ -1,0 +1,108 @@
+namespace bloodtorch
+
+struct Tape { x: u64, n1: u64, heads: Heads, mid: u64, n2: u64, slope: u64, hidden: u64 }
+@derive(Copy)
+struct Buffers { grad: u64, input: u64, loss: u64, norm: u64, table: u64 }
+
+fn training_graph(mut plan: Plan, g: GPT) -> Buffers {
+    let w = g.width
+    let weights = plan.reserve(g.count())
+    assert weights == 0
+    let dp = plan.reserve(g.count())
+    let input = plan.reserve(2*N+2)
+    let loss = plan.reserve(1)
+    let norm = plan.reserve(1)
+    let table = plan.reserve(8192)
+    let x = plan.reserve(N*w)
+    plan.clear(dp,g.count())
+    plan.clear(loss,1)
+    embedding(mut plan,w,input,x,dp,false)
+    let saved = Vec.new<Tape>()
+    for i in 0..g.layers {
+        let b = g.block(i)
+        let n1 = layer_norm(mut plan,x,w,b.n1,0,dp,0)
+        let qkv = dense(mut plan,n1,b.qkv,0)
+        let heads = attend(mut plan,qkv,w,table)
+        let mid = dense(mut plan,heads.out,b.out,x)
+        let n2 = layer_norm(mut plan,mid,w,b.n2,0,dp,0)
+        let pre = dense(mut plan,n2,b.up,0)
+        let slope = plan.reserve(4*N*w)
+        let hidden = activation(mut plan,pre,slope,4*N*w)
+        saved.push(Tape { x, n1, heads, mid, n2, slope, hidden })
+        x = dense(mut plan,hidden,b.down,mid)
+    }
+    let final_base = g.start(g.layers)
+    let last = layer_norm(mut plan,x,w,final_base,0,dp,0)
+    let logits = dense(mut plan,last,g.head(),0)
+    probabilities(mut plan,logits,N,input+N,loss)
+    let dy = dense_back(mut plan,last,g.head(),logits,dp)
+    let dx = layer_norm(mut plan,x,w,final_base,dy,dp,0)
+    for r in 0..g.layers {
+        let i = g.layers-1-r
+        let b = g.block(i)
+        let t = saved[i].clone()
+        let dh = dense_back(mut plan,t.hidden,b.down,dx,dp)
+        times_in_place(mut plan,dh,t.slope,4*N*w)
+        let dn2 = dense_back(mut plan,t.n2,b.up,dh,dp)
+        dx = layer_norm(mut plan,t.mid,w,b.n2,dn2,dp,dx)
+        let da = dense_back(mut plan,t.heads.out,b.out,dx,dp)
+        let dqkv = attend_back(mut plan,t.heads,w,table,da)
+        let dn1 = dense_back(mut plan,t.n1,b.qkv,dqkv,dp)
+        dx = layer_norm(mut plan,t.x,w,b.n1,dn1,dp,dx)
+    }
+    embedding(mut plan,w,input,dx,dp,true)
+    optimize(mut plan,g.count(),dp,input+2*N,norm)
+    Buffers { grad: dp, input, loss, norm, table }
+}
+
+fn rope_table() -> Vec<f32> {
+    let values = zeros(8192)
+    for i in 0..4096 {
+        let a = (i/32).to_f32()/std.f32.pow(10000.0,((i%32)/2).to_f32()/16.0)
+        values[i] = std.f32.cos(a)
+        values[i+4096] = if i%2 == 0 { -std.f32.sin(a) } else { std.f32.sin(a) }
+    }
+    values
+}
+
+fn input_row(b: Batch, step: u64) -> Vec<f32> {
+    let row = zeros(2*N+2)
+    for i in 0..N {
+        row[i] = b.x[i].to_f32()
+        row[N+i] = b.y[i].to_f32()
+    }
+    row[2*N] = 1.0/(1.0-std.f32.pow(0.9,step.to_f32()))
+    row[2*N+1] = 1.0/(1.0-std.f32.pow(0.95,step.to_f32()))
+    row
+}
+
+fn max_diff(a: [f32], b: [f32]) -> f32 {
+    let err: f32 = 0.0
+    for i in 0..a.len() {
+        if !std.f32.is_finite(a[i]) || !std.f32.is_finite(b[i]) { return std.f32.INFINITY }
+        err = std.f32.max(err,std.f32.abs(a[i]-b[i]))
+    }
+    err
+}
+
+fn verify_step(d: Device, buf: Buffers, g: GPT, p: [f32], b: Batch, loss: f32)
+    needs { Cuda, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let pred = g.forward(p,b.x,128)
+    let expected = cross_entropy(mut pred.logits,b.y,g.vocab)
+    let grad = g.backward(p,b.x,128,pred)
+    let opt = AdamW.new(g.count())
+    let updated = p.to_vec()
+    let norm = opt.update(mut updated,grad,0.003)
+    let tmp = zeros(g.count())
+    d.get(buf.grad,mut tmp)?
+    let grad_error = max_diff(grad,tmp)
+    d.get(0,mut tmp)?
+    let update_error = max_diff(updated,tmp)
+    let q = zeros(1)
+    d.get(buf.norm,mut q)?
+    let gpu_norm = std.f32.sqrt(q[0])
+    std.sys.Stdio.write_out("cpu_loss=$expected gpu_loss=$loss cpu_norm=$norm gpu_norm=$gpu_norm max_grad_diff=$grad_error max_weight_diff=$update_error\n")?
+    if !(std.f32.abs(expected-loss)<0.0001 && grad_error<0.00005 && update_error<0.0005 && std.f32.abs(norm-gpu_norm)<0.0005) {
+        fail std.Malformed { at: 1 }
+    }
+}

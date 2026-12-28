@@ -1,0 +1,143 @@
+namespace bloodtorch
+
+// The unmerged Um tokenizer has 256 byte IDs and END=256.
+// The embedding is also the output projection. No learned position table.
+@derive(Copy)
+struct GPT { layers: u64, width: u64, vocab: u64 = 257 }
+
+struct Block { n1: u64, n2: u64, qkv: Dense, out: Dense, up: Dense, down: Dense }
+
+fn GPT.start(g: GPT, index: u64) -> u64 {
+    let w = g.width
+    g.vocab*w + index*(12*w*w+13*w)
+}
+
+fn GPT.count(g: GPT) -> u64 { g.start(g.layers)+2*g.width }
+
+fn GPT.block(g: GPT, index: u64) -> Block {
+    let w = g.width
+    let base = g.start(index)
+    let q = base+4*w
+    let o = q+3*w*(w+1)
+    let up = o+w*(w+1)
+    let down = up+4*w*(w+1)
+    Block {
+        n1: base
+        n2: base+2*w
+        qkv: Dense { offset: q, inputs: w, outputs: 3*w }
+        out: Dense { offset: o, inputs: w, outputs: w }
+        up: Dense { offset: up, inputs: w, outputs: 4*w }
+        down: Dense { offset: down, inputs: 4*w, outputs: w }
+    }
+}
+
+fn GPT.head(g: GPT) -> Dense {
+    Dense { offset: 0, inputs: g.width, outputs: g.vocab, bias: false }
+}
+
+fn GPT.init(g: GPT, seed: u64) -> Vec<f32> {
+    let w = g.width
+    let rng = Random { state: seed }
+    let p = zeros(g.count())
+    let scaled: f32 = 0.02/std.f32.sqrt(2.0*g.layers.to_f32())
+    normal(mut p,0,g.vocab*w,0.02,mut rng)
+    for i in 0..g.layers {
+        let b = g.block(i)
+        for j in 0..w {
+            p[b.n1+j] = 1.0
+            p[b.n2+j] = 1.0
+        }
+        normal(mut p,b.qkv.offset,3*w*w,0.02,mut rng)
+        normal(mut p,b.out.offset,w*w,scaled,mut rng)
+        normal(mut p,b.up.offset,4*w*w,0.02,mut rng)
+        normal(mut p,b.down.offset,4*w*w,scaled,mut rng)
+    }
+    for j in 0..w { p[g.start(g.layers)+j] = 1.0 }
+    p
+}
+
+struct LayerCache {
+    n1: Norm, att: Attention, n2: Norm, hidden: Vec<f32>, slope: Vec<f32>
+}
+
+struct Prediction { layers: Vec<LayerCache>, last: Norm, logits: Vec<f32> }
+
+fn add(mut x: [f32], y: [f32]) {
+    for i in 0..x.len() { x[i] = x[i]+y[i] }
+}
+
+fn GPT.forward(g: GPT, p: [f32], ids: [u64], time: u64) -> Prediction {
+    assert time > 0 && time <= 128 && ids.len()%time == 0
+    assert p.len() == g.count()
+    let w = g.width
+    let x = zeros(ids.len()*w)
+    for r in 0..ids.len() {
+        assert ids[r] < g.vocab
+        for j in 0..w { x[r*w+j] = p[ids[r]*w+j] }
+    }
+    let layers = Vec.new<LayerCache>()
+    for i in 0..g.layers {
+        let b = g.block(i)
+        let n1 = normalize(x,p,b.n1,w)
+        let qkv = project(n1.y,p,b.qkv)
+        let att = attention(move qkv,w,time)
+        add(mut x,project(att.y,p,b.out))
+        let n2 = normalize(x,p,b.n2,w)
+        let pre = project(n2.y,p,b.up)
+        let slope = zeros(pre.len())
+        let hidden = gelu(pre,mut slope)
+        add(mut x,project(hidden,p,b.down))
+        layers.push(LayerCache { n1, att, n2, hidden, slope })
+    }
+    let last = normalize(x,p,g.start(g.layers),w)
+    let logits = project(last.y,p,g.head())
+    Prediction { layers, last, logits }
+}
+
+// Turns logits into d(mean cross entropy)/d(logits) for the backward pass.
+fn cross_entropy(mut logits: [f32], targets: [u64], vocab: u64) -> f32 {
+    let total: f64 = 0.0
+    let n = targets.len()
+    assert n > 0 && logits.len() == n*vocab
+    for r in 0..n {
+        assert targets[r] < vocab
+        let at = r*vocab+targets[r]
+        let correct = logits[at]
+        let z = softmax(mut logits,r*vocab,vocab)
+        total = total+(z-correct).to_f64()
+        logits[at] = logits[at]-1.0
+    }
+    for i in 0..logits.len() { logits[i] = logits[i]/n.to_f32() }
+    (total/n.to_f64()).to_f32()
+}
+
+fn layer_back(c: LayerCache, b: Block, p: [f32], time: u64, mut dx: [f32], mut dp: [f32]) {
+    let w = b.out.inputs
+    let dh = project_back(c.hidden,p,b.down,dx,mut dp)
+    for i in 0..dh.len() { dh[i] = dh[i]*c.slope[i] }
+    let dn2 = project_back(c.n2.y,p,b.up,dh,mut dp)
+    add(mut dx,norm_back(c.n2,p,b.n2,w,dn2,mut dp))
+    let da = project_back(c.att.y,p,b.out,dx,mut dp)
+    let dqkv = attention_back(c.att,w,time,da)
+    let dn1 = project_back(c.n1.y,p,b.qkv,dqkv,mut dp)
+    add(mut dx,norm_back(c.n1,p,b.n1,w,dn1,mut dp))
+}
+
+fn GPT.backward(g: GPT, p: [f32], ids: [u64], time: u64, pred: Prediction) -> Vec<f32> {
+    let dp = zeros(p.len())
+    let dy = project_back(pred.last.y,p,g.head(),pred.logits,mut dp)
+    let dx = norm_back(pred.last,p,g.start(g.layers),g.width,dy,mut dp)
+    for k in 0..g.layers {
+        let i = g.layers-1-k
+        layer_back(pred.layers[i],g.block(i),p,time,mut dx,mut dp)
+    }
+    for r in 0..ids.len() {
+        add_scaled(mut dp,ids[r]*g.width,dx,r*g.width,g.width,1.0)
+    }
+    dp
+}
+
+fn objective(g: GPT, p: [f32], x: [u64], y: [u64], time: u64) -> f32 {
+    let pred = g.forward(p,x,time)
+    cross_entropy(mut pred.logits,y,g.vocab)
+}

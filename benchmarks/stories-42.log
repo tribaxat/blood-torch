@@ -1,0 +1,46 @@
+BloodTorch CPU size=small parameters=116544 seed=42 batch=16 context=128 train_tokens=532623 validation_tokens=8320
+step=0 validation=5.5540905
+step=1 train=5.559721 grad_norm=3.934689
+step=25 train=2.7171247 grad_norm=1.9106988
+step=50 train=2.2003746 grad_norm=0.6464239
+step=75 train=1.7632974 grad_norm=0.95976454
+step=100 train=1.3633766 grad_norm=1.4014142
+step=125 train=1.0348679 grad_norm=1.2708906
+step=150 train=0.8612036 grad_norm=1.3535136
+step=175 train=0.7584247 grad_norm=1.4109995
+step=200 train=0.6086163 grad_norm=1.1456757
+step=225 train=0.5357424 grad_norm=1.0669832
+step=250 train=0.469928 grad_norm=1.2571498
+step=275 train=0.4939887 grad_norm=0.9935383
+step=300 train=0.41943955 grad_norm=0.941445
+step=325 train=0.47137234 grad_norm=1.1271278
+step=350 train=0.40954968 grad_norm=0.92403215
+step=375 train=0.39683706 grad_norm=0.850451
+step=400 train=0.36846837 grad_norm=0.666176
+step=425 train=0.36378282 grad_norm=0.62053657
+step=450 train=0.40692982 grad_norm=0.99440426
+step=475 train=0.35990188 grad_norm=0.6240421
+step=500 train=0.36836004 grad_norm=0.53875846
+step=525 train=0.35240516 grad_norm=0.62446696
+step=550 train=0.35433576 grad_norm=0.6184246
+step=575 train=0.36374754 grad_norm=0.53124195
+step=600 train=0.34119448 grad_norm=0.75330526
+step=625 train=0.33353388 grad_norm=0.6201436
+step=650 train=0.3148099 grad_norm=0.4307226
+step=675 train=0.306781 grad_norm=0.5752845
+step=700 train=0.34423718 grad_norm=0.48528695
+step=725 train=0.33355364 grad_norm=0.7111658
+step=750 train=0.3068844 grad_norm=0.40439048
+step=775 train=0.3188011 grad_norm=0.5178824
+step=800 train=0.3415171 grad_norm=0.48442152
+step=825 train=0.30361596 grad_norm=0.48539516
+step=850 train=0.30172062 grad_norm=0.4282617
+step=875 train=0.29159215 grad_norm=0.3360957
+step=900 train=0.29490954 grad_norm=0.31396693
+step=925 train=0.30502808 grad_norm=0.3841737
+step=950 train=0.30619088 grad_norm=0.37203956
+step=975 train=0.2976236 grad_norm=0.48458362
+step=1000 train=0.29699862 grad_norm=0.36842757
+updates=1000 tokens=2048000 validation=0.2892934 checkpoint=runs\stories-42.bt reload=verified
+sample: Aora was a sleepy child. Ana had a white book and a brown key. Ida went to the bakery with Zoe helped. Then Clara came home. Clara put away the brown shell. Sam took the brown apple. Sam said thank you and went home.
+wall_seconds=184.5486772

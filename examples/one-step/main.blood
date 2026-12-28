@@ -1,0 +1,18 @@
+namespace demo
+
+pub fn main() fails { std.Malformed, std.sys.IoError } {
+    provide { std.sys.Host } {
+        let g = bloodtorch.model("small")?
+        let weights = g.init(42)
+        let optimizer = bloodtorch.AdamW.new(g.count())
+        let x: [u64; 4] = [256, 65, 66, 67]
+        let y: [u64; 4] = [65, 66, 67, 68]
+        let pred = g.forward(weights,x,4)
+        let before = bloodtorch.cross_entropy(mut pred.logits,y,g.vocab)
+        let grad = g.backward(weights,x,4,pred)
+        let norm = optimizer.update(mut weights,grad,0.0001)
+        let after = bloodtorch.objective(g,weights,x,y,4)
+        std.sys.Stdio.write_out("loss $before -> $after, gradient norm $norm\n")?
+        assert after < before
+    }
+}

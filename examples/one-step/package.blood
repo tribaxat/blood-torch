@@ -1,0 +1,5 @@
+Package {
+    name: "demo"
+    entry: "demo.main"
+    deps: [Dep { name: "bloodtorch", source: .Path { path: "../.." } }]
+}

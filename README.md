@@ -1,0 +1,101 @@
+# BloodTorch
+
+[![CPU tests](https://github.com/tribaxat/blood-torch/actions/workflows/cpu.yml/badge.svg)](https://github.com/tribaxat/blood-torch/actions/workflows/cpu.yml)
+[![License MIT](https://img.shields.io/badge/license-MIT-27785d)](LICENSE)
+[![Blood 0.0.25](https://img.shields.io/badge/Blood-0.0.25-a33143)](https://github.com/anomalyco/blood/releases/tag/v0.0.25)
+
+Train a byte-level GPT from scratch in [Blood](https://github.com/anomalyco/blood). BloodTorch includes an importable CPU library, a command-line trainer and a CUDA backend that generates PTX at runtime. The trainer needs **no Python, PyTorch or dataset download**.
+
+On one RTX 3090, the 116,544-parameter model processed **2.53 million training tokens/s** in the steady-state benchmark. A separate 1,000-update run took **0.829 s in the training loop** and **2.04 s for the complete command**. It reached 0.290 nats per token on held-out synthetic stories.
+
+[Quick start](#quick-start) · [Library example](#use-the-library) · [Benchmark report](GPU.md) · [Configuration](docs/configuration.md) · [Raw results](benchmarks/rtx3090)
+
+![Small GPT minibatch loss fell from 5.560 to 0.293 over 1,000 updates](docs/training.svg)
+
+The chart connects [12 logged training batches](benchmarks/gpu-stories-42.log). The validation set uses different stories drawn from the same templates. This measures how well the model learns a narrow distribution.
+
+## Quick start
+
+The tested platform is **Windows x64** with PowerShell 7, Visual Studio 2022 Build Tools or Visual Studio 2022 with the C++ desktop workload, and a Windows SDK. The bootstrap downloads pinned Blood and LLVM-MinGW archives, checks SHA-256 digests and extracts build tools into `.tools`. It leaves the system PATH unchanged.
+
+```powershell
+git clone https://github.com/tribaxat/blood-torch.git
+cd blood-torch
+pwsh -NoProfile -File bootstrap.ps1
+pwsh -NoProfile -File build.ps1
+.\bloodtorch.exe train small 5 smoke.bt 42
+.\bloodtorch.exe score smoke.bt
+```
+
+The build runs the test suite and a separate consumer program. The five-step CPU smoke test should give a validation loss near **4.14**. Choose a new filename on each run. The trainer refuses existing files.
+
+### Train on an NVIDIA GPU
+
+Install CUDA 13 with cuBLAS. Point `BLOODTORCH_CUDA` at the toolkit root. The code generator targets **sm_86** and has been tested on an RTX 3090. [GPU requirements and checks](GPU.md#gpu-setup) include the expected file layout.
+
+```powershell
+$env:BLOODTORCH_CUDA = $env:CUDA_PATH
+pwsh -NoProfile -File gpu/build.ps1
+pwsh -NoProfile -File gpu/run.ps1 check small
+pwsh -NoProfile -File gpu/run.ps1 train small 1000 stories.bt 42
+.\bloodtorch.exe eval stories.bt
+```
+
+For CPU training, use `.\bloodtorch.exe train small 1000 stories-cpu.bt 42`. Both backends save BT01 weights. The CPU evaluator reloads either file, scores the same 8,320 targets and generates a sample.
+
+### What the model learned
+
+The [1,000-step GPU run](benchmarks/gpu-stories-42.log) produced this sample after a fresh reload.
+
+> Ana was a curious child. Ana had a yellow drum and a red drum. Felix went to the bakery with Oscar. Owen liked the brown ring. Leo told a black book. Zoe was very happy.
+
+The model picked up sentence structure. It still switches characters and confuses objects. The example uses generated data and no pretrained weights.
+
+## RTX 3090 results
+
+Median milliseconds per full update, lower is faster. Each update trains on 16 sequences of 128 tokens in FP32. All implementations received identical initial weights and batches.
+
+| Model | Parameters | BloodTorch | Python eager | Python graph + fused AdamW | LibTorch graph |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Small | 116,544 | **0.811** | 8.608 | 1.097 | 1.078 |
+| Medium | 826,240 | **2.529** | 16.655 | 2.983 | 3.031 |
+| Large | 2,718,912 | **6.072** | 25.079 | 6.290 | 6.503 |
+
+Small processed **1.35×** as many tokens per second as graph-optimized Python and **10.61×** as many as eager Python. The graph comparison better isolates the cost of the training implementation. On large, the advantage over graph-optimized Python narrowed to about 4%. LibTorch Graphs achieved lower median validation loss on medium.
+
+These results cover one machine and one fixed workload. The [benchmark report](GPU.md) includes hardware, software, timing boundaries, loss comparisons, all 45 trials and instructions to rerun them. The optional Python and C++ programs in `verify/` serve only as comparison implementations.
+
+## Use the library
+
+The [one-step example](examples/one-step/main.blood) is a second package in the [workspace](workspace.blood). It imports `bloodtorch`, trains on the bytes of `ABCD` and checks that the loss on the same sequence decreases. Run it after building with `.\runs\one-step.exe`.
+
+```blood
+let g = bloodtorch.model("small")?
+let weights = g.init(42)
+let optimizer = bloodtorch.AdamW.new(g.count())
+let x: [u64; 4] = [256, 65, 66, 67]
+let y: [u64; 4] = [65, 66, 67, 68]
+let pred = g.forward(weights,x,4)
+let loss = bloodtorch.cross_entropy(mut pred.logits,y,g.vocab)
+let grad = g.backward(weights,x,4,pred)
+let norm = optimizer.update(mut weights,grad,0.0001)
+```
+
+See the [library guide](docs/library.md) for the manifest, tensor layout and checkpoint format. BloodTorch implements the gradients for this GPT architecture. General automatic differentiation, distributed training, mixed precision, optimizer resume and a custom-corpus CLI are outside the current version.
+
+## Inside the implementation
+
+| File | What to look for |
+| --- | --- |
+| [gpt.blood](gpt.blood) | Weight layout, residual blocks, tied readout and reverse pass |
+| [kernels.blood](kernels.blood) and [attention.blood](attention.blood) | CPU SIMD, layer norm, GELU, RoPE and masked attention |
+| [adamw.blood](adamw.blood) | Gradient clipping, bias correction and weight decay |
+| [stories.blood](stories.blood) | Generated corpus, duplicate exclusion and next-token batches |
+| [gpu/train.blood](gpu/train.blood) and [gpu/plan.blood](gpu/plan.blood) | Training graph, scratch memory, cuBLAS and graph replay |
+| [gpu/emit.blood](gpu/emit.blood) | Blood code that emits PTX for the NVIDIA driver |
+
+BloodTorch started as an experiment to train Um's base GPT in Blood. It is an independent, experimental project. Blood is pre-alpha, so the bootstrap pins the compiler. [Contributions](CONTRIBUTING.md) and [reproducible issue reports](https://github.com/tribaxat/blood-torch/issues) are welcome.
+
+## License
+
+[MIT](LICENSE). The Blood compiler, LLVM, NVIDIA libraries and optional PyTorch comparison dependencies retain their own licenses.

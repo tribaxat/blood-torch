@@ -1,0 +1,69 @@
+namespace bloodtorch
+
+// This small code generator specializes Blood's tensor operations for a
+// given width. NVIDIA's driver assembles the resulting PTX at startup.
+// One thread owns one scalar, or one lane of a row reduced by a warp.
+struct Kernel { body: str = "", regs: u64 = 0 }
+
+fn Kernel.line(mut k: Kernel, text: str) { k.body.push("  $text;\n") }
+
+fn Kernel.emit(mut k: Kernel, kind: str, op: str, args: str) -> str {
+    let name = "%$kind${k.regs}"
+    k.regs = k.regs+1
+    k.line("$op $name, $args")
+    name
+}
+
+fn Kernel.idx(mut k: Kernel, op: str, a: str, b: u64) -> str {
+    k.emit("r","$op","$a, $b")
+}
+
+fn Kernel.address(mut k: Kernel, at: u64, index: str) -> str {
+    let ptr = k.emit("d","mad.wide.u32","$index, 4, %base")
+    "[$ptr+${4*at}]"
+}
+
+fn Kernel.read(mut k: Kernel, at: u64, index: str) -> str {
+    let addr = k.address(at,index)
+    k.emit("f","ld.global.f32",addr)
+}
+
+fn Kernel.store(mut k: Kernel, at: u64, index: str, x: str) {
+    let addr = k.address(at,index)
+    k.line("st.global.f32 $addr, $x")
+}
+
+fn Kernel.sum_into(mut k: Kernel, at: u64, index: str, x: str) {
+    let addr = k.address(at,index)
+    k.line("red.global.add.f32 $addr, $x")
+}
+
+fn Kernel.mul(mut k: Kernel, a: str, b: str) -> str { k.emit("f","mul.f32","$a, $b") }
+fn Kernel.plus(mut k: Kernel, a: str, b: str) -> str { k.emit("f","add.f32","$a, $b") }
+fn Kernel.minus(mut k: Kernel, a: str, b: str) -> str { k.emit("f","sub.f32","$a, $b") }
+fn Kernel.mad(mut k: Kernel, a: str, b: str, c: str) -> str { k.emit("f","fma.rn.f32","$a, $b, $c") }
+fn Kernel.exp(mut k: Kernel, a: str) -> str {
+    let z = k.mul(a,"1.4426950408889634")
+    k.emit("f","ex2.approx.f32",z)
+}
+
+fn Kernel.warp(mut k: Kernel, value: str, op: str) -> str {
+    let v = value.clone()
+    for mask in [16u64,8,4,2,1] {
+        let peer = k.emit("f","shfl.sync.bfly.b32","$v, $mask, 31, 0xffffffff")
+        v = k.emit("f",op,"$v, $peer")
+    }
+    v
+}
+
+fn Kernel.sum(mut k: Kernel, v: str) -> str { k.warp(v,"add.f32") }
+
+fn Kernel.finish(k: Kernel, mut plan: Plan, threads: u64) {
+    let id = plan.kernels
+    let n = k.regs+1
+    plan.kernels = id+1
+    plan.commands.push(.Launch { id, threads })
+    plan.source.push(".visible .entry op$id() {\n.reg .u32 %i,%lane,%row,%r<$n>;\n.reg .u64 %base,%d<$n>;\n.reg .f32 %f<$n>;\n.reg .pred %skip,%p<$n>;\n")
+    plan.source.push("mov.u32 %i,%ctaid.x; mov.u32 %lane,%tid.x; mad.lo.u32 %i,%i,128,%lane; setp.ge.u32 %skip,%i,$threads; @%skip ret;\n")
+    plan.source.push("mov.u64 %base,workspace; and.b32 %lane,%i,31; shr.u32 %row,%i,5;\n${k.body}ret;\n}\n")
+}

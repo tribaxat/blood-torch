@@ -1,0 +1,57 @@
+namespace bloodtorch
+
+// Windows x64 CUDA driver and cuBLAS ABI. Device pointers stay on the GPU.
+extern service Cuda {
+    fn init(flags: u32) -> i32 = "cuInit"
+    fn name(@ptr mut dst: [u8], size: i32, device: i32) -> i32 = "cuDeviceGetName"
+    fn retain(@ptr mut ctx: [u64], device: i32) -> i32 = "cuDevicePrimaryCtxRetain"
+    fn current(ctx: u64) -> i32 = "cuCtxSetCurrent"
+    fn release(device: i32) -> i32 = "cuDevicePrimaryCtxRelease_v2"
+    fn upload(dst: u64, @ptr src: [f32], size: u64) -> i32 = "cuMemcpyHtoD_v2"
+    fn download(@ptr mut dst: [f32], src: u64, size: u64) -> i32 = "cuMemcpyDtoH_v2"
+    fn clear(dst: u64, value: u32, count: u64, stream: u64) -> i32 = "cuMemsetD32Async"
+    fn load(@ptr mut handle: [u64], @ptr image: [u8]) -> i32 = "cuModuleLoadData"
+    fn global_addr(@ptr mut dst: [u64], size: u64, handle: u64, @ptr symbol: [u8]) -> i32 = "cuModuleGetGlobal_v2"
+    fn unload(handle: u64) -> i32 = "cuModuleUnload"
+    fn kernel(@ptr mut dst: [u64], handle: u64, @ptr name: [u8]) -> i32 = "cuModuleGetFunction"
+    fn launch(kernel: u64, gx: u32, gy: u32, gz: u32, bx: u32, by: u32, bz: u32, shared: u32, stream: u64, args: u64, extra: u64) -> i32 = "cuLaunchKernel"
+    fn stream(@ptr mut dst: [u64], flags: u32) -> i32 = "cuStreamCreate"
+    fn sync(stream: u64) -> i32 = "cuStreamSynchronize"
+    fn close(stream: u64) -> i32 = "cuStreamDestroy_v2"
+    fn begin(stream: u64, mode: i32) -> i32 = "cuStreamBeginCapture_v2"
+    fn end(stream: u64, @ptr mut dst: [u64]) -> i32 = "cuStreamEndCapture"
+    fn instantiate(@ptr mut dst: [u64], graph: u64, flags: u64) -> i32 = "cuGraphInstantiateWithFlags"
+    fn replay(exec: u64, stream: u64) -> i32 = "cuGraphLaunch"
+    fn destroy(graph: u64) -> i32 = "cuGraphDestroy"
+    fn drop_exec(exec: u64) -> i32 = "cuGraphExecDestroy"
+    fn blas(@ptr mut dst: [u64]) -> i32 = "cublasCreate_v2"
+    fn set_stream(handle: u64, stream: u64) -> i32 = "cublasSetStream_v2"
+    fn drop_blas(handle: u64) -> i32 = "cublasDestroy_v2"
+    fn gemm(handle: u64, ta: i32, tb: i32, m: i32, n: i32, k: i32, @ptr alpha: [f32], a: u64, lda: i32, b: u64, ldb: i32, @ptr beta: [f32], c: u64, ldc: i32) -> i32 = "cublasSgemm_v2"
+    fn batched(handle: u64, ta: i32, tb: i32, m: i32, n: i32, k: i32, @ptr alpha: [f32], a: u64, lda: i32, sa: i64, b: u64, ldb: i32, sb: i64, @ptr beta: [f32], c: u64, ldc: i32, sc: i64, batch: i32) -> i32 = "cublasSgemmStridedBatched"
+}
+
+fn check(code: i32, op: str) needs { std.sys.Stdio } fails { std.Malformed } {
+    if code != 0 {
+        std.sys.Stdio.eprintln("$op failed with status $code")
+        fail std.Malformed { at: 0 }
+    }
+}
+
+fn zstr(text: str) -> Vec<u8> {
+    let buf = std.bytes.of_str(text)
+    buf.push(0)
+    buf
+}
+
+fn device_name() -> str needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    check(Cuda.init(0),"cuInit")?
+    let buf = Vec.filled<u8>(256,0)
+    check(Cuda.name(mut buf,256,0),"device")?
+    let end = 0
+    for i in 0..256 {
+        if buf[i] == 0 { break }
+        end = i+1
+    }
+    std.text.from_utf8_slice(buf[0..end])?
+}

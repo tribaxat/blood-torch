@@ -1,0 +1,132 @@
+namespace bloodtorch
+
+// Rows are contiguous. Every inner product in the model is a multiple of 8.
+fn zeros(n: u64) -> Vec<f32> { Vec.filled<f32>(n, 0.0) }
+
+@inline
+fn dot(x: [f32], i: u64, y: [f32], j: u64, n: u64) -> f32 {
+    let acc = std.simd.f32x8.splat(0.0)
+    for k in 0..(n/8) {
+        let a = std.simd.f32x8.load_slice(x, i+k*8)
+        let b = std.simd.f32x8.load_slice(y, j+k*8)
+        acc = std.simd.f32x8.fma(a,b,acc)
+    }
+    std.simd.f32x8.reduce_add(acc)
+}
+
+@inline
+fn add_scaled(mut y: [f32], j: u64, x: [f32], i: u64, n: u64, scale: f32) {
+    let a = std.simd.f32x8.splat(scale)
+    for k in 0..(n/8) {
+        let b = std.simd.f32x8.load_slice(x, i+k*8)
+        let c = std.simd.f32x8.load_slice(y, j+k*8)
+        std.simd.f32x8.store_slice(std.simd.f32x8.fma(a,b,c), mut y, j+k*8)
+    }
+}
+
+@derive(Copy)
+struct Dense { offset: u64, inputs: u64, outputs: u64, bias: bool = true }
+
+fn project(x: [f32], p: [f32], d: Dense) -> Vec<f32> {
+    let n = d.inputs
+    let m = d.outputs
+    let rows = x.len()/n
+    let y = zeros(rows*m)
+    for r in 0..rows {
+        for j in 0..m {
+            let bias: f32 = if d.bias { p[d.offset+m*n+j] } else { 0.0 }
+            y[r*m+j] = bias + dot(x,r*n,p,d.offset+j*n,n)
+        }
+    }
+    y
+}
+
+// Accumulate parameter gradients so tied weights receive both contributions.
+fn project_back(x: [f32], p: [f32], d: Dense, dy: [f32], mut dp: [f32]) -> Vec<f32> {
+    let n = d.inputs
+    let m = d.outputs
+    let dx = zeros(x.len())
+    for r in 0..(x.len()/n) {
+        for j in 0..m {
+            let g = dy[r*m+j]
+            let w = d.offset+j*n
+            if d.bias {
+                let b = d.offset+m*n+j
+                dp[b] = dp[b]+g
+            }
+            add_scaled(mut dx,r*n,p,w,n,g)
+            add_scaled(mut dp,w,x,r*n,n,g)
+        }
+    }
+    dx
+}
+
+struct Norm { y: Vec<f32>, unit: Vec<f32>, inv: Vec<f32> }
+
+fn normalize(x: [f32], p: [f32], base: u64, n: u64) -> Norm {
+    let y = zeros(x.len())
+    let unit = zeros(x.len())
+    let inv = zeros(x.len()/n)
+    for r in 0..inv.len() {
+        let mean: f32 = 0.0
+        for j in 0..n { mean = mean + x[r*n+j] }
+        mean = mean / n.to_f32()
+        let variance: f32 = 0.0
+        for j in 0..n {
+            let a = x[r*n+j]-mean
+            variance = variance + a*a
+        }
+        inv[r] = 1.0/std.f32.sqrt(variance/n.to_f32()+0.00001)
+        for j in 0..n {
+            let i = r*n+j
+            unit[i] = (x[i]-mean)*inv[r]
+            y[i] = unit[i]*p[base+j]+p[base+n+j]
+        }
+    }
+    Norm { y, unit, inv }
+}
+
+fn norm_back(cache: Norm, p: [f32], base: u64, n: u64, dy: [f32], mut dp: [f32]) -> Vec<f32> {
+    let dx = zeros(dy.len())
+    for r in 0..cache.inv.len() {
+        let sum: f32 = 0.0
+        let corr: f32 = 0.0
+        for j in 0..n {
+            let i = r*n+j
+            dp[base+j] = dp[base+j] + dy[i]*cache.unit[i]
+            dp[base+n+j] = dp[base+n+j] + dy[i]
+            dx[i] = dy[i]*p[base+j]
+            sum = sum + dx[i]
+            corr = corr + dx[i]*cache.unit[i]
+        }
+        for j in 0..n {
+            let i = r*n+j
+            dx[i] = cache.inv[r]*(dx[i]-(sum+cache.unit[i]*corr)/n.to_f32())
+        }
+    }
+    dx
+}
+
+fn gelu(x: [f32], mut slope: [f32]) -> Vec<f32> {
+    let y = zeros(x.len())
+    for i in 0..x.len() {
+        let v = x[i]
+        let cdf: f32 = 0.5*(1.0+std.f32.erf(v*0.70710678118))
+        y[i] = v*cdf
+        slope[i] = cdf + v*0.3989422804*std.f32.exp(-0.5*v*v)
+    }
+    y
+}
+
+// Overwrite scores with probabilities and return log-sum-exp.
+fn softmax(mut x: [f32], start: u64, n: u64) -> f32 {
+    let peak = x[start]
+    for i in start..(start+n) { peak = std.f32.max(peak,x[i]) }
+    let sum: f32 = 0.0
+    for i in start..(start+n) {
+        x[i] = std.f32.exp(x[i]-peak)
+        sum = sum+x[i]
+    }
+    for i in start..(start+n) { x[i] = x[i]/sum }
+    peak+std.f32.ln(sum)
+}

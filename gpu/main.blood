@@ -1,0 +1,93 @@
+namespace bloodtorch
+
+// Benchmark format is the BT01 starting checkpoint followed by 525 packed
+// training inputs. The same host buffers feed both programs in the same order.
+fn fixture(g: GPT, p: [f32], inputs: Vec<Vec<f32>>, path: str)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(encode(g,p))
+    for row in inputs {
+        for v in row { bytes.push_u32_le(v.to_bits()) }
+    }
+    std.sys.Fs.write(path,std.bytes.Bytes.into_vec(move bytes))?
+}
+
+fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    if args.len() < 2 {
+        std.sys.Stdio.write_out("bloodtorch-gpu check SIZE | train SIZE STEPS NEW.bt [SEED] | bench SIZE NEW.bt NEW.bin\n")?
+        return
+    }
+    let test_only = args[0] == "check" && args.len() == 2
+    let bench = args[0] == "bench" && args.len() == 4
+    let training = args[0] == "train" && (args.len() == 4 || args.len() == 5)
+    if !test_only && !bench && !training { fail std.Malformed { at: 0 } }
+    let g = model(args[1])?
+    let steps: u64 = if test_only { 1 } else if bench { 525 } else { std.num.parse_u64(args[2]) ?? 0 }
+    let seed: u64 = if args.len() == 5 { std.num.parse_u64(args[4]) ?? 0 } else { 42 }
+    if steps == 0 || steps > 1000000 || seed == 0 || seed >= 2147483647 { fail std.Malformed { at: 2 } }
+    let path = if test_only { "" } else if bench { args[2].clone() } else { args[3].clone() }
+    if (!test_only && std.sys.Fs.exists(path)?) || (bench && (path == args[3] || std.sys.Fs.exists(args[3])?)) {
+        std.sys.Stdio.eprintln("Choose distinct new output paths.")
+        fail std.Malformed { at: 2 }
+    }
+    let name = device_name()?
+    std.sys.Stdio.write_out("BloodTorch device=$name size=${args[1]} parameters=${g.count()} batch=16 context=128 fp32 seed=$seed\n")?
+    let seen = Map.new<str,bool>()
+    let valid = corpus(mut seen,38179,32)
+    let train = corpus(mut seen,51037,2048)
+    let p = g.init(seed)
+    let rng = Random { state: seed }
+    let plan = Plan { commands: Vec.new<Command>() }
+    let buf = training_graph(mut plan,g)
+    std.sys.Stdio.write_out("workspace_bytes=${plan.slots*4} generated_kernels=${plan.kernels}\n")?
+    let d = prepare(plan)?
+    d.put(0,p)?
+    d.put(buf.table,rope_table())?
+    let v = zeros(1)
+    if test_only {
+        let b = batch(train,mut rng)
+        d.put(buf.input,input_row(b,1))?
+        d.step()?
+        d.get(buf.loss,mut v)?
+        verify_step(d,buf,g,p,b,v[0])?
+        d.close()?
+        return
+    }
+    let inputs = Vec.new<Vec<f32>>()
+    if bench {
+        for i in 1..=steps { inputs.push(input_row(batch(train,mut rng),i)) }
+        fixture(g,p,inputs,args[3])?
+    }
+    let timer = std.time.Timer.start()
+    let window = std.time.Timer.start()
+    for step in 1..=steps {
+        if bench {
+            if step > 25 && (step-26)%100 == 0 { window = std.time.Timer.start() }
+            d.put(buf.input,inputs[step-1])?
+        } else {
+            d.put(buf.input,input_row(batch(train,mut rng),step))?
+        }
+        d.step()?
+        d.get(buf.loss,mut v)?
+        if !std.f32.is_finite(v[0]) { fail std.Malformed { at: step } }
+        if bench && step > 25 && (step-25)%100 == 0 {
+            let ms = window.elapsed_ns().to_f64()/100000000.0
+            std.sys.Stdio.write_out("step=$step loss=${v[0]} ms_per_step=$ms\n")?
+        } else if step == 1 || step == 25 || (!bench && (step%100 == 0 || step == steps)) {
+            std.sys.Stdio.write_out("step=$step loss=${v[0]}\n")?
+        }
+    }
+    let elapsed = timer.elapsed_ns().to_f64()/1000000.0
+    d.get(0,mut p)?
+    d.close()?
+    let score = evaluate(g,p,valid)
+    if !std.f32.is_finite(score) { fail std.Malformed { at: 0 } }
+    std.sys.Fs.write(path,encode(g,p))?
+    let saved = decode(std.sys.Fs.read(path)?)?
+    if max_diff(saved.p,p) != 0.0 { fail std.Malformed { at: 0 } }
+    std.sys.Stdio.write_out("training_ms=$elapsed updates=$steps tokens=${steps*N} validation=$score checkpoint=$path\n")?
+}
+
+pub fn main() fails { std.Malformed, std.sys.IoError } {
+    provide { std.sys.Host, Cuda } { gpu(std.os.args())? }
+}

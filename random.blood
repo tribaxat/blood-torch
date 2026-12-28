@@ -1,0 +1,23 @@
+namespace bloodtorch
+
+// Park-Miller generator. Each caller owns a reproducible local state.
+@derive(Copy)
+struct Random { state: u64 }
+
+fn Random.draw(mut rng: Random, limit: u64) -> u64 {
+    rng.state = (rng.state*48271)%2147483647
+    rng.state%limit
+}
+
+fn Random.uniform(mut rng: Random) -> f32 {
+    rng.draw(2147483647).to_f32()/2147483647.0
+}
+
+fn normal(mut p: [f32], offset: u64, count: u64, sd: f32, mut rng: Random) {
+    for j in 0..(count/2) {
+        let radius = sd*std.f32.sqrt(-2.0*std.f32.ln(rng.uniform()))
+        let theta = std.f32.TAU*rng.uniform()
+        p[offset+j*2] = radius*std.f32.sin(theta)
+        p[offset+j*2+1] = radius*std.f32.cos(theta)
+    }
+}

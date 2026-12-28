@@ -1,0 +1,9 @@
+BloodTorch CPU size=small parameters=116544 seed=73 batch=16 context=128 train_tokens=532623 validation_tokens=8320
+step=0 validation=5.500301
+step=1 train=5.508619 grad_norm=4.855439
+step=25 train=2.8290632 grad_norm=1.3202271
+step=50 train=2.273969 grad_norm=0.82701653
+step=75 train=1.8529619 grad_norm=0.97630847
+step=100 train=1.5059129 grad_norm=1.0201455
+updates=100 tokens=204800 validation=1.4844289 checkpoint=runs\stories-73.bt reload=verified
+sample: Clla braw cuy. Oweit tok to pike. ?ugoee. Owhit hara the. Theren whom the ras a blbllhome to the woom a brar hike hame how pud rack a da a ghen coromfy chin with Noome. Thek hi a way wit haf. Ito went to blik sthe annn with Then Veom toom t

@@ -1,0 +1,79 @@
+namespace bloodtorch
+
+// Adjacent pairs rotate inside each 32-channel head. In reverse mode
+// the inverse rotation is the transpose of the forward transform.
+fn rotate(mut qkv: [f32], width: u64, time: u64, inverse: bool) {
+    let table = zeros(time*32)
+    for t in 0..time {
+        for j in 0..16 {
+            let angle = t.to_f32()/std.f32.pow(10000.0,j.to_f32()/16.0)
+            table[t*32+2*j] = std.f32.cos(angle)
+            table[t*32+2*j+1] = std.f32.sin(if inverse { -angle } else { angle })
+        }
+    }
+    for r in 0..(qkv.len()/(3*width)) {
+        for j in 0..width {
+            let pos = (r%time)*32 + (2*j)%32
+            let c = table[pos]
+            let s = table[pos+1]
+            let i = r*3*width + 2*j
+            let a = qkv[i]
+            let b = qkv[i+1]
+            qkv[i] = a*c-b*s
+            qkv[i+1] = a*s+b*c
+        }
+    }
+}
+
+struct Attention { qkv: Vec<f32>, probs: Vec<f32>, y: Vec<f32> }
+
+fn attention(move qkv: Vec<f32>, w: u64, time: u64) -> Attention {
+    rotate(mut qkv,w,time,false)
+    let rows = qkv.len()/(3*w)
+    let heads = w/32
+    let probs = zeros(rows*heads*time)
+    let y = zeros(rows*w)
+    let scale: f32 = 1.0/std.f32.sqrt(32.0)
+    for r in 0..rows {
+        let t = r%time
+        for h in 0..heads {
+            let q = r*3*w + h*32
+            let start = (r*heads+h)*time
+            for j in 0..=t {
+                let k = (r-t+j)*3*w + w + h*32
+                probs[start+j] = dot(qkv,q,qkv,k,32)*scale
+            }
+            let _ = softmax(mut probs,start,t+1)
+            for j in 0..=t {
+                let v = (r-t+j)*3*w + 2*w + h*32
+                add_scaled(mut y,r*w+h*32,qkv,v,32,probs[start+j])
+            }
+        }
+    }
+    Attention { qkv, probs, y }
+}
+
+fn attention_back(a: Attention, w: u64, time: u64, dy: [f32]) -> Vec<f32> {
+    let dx = zeros(a.qkv.len())
+    let scale: f32 = 1.0/std.f32.sqrt(32.0)
+    let heads = w/32
+    for r in 0..(dy.len()/w) {
+        let t = r%time
+        for h in 0..heads {
+            let q = r*3*w+h*32
+            let o = r*w+h*32
+            // sum(p_j * dp_j) equals dot(dy, weighted values).
+            let mean = dot(dy,o,a.y,o,32)
+            for j in 0..=t {
+                let k = (r-t+j)*3*w+w+h*32
+                let prob = a.probs[(r*heads+h)*time+j]
+                let ds = scale*prob*(dot(dy,o,a.qkv,k+w,32)-mean)
+                add_scaled(mut dx,k+w,dy,o,32,prob)
+                add_scaled(mut dx,q,a.qkv,k,32,ds)
+                add_scaled(mut dx,k,a.qkv,q,32,ds)
+            }
+        }
+    }
+    rotate(mut dx,w,time,true)
+    dx
+}

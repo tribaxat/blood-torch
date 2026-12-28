@@ -1,0 +1,26 @@
+name: CPU
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned local tools
+        run: ./bootstrap.ps1
+      - name: Test and build library example and trainer
+        run: ./build.ps1
+      - name: Train and reload a checkpoint
+        run: |
+          ./bloodtorch.exe train small 5 smoke.bt 42
+          if ($LASTEXITCODE) { throw 'Training failed' }
+          $score = ./bloodtorch.exe score smoke.bt
+          if ($LASTEXITCODE -or $score -notmatch '^validation=([0-9.]+)$' -or [double]$Matches[1] -ge 5.0) {
+            throw "Unexpected validation loss $score"
+          }
+          Write-Output $score

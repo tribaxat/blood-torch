@@ -1,0 +1,33 @@
+namespace bloodtorch
+
+// Only the optional reference check builds this entry point.
+fn append_floats(mut dest: std.bytes.Bytes, values: [f32]) {
+    for x in values { dest.push_u32_le(x.to_bits()) }
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        for i in 1..=3 {
+            let depth = 2*i
+            let g = GPT { layers: depth, width: 64*i }
+            let p = g.init(314159)
+            let x = Vec.new<u64>()
+            let y = Vec.new<u64>()
+            for j in 0..256 {
+                x.push((j*17+256)%257)
+                y.push((j*17+273)%257)
+            }
+            let pred = g.forward(p,x,128)
+            let dest = std.bytes.Bytes.new()
+            append_floats(mut dest,p)
+            for id in x { dest.push_u32_le(id.to_f32().to_bits()) }
+            for id in y { dest.push_u32_le(id.to_f32().to_bits()) }
+            append_floats(mut dest,pred.logits)
+            let loss = cross_entropy(mut pred.logits,y,257)
+            dest.push_u32_le(loss.to_bits())
+            let grad = g.backward(p,x,128,pred)
+            append_floats(mut dest,grad)
+            std.sys.Fs.write("case$depth.bin",std.bytes.Bytes.into_vec(move dest))?
+        }
+    }
+}

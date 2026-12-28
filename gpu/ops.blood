@@ -1,0 +1,204 @@
+namespace bloodtorch
+
+// N = 16 batches x 128 positions. Projections have row-major [out,in] weights.
+const N: u64 = 2048
+fn dense(mut plan: Plan, x: u64, d: Dense, residual: u64) -> u64 {
+    let y = plan.reserve(N*d.outputs)
+    plan.mm(Matmul { a: x, b: d.offset, c: y, m: N, n: d.outputs, k: d.inputs, tb: true })
+    if d.bias {
+        let op = Kernel {}
+        let j = op.idx("rem.u32","%i",d.outputs)
+        let a = op.read(y,"%i")
+        let b = op.read(d.offset+d.outputs*d.inputs,j)
+        let value = op.plus(a,b)
+        if residual != 0 {
+            let skip = op.read(residual,"%i")
+            value = op.plus(value,skip)
+        }
+        op.store(y,"%i",value)
+        op.finish(mut plan,N*d.outputs)
+    }
+    y
+}
+
+fn dense_back(mut plan: Plan, x: u64, d: Dense, dy: u64, dp: u64) -> u64 {
+    let dx = plan.reserve(N*d.inputs)
+    plan.mm(Matmul { a: dy, b: d.offset, c: dx, m: N, n: d.inputs, k: d.outputs })
+    plan.mm(Matmul { a: dy, b: x, c: dp+d.offset, m: d.outputs, n: d.inputs, k: N, ta: true })
+    if d.bias {
+        let op = Kernel {}
+        let j = op.idx("rem.u32","%i",d.outputs)
+        let g = op.read(dy,"%i")
+        op.sum_into(dp+d.offset+d.inputs*d.outputs,j,g)
+        op.finish(mut plan,N*d.outputs)
+    }
+    dx
+}
+
+fn embedding(mut plan: Plan, w: u64, ids: u64, x: u64, dp: u64, backward: bool) {
+    let op = Kernel {}
+    let row = op.idx("div.u32","%i",w)
+    let col = op.idx("rem.u32","%i",w)
+    let tok = op.read(ids,row)
+    let word = op.emit("r","cvt.rzi.u32.f32",tok)
+    let pos = op.emit("r","mad.lo.u32","$word, $w, $col")
+    if backward {
+        let g = op.read(x,"%i")
+        op.sum_into(dp,pos,g)
+    } else {
+        let a = op.read(0,pos)
+        op.store(x,"%i",a)
+    }
+    op.finish(mut plan,N*w)
+}
+
+// One warp normalizes one token. Recompute the small row statistics for
+// backward to avoid writing the standardized activations to global memory.
+fn layer_norm(mut plan: Plan, x: u64, w: u64, base: u64, dy: u64, dp: u64, skip: u64) -> u64 {
+    let dst = plan.reserve(N*w)
+    let op = Kernel {}
+    let i = op.emit("r","mad.lo.u32","%row, $w, %lane")
+    let sum = "0.0"
+    let xs = Vec.new<str>()
+    for j in 0..(w/32) {
+        let v = op.read(x+j*32,i)
+        sum = op.plus(sum,v)
+        xs.push(move v)
+    }
+    let total = op.sum(sum)
+    let mean = op.emit("f","div.rn.f32","$total, $w.0")
+    let sq = "0.0"
+    let centered = Vec.new<str>()
+    for v in xs {
+        let c = op.minus(v,mean)
+        sq = op.mad(c,c,sq)
+        centered.push(move c)
+    }
+    let squares = op.sum(sq)
+    let variance = op.emit("f","div.rn.f32","$squares, $w.0")
+    let stabilized = op.plus(variance,"0.00001")
+    let inv = op.emit("f","rsqrt.approx.f32",stabilized)
+    let units = Vec.new<str>()
+    let grads = Vec.new<str>()
+    let dsum = "0.0"
+    let corr = "0.0"
+    for j in 0..(w/32) {
+        let offset = j*32
+        let u = op.mul(centered[j],inv)
+        let weight = op.read(base+offset,"%lane")
+        if dy == 0 {
+            let bias = op.read(base+w+offset,"%lane")
+            let v = op.mad(u,weight,bias)
+            op.store(dst+offset,i,v)
+        } else {
+            let g = op.read(dy+offset,i)
+            let dw = op.mul(g,u)
+            op.sum_into(dp+base+offset,"%lane",dw)
+            op.sum_into(dp+base+w+offset,"%lane",g)
+            let dh = op.mul(g,weight)
+            dsum = op.plus(dsum,dh)
+            corr = op.mad(dh,u,corr)
+            units.push(move u)
+            grads.push(move dh)
+        }
+    }
+    if dy != 0 {
+        let s = op.sum(dsum)
+        let c = op.sum(corr)
+        for j in 0..(w/32) {
+            let z = op.mad(units[j],c,s)
+            let avg = op.emit("f","div.rn.f32","$z, $w.0")
+            let delta = op.minus(grads[j],avg)
+            let value = op.mul(delta,inv)
+            if skip != 0 {
+                let res = op.read(skip+j*32,i)
+                value = op.plus(value,res)
+            }
+            op.store(dst+j*32,i,value)
+        }
+    }
+    op.finish(mut plan,N*32)
+    dst
+}
+
+// Normal CDF via a five-term polynomial in 1/(1+0.2316419*abs(x)).
+fn activation(mut plan: Plan, x: u64, slope: u64, count: u64) -> u64 {
+    let y = plan.reserve(count)
+    let op = Kernel {}
+    let a = op.read(x,"%i")
+    let ab = op.emit("f","abs.f32",a)
+    let den = op.mad(ab,"0.2316419","1.0")
+    let t = op.emit("f","rcp.rn.f32",den)
+    let poly = "1.330274429"
+    for coeff in ["-1.821255978","1.781477937","-0.356563782","0.319381530"] {
+        poly = op.mad(poly,t,coeff)
+    }
+    let aa = op.mul(a,a)
+    let neg = op.mul(aa,"-0.5")
+    let e = op.exp(neg)
+    let pdf = op.mul(e,"0.3989422804")
+    let factor = op.mul(t,poly)
+    let tail = op.mul(factor,pdf)
+    let high = op.minus("1.0",tail)
+    let sign = op.emit("p","setp.ge.f32","$a, 0.0")
+    let cdf = op.emit("f","selp.f32","$high, $tail, $sign")
+    let v = op.mul(a,cdf)
+    let deriv = op.mad(a,pdf,cdf)
+    op.store(y,"%i",v)
+    op.store(slope,"%i",deriv)
+    op.finish(mut plan,count)
+    y
+}
+
+fn times_in_place(mut plan: Plan, x: u64, y: u64, count: u64) {
+    let op = Kernel {}
+    let a = op.read(x,"%i")
+    let b = op.read(y,"%i")
+    let out = op.mul(a,b)
+    op.store(x,"%i",out)
+    op.finish(mut plan,count)
+}
+
+fn optimize(mut plan: Plan, count: u64, dp: u64, coeff: u64, norm: u64) {
+    let m = plan.reserve(count)
+    let v = plan.reserve(count)
+    plan.clear(norm,1)
+    let red = Kernel {}
+    let grad = red.read(dp,"%i")
+    let sq = red.mul(grad,grad)
+    let total = red.sum(sq)
+    red.line("setp.ne.u32 %skip, %lane, 0")
+    red.line("@%skip ret")
+    red.sum_into(norm,"0",total)
+    red.finish(mut plan,count)
+
+    let op = Kernel {}
+    let ss = op.read(norm,"0")
+    let len = op.emit("f","sqrt.rn.f32",ss)
+    let den = op.plus(len,"0.000001")
+    let inv = op.emit("f","rcp.rn.f32",den)
+    let clip = op.emit("f","min.f32","$inv, 1.0")
+    let raw = op.read(dp,"%i")
+    let g = op.mul(raw,clip)
+    let gg = op.mul(g,g)
+    let oldm = op.read(m,"%i")
+    let oldv = op.read(v,"%i")
+    let mm = op.mul(oldm,"0.9")
+    let vv = op.mul(oldv,"0.95")
+    let first = op.mad(g,"0.1",mm)
+    let second = op.mad(gg,"0.05",vv)
+    op.store(m,"%i",first)
+    op.store(v,"%i",second)
+    let mc = op.read(coeff,"0")
+    let vc = op.read(coeff+1,"0")
+    let mh = op.mul(first,mc)
+    let vh = op.mul(second,vc)
+    let root = op.emit("f","sqrt.rn.f32",vh)
+    let eps = op.plus(root,"0.00000001")
+    let delta = op.emit("f","div.rn.f32","$mh, $eps")
+    let weight = op.read(0,"%i")
+    let decayed = op.mul(weight,"0.99985")
+    let updated = op.mad(delta,"-0.003",decayed)
+    op.store(0,"%i",updated)
+    op.finish(mut plan,count)
+}

@@ -1,0 +1,74 @@
+namespace bloodtorch
+
+fn model(size: str) -> GPT fails { std.Malformed } {
+    if size == "small" { return GPT { layers: 2, width: 64 } }
+    if size == "medium" { return GPT { layers: 4, width: 128 } }
+    if size == "large" { return GPT { layers: 6, width: 192 } }
+    fail std.Malformed { at: 0 }
+}
+
+// Inference weights only. "BT01", layer count, width, then little-endian floats.
+fn encode(g: GPT, p: [f32]) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.with_capacity(12+p.len()*4)
+    bytes.push_str("BT01")
+    bytes.push_u32_le(g.layers.to_u32())
+    bytes.push_u32_le(g.width.to_u32())
+    for x in p { bytes.push_u32_le(x.to_bits()) }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+struct Weights { g: GPT, p: Vec<f32> }
+
+fn decode(bytes: [u8]) -> Weights fails { std.Malformed } {
+    let reader = std.bytes.Reader.new(bytes)
+    let magic = reader.u32_le() ?? 0
+    let depth = reader.u32_le() ?? 0
+    let width = reader.u32_le() ?? 0
+    if magic != 0x31305442 || (depth != 2 && depth != 4 && depth != 6) || width != depth*32 {
+        fail std.Malformed { at: 0 }
+    }
+    let g = GPT { layers: depth.to_u64(), width: width.to_u64() }
+    if bytes.len() != 12+g.count()*4 { fail std.Malformed { at: bytes.len() } }
+    let p = zeros(g.count())
+    for i in 0..p.len() {
+        p[i] = std.f32.from_bits(reader.u32_le() ?? 0)
+        if !std.f32.is_finite(p[i]) { fail std.Malformed { at: 12+4*i } }
+    }
+    Weights { g, p }
+}
+
+fn evaluate(g: GPT, p: [f32], ids: [u64]) -> f32 {
+    let total: f64 = 0.0
+    let rows = (ids.len()-1)/128
+    for i in 0..rows {
+        let start = i*128
+        let loss = objective(g,p,ids[start..(start+128)],ids[(start+1)..(start+129)],128)
+        total = total+loss.to_f64()
+    }
+    (total/rows.to_f64()).to_f32()
+}
+
+fn sample(g: GPT, p: [f32], seed: u64) -> str {
+    let rng = Random { state: seed }
+    let ids = Vec.new<u64>()
+    ids.push(256)
+    let text = std.bytes.Bytes.new()
+    for i in 0..240 {
+        let n = if i < 128 { i+1 } else { 128 }
+        let pred = g.forward(p,ids[(i+1-n)..(i+1)],n)
+        let start = (n-1)*g.vocab
+        for j in start..pred.logits.len() { pred.logits[j] = pred.logits[j]/0.8 }
+        let _ = softmax(mut pred.logits,start,g.vocab)
+        let target = rng.uniform()
+        let tok: u64 = 0
+        loop {
+            if target <= pred.logits[start+tok] || tok == 256 { break }
+            target = target-pred.logits[start+tok]
+            tok = tok+1
+        }
+        if tok == 256 { break }
+        ids.push(tok)
+        text.push_byte(if tok >= 32 && tok <= 126 { tok.to_u8() } else { 63 })
+    }
+    text.to_str() ?? ""
+}

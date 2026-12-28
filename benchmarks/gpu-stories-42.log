@@ -1,0 +1,18 @@
+BloodTorch device=NVIDIA GeForce RTX 3090 size=small parameters=116544 batch=16 context=128 fp32 seed=42
+workspace_bytes=56448768 generated_kernels=47
+step=1 loss=5.559725
+step=25 loss=2.717624
+step=100 loss=1.364841
+step=200 loss=0.6184325
+step=300 loss=0.4368206
+step=400 loss=0.37727022
+step=500 loss=0.37238306
+step=600 loss=0.34176284
+step=700 loss=0.34252265
+step=800 loss=0.3195392
+step=900 loss=0.29898146
+step=1000 loss=0.29326478
+training_ms=829.2634 updates=1000 tokens=2048000 validation=0.29032513 checkpoint=runs\gpu-stories-42.bt
+wall_seconds=2.0355291
+reloaded validation=0.29032513
+sample: Ana was a curious child. Ana had a yellow drum and a red drum. Felix went to the bakery with Oscar. Owen liked the brown ring. Leo told a black book. Zoe was very happy.

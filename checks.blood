@@ -1,0 +1,115 @@
+namespace bloodtorch
+
+priv fn near(a: f32, b: f32, tol: f32) -> bool { std.f32.abs(a-b) < tol }
+
+test "Um small has tied embeddings and two 64 wide blocks" {
+    let g = GPT { layers: 2, width: 64 }
+    assert g.count() == 116544
+    let b = g.block(1)
+    assert b.down.offset+257*64 == g.start(2)
+}
+
+test "attention excludes future tokens and adjacent batches" {
+    let g = GPT { layers: 2, width: 64 }
+    let p = g.init(314)
+    let a = g.forward(p,[256,4,7,10,11,13],3)
+    let b = g.forward(p,[256,4,8,10,11,13],3)
+    for r in 0..6 {
+        if r != 2 {
+            for j in 0..257 { assert a.logits[r*257+j] == b.logits[r*257+j] }
+        }
+    }
+    assert a.logits[2*257] != b.logits[2*257]
+}
+
+test "central differences through both residual branches and the tied table" {
+    let g = GPT { layers: 2, width: 64 }
+    let p = g.init(42)
+    let x: [u64; 8] = [256,2,4,2,6,4,7,9]
+    let y: [u64; 8] = [2,4,2,1,4,7,9,5]
+    let pred = g.forward(p,x,4)
+    let _ = cross_entropy(mut pred.logits,y,g.vocab)
+    let dp = g.backward(p,x,4,pred)
+    let ranges = Vec.new<u64>()
+    ranges.push(0)
+    for i in 0..g.layers {
+        let b = g.block(i)
+        ranges.push(b.n1)
+        ranges.push(b.n2)
+        ranges.push(b.qkv.offset)
+        ranges.push(b.qkv.offset+4096)
+        ranges.push(b.qkv.offset+8192)
+        ranges.push(b.out.offset)
+        ranges.push(b.up.offset)
+        ranges.push(b.down.offset)
+    }
+    ranges.push(g.start(2))
+    ranges.push(p.len())
+    for r in 1..ranges.len() {
+        let k = ranges[r-1]
+        for j in ranges[r-1]..ranges[r] {
+            if std.f32.abs(dp[j]) > std.f32.abs(dp[k]) { k = j }
+        }
+        let orig = p[k]
+        let eps: f32 = 0.001
+        p[k] = orig+eps
+        let hi = objective(g,p,x,y,4)
+        p[k] = orig-eps
+        let lo = objective(g,p,x,y,4)
+        p[k] = orig
+        let estimate = (hi-lo)/(2.0*eps)
+        assert std.f32.abs(dp[k]) > 0.00001
+        assert near(dp[k],estimate,0.0006+0.01*std.f32.abs(dp[k]))
+    }
+}
+
+test "AdamW clips both moments and applies decoupled decay" {
+    let opt = AdamW.new(2)
+    let p = Vec.filled<f32>(2,1.0)
+    let norm = opt.update(mut p,[3.0,-4.0],0.01)
+    assert near(norm,5.0,0.00001)
+    assert near(opt.first[0],0.06,0.00001)
+    assert near(opt.second[1],0.032,0.00001)
+    assert near(p[0],0.9895,0.00001)
+    assert near(p[1],1.0095,0.00001)
+}
+
+test "checkpoint roundtrip and rejection of wrong shape or nonfinite weights" {
+    let g = model("small")?
+    let p = g.init(72)
+    let bytes = encode(g,p)
+    let saved = decode(bytes)?
+    for i in 0..p.len() { assert saved.p[i] == p[i] }
+    assert !valid_weights(bytes[0..(bytes.len()-1)])
+    bytes[8] = 128
+    assert !valid_weights(bytes)
+    bytes[8] = 64
+    bytes[15] = 127
+    bytes[14] = 192
+    assert !valid_weights(bytes)
+}
+
+priv fn valid_weights(bytes: [u8]) -> bool {
+    try {
+        let _ = decode(bytes)?
+        true
+    } catch {
+        std.Malformed { .. } => false,
+    }
+}
+
+test "all three Um sizes update weights and reduce next token loss" {
+    for size in ["small","medium","large"] {
+        let g = model(size)?
+        let p = g.init(72)
+        let opt = AdamW.new(p.len())
+        let x: [u64; 4] = [256,65,66,67]
+        let y: [u64; 4] = [65,66,67,68]
+        let pred = g.forward(p,x,4)
+        let initial = cross_entropy(mut pred.logits,y,g.vocab)
+        let grad = g.backward(p,x,4,pred)
+        let norm = opt.update(mut p,grad,0.0001)
+        assert norm > 0.0
+        assert objective(g,p,x,y,4) < initial
+    }
+}
