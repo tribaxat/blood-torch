@@ -1,0 +1,442 @@
+namespace compatibility
+
+// Asserts rows of docs/compatibility.md with public functions only, on the CPU. Every refusal is
+// compared as the text of its typed error. A row whose behavior changes fails here, so the document
+// cannot drift silently. Row names are the first column of the matrix in that document.
+
+@derive(Copy, Eq, Show)
+enum Outcome { Failed { rows: u64 } }
+
+struct Tally { rows: u64, failed: u64 }
+
+fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("${text}\n")? }
+
+fn expect(mut t: Tally, row: str, got: str, want: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    t.rows = t.rows+1
+    if got == want {
+        say("ok ${row}: ${got}")?
+    } else {
+        t.failed = t.failed+1
+        say("FAILED ${row}: got ${got}, want ${want}")?
+    }
+}
+
+fn truth(mut t: Tally, row: str, ok: bool, what: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    expect(mut t,row,if ok { "holds" } else { "does not hold: ${what}" },"holds")?
+}
+
+// A shape of 6 elements with exact values (multiples of 1/4), so every result below is exact.
+fn grid(shape: [u64]) -> bloodtorch.Tensor fails { bloodtorch.TensorError } {
+    let n = 1
+    for d in shape { n = n*d }
+    let data = Vec.new<f32>()
+    for i in 0..n { data.push(((i*7+3) % 17).to_f32()/4.0-2.0) }
+    bloodtorch.Tensor.from_vec(move data,shape)?
+}
+
+// ---- tensor creation and views -------------------------------------------------------------
+
+fn spec_refusal(dtype: bloodtorch.DType, device: bloodtorch.TensorDevice) -> str {
+    try { let t = bloodtorch.Tensor.allocate([2],bloodtorch.TensorSpec { dtype, device })?; "accepted" } catch { e => "${e}" }
+}
+
+fn zeros_refusal(shape: [u64]) -> str {
+    try { let t = bloodtorch.Tensor.zeros(shape)?; "accepted" } catch { e => "${e}" }
+}
+
+fn from_vec_refusal() -> str {
+    try { let t = bloodtorch.Tensor.from_vec(Vec.filled<f32>(2,0.0),[2,3])?; "accepted" } catch { e => "${e}" }
+}
+
+fn to_refusal(device: bloodtorch.TensorDevice) -> str {
+    try { let a = bloodtorch.Tensor.zeros([2])?; let b = a.to(device)?; "accepted" } catch { e => "${e}" }
+}
+
+fn view_refusal(which: u64) -> str {
+    try {
+        let t = grid([2,3])?
+        let n = bloodtorch.Tensor.zeros([2,3])?
+        if which == 0 { let v = t.view().reshape([4])?; "accepted" }
+        else if which == 1 { let v = t.view().transpose(0,1)?.reshape([6])?; "accepted" }
+        else if which == 2 { let v = t.view().permute([0,0])?; "accepted" }
+        else if which == 3 { let v = t.view().permute([0,2])?; "accepted" }
+        else if which == 4 { let v = t.view().slice(0,2,1)?; "accepted" }
+        else if which == 5 { let v = t.view().slice(0,0,3)?; "accepted" }
+        else if which == 6 { let v = t.view().broadcast([2,4])?; "accepted" }
+        else if which == 7 { let v = t.view().broadcast([1,1,1,1,1,1,1,1,1])?; "accepted" }
+        else if which == 8 { let v = n.view_mut().broadcast([4,2,3])?; "accepted" }
+        else { "no such case" }
+    } catch { e => "${e}" }
+}
+
+// ---- operators -------------------------------------------------------------------------------
+
+fn binary_refusal(which: u64) -> str {
+    try {
+        let a = grid([2,3])?
+        let b = grid([2,4])?
+        if which == 0 { let c = a.view().add(b.view())?; "accepted" }
+        else if which == 1 { let c = a.view().div(b.view())?; "accepted" }
+        else { "no such case" }
+    } catch { e => "${e}" }
+}
+
+fn reduce_refusal(which: u64) -> str {
+    try {
+        let a = grid([2,3])?
+        let e = bloodtorch.Tensor.zeros([0,3])?
+        if which == 0 { let c = a.view().sum([2],false)?; "accepted" }
+        else if which == 1 { let c = a.view().mean([0,0],false)?; "accepted" }
+        else if which == 2 { let c = e.view().max([0],false)?; "accepted" }
+        else if which == 3 { let c = e.view().sum([0],false)?; "accepted" }
+        else { "no such case" }
+    } catch { e => "${e}" }
+}
+
+fn matmul_refusal(which: u64) -> str {
+    try {
+        let v = grid([3])?
+        let a = grid([2,3])?
+        let b = grid([4,2])?
+        if which == 0 { let c = v.view().matmul(a.view())?; "accepted" }
+        else if which == 1 { let c = a.view().matmul(b.view())?; "accepted" }
+        else if which == 2 { let c = grid([2,2,3])?.view().matmul(grid([3,3,2])?.view())?; "accepted" }
+        else { "no such case" }
+    } catch { e => "${e}" }
+}
+
+// Sum accumulates in FP64 and rounds once, so 16777218 ones are exact where FP32 stalls at 16777216.
+fn big_sum() -> f32 fails { bloodtorch.TensorError } {
+    let t = bloodtorch.Tensor.from_vec(Vec.filled<f32>(16777218,1.0),[16777218])?
+    t.view().sum([0],false)?.at([])
+}
+
+fn ieee_values() -> str fails { bloodtorch.TensorError } {
+    let a = bloodtorch.Tensor.from_vec(Vec.filled<f32>(1,1.0),[1])?
+    let z = bloodtorch.Tensor.from_vec(Vec.filled<f32>(1,0.0),[1])?
+    let n = z.view().div(z.view())?
+    let i = a.view().div(z.view())?
+    "${i.at([0]) == std.f32.INFINITY} ${std.f32.is_nan(n.at([0]))}"
+}
+
+// ---- tape -------------------------------------------------------------------------------------
+// Fixtures are built outside each try, so the probed call has one error type and prints as itself.
+
+// One parameter w = 3, and the loss w*w. Backward gives 6.
+fn square_gradient() -> f32 fails { bloodtorch.TensorError, bloodtorch.TapeError } {
+    let ps = bloodtorch.ParamSet.new()
+    let w = ps.add(bloodtorch.Tensor.from_vec(Vec.filled<f32>(1,3.0),[])?)?
+    let t = bloodtorch.GradTape.new(true)
+    let x = t.param(ps,w)?
+    let loss = t.mul(ps,x,x)?
+    t.backward(mut ps,loss)?
+    ps.grad(w).at([])
+}
+
+fn tape_refusal(which: u64) -> str fails { bloodtorch.TensorError } {
+    let ps = bloodtorch.ParamSet.new()
+    let value = grid([2,3])?
+    try {
+        let w = ps.add(move value)?
+        let t = bloodtorch.GradTape.new(which != 0)
+        let x = t.param(ps,w)?
+        if which == 0 { t.backward(mut ps,t.sum(ps,x,[0,1],false)?)?; "accepted" }
+        else if which == 1 { t.backward(mut ps,x)?; "accepted" }
+        else if which == 2 { let y = t.reshape(ps,x,[4])?; "accepted" }
+        else if which == 3 { let y = t.matmul(ps,x,x)?; "accepted" }
+        else if which == 4 { let y = t.max(ps,t.slice(ps,x,0,0,0)?,[0],false)?; "accepted" }
+        else if which == 5 {
+            // Written between recording and backward: refused before any gradient is written.
+            let loss = t.sum(ps,x,[0,1],false)?
+            ps.set(w,[0,0],9.0)
+            t.backward(mut ps,loss)?
+            "accepted"
+        }
+        else { "no such case" }
+    } catch { e => "${e}" }
+}
+
+fn layer_refusal(which: u64) -> str fails { bloodtorch.TensorError } {
+    let ps = bloodtorch.ParamSet.new()
+    let t = bloodtorch.GradTape.new(true)
+    let scalar = t.input(bloodtorch.Tensor.from_vec(Vec.filled<f32>(1,1.0),[])?)
+    let rows = t.input(grid([4,3])?)
+    let g3 = t.input(grid([3])?)
+    let g2 = t.input(grid([2])?)
+    // A Var of a longer tape is not on this one (4 nodes).
+    let other = bloodtorch.GradTape.new(true)
+    for _ in 0..8 { let _ = other.input(grid([1])?) }
+    let far = other.input(grid([1])?)
+    try {
+        if which == 0 { let y = t.softmax(ps,scalar)?; "accepted" }
+        else if which == 1 { let y = t.rotary(ps,rows,2)?; "accepted" }
+        else if which == 2 { let y = t.rotary(ps,rows,0)?; "accepted" }
+        else if which == 3 { let y = t.layer_norm(ps,rows,g2,g3)?; "accepted" }
+        else if which == 4 { let y = t.cross_entropy(ps,rows,[0,1,2,3])?; "accepted" }
+        else if which == 5 { let y = t.cross_entropy(ps,rows,[0,1,2])?; "accepted" }
+        else if which == 6 { let y = t.embedding(ps,rows,[0,4])?; "accepted" }
+        else if which == 7 { let y = t.relu(ps,far)?; "accepted" }
+        else { "no such case" }
+    } catch { e => "${e}" }
+}
+
+// softmax of [0, 1, -inf]: the masked entry is exactly 0 and the row sums to 1.
+fn softmax_row() -> str fails { bloodtorch.TensorError, bloodtorch.TapeError } {
+    let ps = bloodtorch.ParamSet.new()
+    let t = bloodtorch.GradTape.new(false)
+    let row = Vec.new<f32>()
+    row.push(0.0); row.push(1.0); row.push(-std.f32.INFINITY)
+    let v = t.softmax(ps,t.input(bloodtorch.Tensor.from_vec(move row,[3])?))?
+    let y = t.value(ps,v)
+    "${y.at([2]) == 0.0} ${std.f32.abs(y.at([0])+y.at([1])-1.0) < 0.000001}"
+}
+
+fn relu_gelu() -> str fails { bloodtorch.TensorError, bloodtorch.TapeError } {
+    let ps = bloodtorch.ParamSet.new()
+    let t = bloodtorch.GradTape.new(false)
+    let row = Vec.new<f32>()
+    row.push(-1.0); row.push(0.0); row.push(2.0)
+    let x = t.input(bloodtorch.Tensor.from_vec(move row,[3])?)
+    let r = t.relu(ps,x)?
+    let g = t.gelu(ps,x)?
+    let rv = t.value(ps,r).clone()
+    let gv = t.value(ps,g).clone()
+    "${rv.at([0]) == 0.0} ${rv.at([2]) == 2.0} ${gv.at([1]) == 0.0} ${std.f32.abs(gv.at([2])-1.9544997) < 0.00001}"
+}
+
+fn custom_rule(b: bloodtorch.CustomBack) -> Vec<bloodtorch.Tensor> { Vec.new<bloodtorch.Tensor>() }
+
+fn custom_refusal(which: u64) -> str fails { bloodtorch.TensorError } {
+    let ps = bloodtorch.ParamSet.new()
+    let t = bloodtorch.GradTape.new(true)
+    let x = t.input(grid([2])?)
+    let out = grid([2])?
+    try {
+        if which == 0 {
+            let y = t.custom(ps,[x],move out,Vec.new<bloodtorch.Tensor>(),bloodtorch.Devices { cpu: false, cuda: true },custom_rule)?
+            "accepted"
+        } else if which == 1 {
+            let y = t.custom(ps,[x],move out,Vec.new<bloodtorch.Tensor>(),bloodtorch.Devices.cpu_only(),custom_rule)?
+            t.require(.Cuda)?
+            "accepted"
+        } else if which == 2 {
+            let y = t.custom(ps,[x],move out,Vec.new<bloodtorch.Tensor>(),bloodtorch.Devices.all(),custom_rule)?
+            t.require(.Cuda)?
+            "accepted"
+        } else { "no such case" }
+    } catch { e => "${e}" }
+}
+
+// GradCheck of a small model at its default tolerances: relu(x*w) squared, then the mean.
+fn gradcheck_loss(mut p: bloodtorch.ParamSet, grad: bool) -> f32 {
+    try {
+        let t = bloodtorch.GradTape.new(grad)
+        let x = t.input(grid([4,2])?)
+        let w = t.param(p,p.ids()[0])?
+        let y = t.relu(p,t.matmul(p,x,w)?)?
+        let loss = t.mean(p,t.mul(p,y,y)?,[0,1],false)?
+        if grad { t.backward(mut p,loss)? }
+        t.value(p,loss).at([])
+    } catch { _ => std.f32.NAN }
+}
+
+fn gradcheck_report() -> bloodtorch.GradReport fails { bloodtorch.TensorError, bloodtorch.ParamError } {
+    let ps = bloodtorch.ParamSet.new()
+    let _ = ps.register("w",grid([2,3])?)?
+    (bloodtorch.GradCheck {}).run(mut ps,gradcheck_loss)
+}
+
+// ---- layers, parameters, optimizers ---------------------------------------------------------
+
+fn linear_forward_refusal(columns: [u64]) -> str fails { bloodtorch.TensorError, bloodtorch.ParamError } {
+    let ps = bloodtorch.ParamSet.new()
+    let rng = bloodtorch.Random { state: 7 }
+    let l = bloodtorch.Linear.new(mut ps,"fc",3,2,mut rng)?
+    let t = bloodtorch.GradTape.new(true)
+    let x = t.input(grid(columns)?)
+    try { let y = l.forward(mut t,ps,x)?; "accepted" } catch { e => "${e}" }
+}
+
+fn linear_name_refusal() -> str fails { bloodtorch.ParamError } {
+    let ps = bloodtorch.ParamSet.new()
+    let rng = bloodtorch.Random { state: 7 }
+    let l = bloodtorch.Linear.new(mut ps,"fc",3,2,mut rng)?
+    try { let m = bloodtorch.Linear.new(mut ps,"fc",3,2,mut rng)?; "accepted" } catch { e => "${e}" }
+}
+
+fn name_refusal(name: str) -> str fails { bloodtorch.TensorError } {
+    let ps = bloodtorch.ParamSet.new()
+    let value = grid([2])?
+    try { let id = ps.register(name,move value)?; "accepted" } catch { e => "${e}" }
+}
+
+fn duplicate_refusal() -> str fails { bloodtorch.TensorError } {
+    let ps = bloodtorch.ParamSet.new()
+    let a = grid([2])?
+    let b = grid([2])?
+    try {
+        let first = ps.register("a",move a)?
+        let second = ps.register("a",move b)?
+        "accepted"
+    } catch { e => "${e}" }
+}
+
+fn named_set(width: u64) -> bloodtorch.ParamSet fails { bloodtorch.TensorError, bloodtorch.ParamError } {
+    let ps = bloodtorch.ParamSet.new()
+    let _ = ps.register("w",grid([width])?)?
+    ps
+}
+
+// Overwrites 7.0 with the saved first value and reports whether it came back, and the file size.
+fn save_load_round() -> str fails { bloodtorch.TensorError, bloodtorch.ParamError, bloodtorch.ParamBytesError } {
+    let a = named_set(3)?
+    let bytes = a.save()?
+    let b = named_set(3)?
+    b.set(b.ids()[0],[0],7.0)
+    b.load(bytes)?
+    "${b.value(b.ids()[0]).at([0]) == a.value(a.ids()[0]).at([0])} ${bytes.len()}"
+}
+
+fn load_refusal(width: u64, cut: u64) -> str fails { bloodtorch.TensorError, bloodtorch.ParamError, bloodtorch.ParamBytesError } {
+    let bytes = named_set(3)?.save()?
+    let b = named_set(width)?
+    let short = bytes.slice(0,bytes.len()-cut)
+    try { b.load(short)?; "accepted" } catch { e => "${e}" }
+}
+
+fn save_nan_refusal() -> str fails { bloodtorch.TensorError, bloodtorch.ParamError } {
+    let a = named_set(3)?
+    a.set(a.ids()[0],[1],std.f32.NAN)
+    try { let bytes = a.save()?; "accepted" } catch { e => "${e}" }
+}
+
+fn optimizer_config_refusal() -> str fails { bloodtorch.TensorError, bloodtorch.ParamError } {
+    let ps = named_set(3)?
+    try { let o = bloodtorch.Optimizer.new(ps,.Sgd,.Constant { rate: -0.1 },0.0,.None,0.9)?; "accepted" } catch { e => "${e}" }
+}
+
+// A NaN gradient is refused by the step and the value stays.
+fn optimizer_nan_refusal() -> str fails { bloodtorch.TensorError, bloodtorch.ParamError, bloodtorch.TapeError, bloodtorch.OptimError } {
+    let ps = named_set(3)?
+    let o = bloodtorch.Optimizer.new(ps,.Adamw,.Constant { rate: 0.1 },0.0,.None,0.9)?
+    let t = bloodtorch.GradTape.new(true)
+    let w = t.param(ps,ps.ids()[0])?
+    let nan = t.input(bloodtorch.Tensor.from_vec(Vec.filled<f32>(3,std.f32.NAN),[3])?)
+    let y = t.sum(ps,t.mul(ps,w,nan)?,[0],false)?
+    t.backward(mut ps,y)?
+    let before = ps.value(ps.ids()[0]).at([0])
+    let verdict = try { let n = o.step(mut ps)?; "accepted" } catch { e => "${e}" }
+    "${verdict} ${ps.value(ps.ids()[0]).at([0]) == before}"
+}
+
+fn sgd_step() -> f32 fails { bloodtorch.TensorError, bloodtorch.TapeError, bloodtorch.ParamError, bloodtorch.OptimError } {
+    let ps = bloodtorch.ParamSet.new()
+    let w = ps.register("w",bloodtorch.Tensor.from_vec(Vec.filled<f32>(1,3.0),[])?)?
+    let o = bloodtorch.Optimizer.new(ps,.Sgd,.Constant { rate: 0.25 },0.0,.None,0.9)?
+    let t = bloodtorch.GradTape.new(true)
+    let x = t.param(ps,w)?
+    t.backward(mut ps,t.mul(ps,x,x)?)?
+    let n = o.step(mut ps)?
+    ps.value(w).at([])
+}
+
+fn gpt_refusal(which: u64) -> str {
+    try {
+        let g = bloodtorch.GPT { layers: 1, width: 32 }
+        if which == 0 {
+            let m = bloodtorch.GptTape.new(g,g.init(7))?
+            "accepted"
+        } else if which == 1 {
+            let m = bloodtorch.GptTape.new(bloodtorch.GPT { layers: 1, width: 32, memory: true },g.init(7))?
+            "accepted"
+        } else if which == 2 {
+            let m = bloodtorch.GptTape.new(g,Vec.filled<f32>(5,0.0))?
+            "accepted"
+        } else { "no such case" }
+    } catch { e => "${e}" }
+}
+
+pub fn main() fails { bloodtorch.TensorError, bloodtorch.TapeError, bloodtorch.ParamError, bloodtorch.OptimError, bloodtorch.ParamBytesError, std.sys.IoError, Outcome } {
+    provide { std.sys.Host } {
+        let t = Tally { rows: 0, failed: 0 }
+        // tensor creation and views
+        expect(mut t,"F32 zeros","${zeros_refusal([2,3])}","accepted")?
+        expect(mut t,"BF16 allocate",spec_refusal(.BF16,.Cpu),"TensorError.UnsupportedDType { dtype: DType.BF16 }")?
+        expect(mut t,"F16 allocate",spec_refusal(.F16,.Cpu),"TensorError.UnsupportedDType { dtype: DType.F16 }")?
+        expect(mut t,"I64 allocate",spec_refusal(.I64,.Cpu),"TensorError.UnsupportedDType { dtype: DType.I64 }")?
+        expect(mut t,"CUDA allocate",spec_refusal(.F32,.Cuda { index: 0 }),"TensorError.UnavailableDevice { device: TensorDevice.Cuda { index: 0 } }")?
+        expect(mut t,"dtype is checked before device",spec_refusal(.BF16,.Cuda { index: 0 }),"TensorError.UnsupportedDType { dtype: DType.BF16 }")?
+        expect(mut t,"to CUDA",to_refusal(.Cuda { index: 1 }),"TensorError.UnavailableDevice { device: TensorDevice.Cuda { index: 1 } }")?
+        expect(mut t,"to CPU",to_refusal(.Cpu),"accepted")?
+        expect(mut t,"rank 9",zeros_refusal([1,1,1,1,1,1,1,1,1]),"TensorError.Rank { rank: 9 }")?
+        expect(mut t,"rank 8",zeros_refusal([1,1,1,1,1,1,1,1]),"accepted")?
+        expect(mut t,"over 4 GiB",zeros_refusal([65536,65536]),"TensorError.Oversized")?
+        expect(mut t,"over 4 GiB beside a zero axis",zeros_refusal([0,4294967296,4294967296]),"TensorError.Oversized")?
+        expect(mut t,"from_vec length",from_vec_refusal(),"TensorError.Length { expected: 6, actual: 2 }")?
+        expect(mut t,"reshape count",view_refusal(0),"TensorError.Reshape { from: 6, to: 4 }")?
+        expect(mut t,"reshape noncontiguous",view_refusal(1),"TensorError.NotContiguous")?
+        expect(mut t,"permute repeated",view_refusal(2),"TensorError.Permutation")?
+        expect(mut t,"permute axis",view_refusal(3),"TensorError.Axis { axis: 2, rank: 2 }")?
+        expect(mut t,"slice start above end",view_refusal(4),"TensorError.Range { axis: 0, start: 2, end: 1, len: 2 }")?
+        expect(mut t,"slice end above length",view_refusal(5),"TensorError.Range { axis: 0, start: 0, end: 3, len: 2 }")?
+        expect(mut t,"broadcast axis",view_refusal(6),"TensorError.Broadcast { axis: 1 }")?
+        expect(mut t,"broadcast rank 9",view_refusal(7),"TensorError.Rank { rank: 9 }")?
+        expect(mut t,"writable broadcast",view_refusal(8),"TensorError.Overlap")?
+        // operators
+        expect(mut t,"add incompatible",binary_refusal(0),"TensorError.Broadcast { axis: 1 }")?
+        expect(mut t,"div incompatible",binary_refusal(1),"TensorError.Broadcast { axis: 1 }")?
+        expect(mut t,"IEEE division",ieee_values()?,"true true")?
+        expect(mut t,"sum axis",reduce_refusal(0),"TensorError.Axis { axis: 2, rank: 2 }")?
+        expect(mut t,"mean repeated axis",reduce_refusal(1),"TensorError.Permutation")?
+        expect(mut t,"max of an empty axis",reduce_refusal(2),"TensorError.Range { axis: 0, start: 0, end: 1, len: 0 }")?
+        expect(mut t,"sum of an empty axis",reduce_refusal(3),"accepted")?
+        truth(mut t,"sum accumulates in FP64",big_sum()? == 16777218.0,"16777218 ones")?
+        expect(mut t,"matmul vector",matmul_refusal(0),"TensorError.Rank { rank: 1 }")?
+        expect(mut t,"matmul inner length",matmul_refusal(1),"TensorError.Length { expected: 3, actual: 4 }")?
+        expect(mut t,"matmul batch broadcast",matmul_refusal(2),"TensorError.Broadcast { axis: 0 }")?
+        // tape
+        truth(mut t,"tape gradient of w*w",square_gradient()? == 6.0,"6")?
+        expect(mut t,"backward on an inference tape",tape_refusal(0)?,"TapeError.NotRecording")?
+        expect(mut t,"backward from a matrix",tape_refusal(1)?,"TapeError.NonScalarRoot { len: 6 }")?
+        expect(mut t,"tape reshape",tape_refusal(2)?,"TapeError.Tensor { error: TensorError.Reshape { from: 6, to: 4 } }")?
+        expect(mut t,"tape matmul",tape_refusal(3)?,"TapeError.Tensor { error: TensorError.Length { expected: 3, actual: 2 } }")?
+        expect(mut t,"tape max of an empty axis",tape_refusal(4)?,"TapeError.Tensor { error: TensorError.Range { axis: 0, start: 0, end: 1, len: 0 } }")?
+        expect(mut t,"stale parameter",tape_refusal(5)?,"TapeError.Stale { param: ParamId { at: 0 } }")?
+        expect(mut t,"softmax of a scalar",layer_refusal(0)?,"TapeError.Tensor { error: TensorError.Rank { rank: 0 } }")?
+        expect(mut t,"rotary head not dividing",layer_refusal(1)?,"TapeError.Tensor { error: TensorError.Length { expected: 2, actual: 3 } }")?
+        expect(mut t,"rotary head zero",layer_refusal(2)?,"TapeError.Tensor { error: TensorError.Length { expected: 0, actual: 3 } }")?
+        expect(mut t,"layer_norm gamma length",layer_refusal(3)?,"TapeError.Tensor { error: TensorError.Length { expected: 3, actual: 2 } }")?
+        expect(mut t,"cross_entropy label",layer_refusal(4)?,"TapeError.BadIndex { at: 3, value: 3 }")?
+        expect(mut t,"cross_entropy label count",layer_refusal(5)?,"TapeError.Tensor { error: TensorError.Length { expected: 4, actual: 3 } }")?
+        expect(mut t,"embedding id",layer_refusal(6)?,"TapeError.BadIndex { at: 1, value: 4 }")?
+        expect(mut t,"unknown Var",layer_refusal(7)?,"TapeError.UnknownVar")?
+        expect(mut t,"softmax masked entry",softmax_row()?,"true true")?
+        expect(mut t,"relu and gelu values",relu_gelu()?,"true true true true")?
+        expect(mut t,"custom without CPU",custom_refusal(0)?,"TapeError.Unsupported { device: DeviceKind.Cpu }")?
+        expect(mut t,"custom CPU only asked for CUDA",custom_refusal(1)?,"TapeError.Unsupported { device: DeviceKind.Cuda }")?
+        expect(mut t,"custom declared for CUDA",custom_refusal(2)?,"accepted")?
+        let report = gradcheck_report()?
+        truth(mut t,"GradCheck defaults pass",report.checked == 6 && report.failures == 0,"checked ${report.checked} failures ${report.failures}")?
+        // layers, parameters, optimizers
+        expect(mut t,"Linear rank 1",linear_forward_refusal([3])?,"TapeError.Tensor { error: TensorError.Rank { rank: 1 } }")?
+        expect(mut t,"Linear width",linear_forward_refusal([2,4])?,"TapeError.Tensor { error: TensorError.Length { expected: 3, actual: 4 } }")?
+        expect(mut t,"layer name taken",linear_name_refusal()?,"ParamError.DuplicateName { id: ParamId { at: 1 } }")?
+        expect(mut t,"empty name",name_refusal("")?,"ParamError.EmptyName")?
+        expect(mut t,"reserved name",name_refusal("#0")?,"ParamError.ReservedName")?
+        expect(mut t,"name of 129 bytes",name_refusal("x".repeat(129))?,"ParamError.NameTooLong { len: 129 }")?
+        expect(mut t,"name of 128 bytes",name_refusal("x".repeat(128))?,"accepted")?
+        expect(mut t,"duplicate name",duplicate_refusal()?,"ParamError.DuplicateName { id: ParamId { at: 0 } }")?
+        expect(mut t,"parameter save and load",save_load_round()?,"true 38")?
+        expect(mut t,"load of another shape",load_refusal(4,0)?,"ParamBytesError.Mismatch")?
+        expect(mut t,"load of a short file",load_refusal(3,1)?,"ParamBytesError.Malformed { at: 34 }")?
+        expect(mut t,"save of a NaN",save_nan_refusal()?,"ParamBytesError.NonFinite")?
+        expect(mut t,"optimizer negative rate",optimizer_config_refusal()?,"OptimError.BadConfig")?
+        expect(mut t,"optimizer NaN gradient",optimizer_nan_refusal()?,"OptimError.NonFinite true")?
+        truth(mut t,"SGD step",sgd_step()? == 1.5,"3 - 0.25*6")?
+        expect(mut t,"GptTape accepts the preset shape",gpt_refusal(0),"accepted")?
+        expect(mut t,"GptTape with memory",gpt_refusal(1),"GptTapeError.Config")?
+        expect(mut t,"GptTape flat length",gpt_refusal(2),"GptTapeError.Length { expected: 20992, actual: 5 }")?
+        say("rows ${t.rows} failed ${t.failed}")?
+        if t.failed != 0 { fail Outcome.Failed { rows: t.failed } }
+    }
+}

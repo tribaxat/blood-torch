@@ -15,6 +15,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [CUDA tensors](cuda-tensors.md) | Keep tensors on the GPU and run backward there (unreleased) |
 | [Composable GPT](composable-gpt.md) | Build the GPT from public layers or compare it with the specialized trainer (unreleased) |
 | [Classifier](classifier.md) | Train, save and reload a non-GPT model from its own package (unreleased) |
+| [Compatibility matrix](compatibility.md) | Check which operators, dtypes and devices the v0.5 tensor API supports, its numerical limits and what it refuses (unreleased) |
 | [Extending](extending.md) | Add your own layer, backward rule and device declaration, or see which operators a convolutional or policy model still needs (unreleased) |
 | [Optimizers](optimizers.md) | Update named parameters, schedule the rate and save the state (unreleased) |
 | [Worker guide](../runtime/README.md) | Control training through JSON lines |
