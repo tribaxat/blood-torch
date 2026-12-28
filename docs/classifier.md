@@ -49,3 +49,36 @@ For seed 101 the trained multilayer model is saved, then loaded in a second proc
 ### Time
 
 `verify/classifier.ps1` must finish in about one minute on a CI machine with 4 slower cores.
+
+## The example
+
+`examples/classifier/main.blood` is a package outside the library, like `examples/tensor`. It depends on `bloodtorch` by path and uses only public functions: `Tensor.from_vec`, `GradTape` (`input`, `relu`, `cross_entropy`, `backward`, `value`), `Linear`, `ParamSet` (`save`, `load`, `zero_grad`), `Optimizer`, `Schedule` and `Random`. It has three modes. `table` trains the linear and multilayer models for the five seeds and prints every row. `save <seed> <hidden> <model> <logits>` trains one model and writes the model and the bits of its 600 x 3 test logits. `load <model> <logits>` builds the model with another seed, loads the file, recomputes the logits and compares all 7200 bytes. A refused file prints the error and whether the parameters are unchanged (compared as saved bytes), and exits nonzero.
+
+`verify/classifier.ps1` copies the library and the example into a new folder in `runs/`, with Python off the path, builds a release executable, and runs the three modes in separate processes. It then checks a file with a flipped magic byte, a file cut short, a file with a NaN in the last value, and a file saved from a model with hidden width 16, which must each be refused with the receiving parameters unchanged. The CI workflow runs it after the optimizer check. The CPU needs no GPU, no network and no private checkout.
+
+```powershell
+pwsh -NoProfile -File verify/classifier.ps1
+```
+
+## Results
+
+Output of the script on the committed code. The run is deterministic: the data, the initial values and every update are fixed by the seeds above.
+
+| Seed | Linear test correct | Multilayer train loss | Multilayer test loss | Multilayer test correct | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| 101 | 198/600 | 0.00025 | 0.0173 | 596/600 | success |
+| 102 | 198/600 | 0.00023 | 0.0145 | 597/600 | success |
+| 103 | 198/600 | 0.00043 | 0.0132 | 597/600 | success |
+| 104 | 198/600 | 0.00022 | 0.0173 | 597/600 | success |
+| 105 | 197/600 | 0.00027 | 0.0152 | 596/600 | success |
+
+The majority class gets 200/600. The linear model's training loss is 1.0958 for every seed (about `ln 3`), so it learned nothing beyond the class prior, and its test accuracy is below the majority class. No seed failed. The script prints a failed seed the same way and exits nonzero, and the table above must be regenerated, not edited, if the code changes. Training accuracy is 600/600 for every multilayer run. The loss is on the 600 training or test points with an inference tape.
+
+Reloaded in a second process, the 7200 logit bytes of seed 101 are equal. The script prints the digest of both processes. The time on the development machine is a few seconds for all of it after the build, far below the one minute allowed. It has not run on a CI machine.
+
+## Gaps found while writing it
+
+- The library could not save a `ParamSet`. This is fixed by `ParamSet.save` and `ParamSet.load`, documented in [parameters](parameters.md).
+- `Random` has a uniform draw but no scalar normal draw (`normal` fills a slice of `f32` and is for weights). The example makes its own Box-Muller values. Not changed.
+- The protocol text says the spacing is "three standard deviations to the half way point". It means the midpoint between two ring centres is three standard deviations from each, and the sentence was left as committed.
+- `examples/classifier` is not in `workspace.blood`, so `blood check` and `build.ps1` at the root do not build it. Only `verify/classifier.ps1` does.

@@ -19,6 +19,8 @@ jobs:
         run: ./verify/tensor.ps1
       - name: Restore optimizer state in a new process
         run: ./verify/optimizers.ps1
+      - name: Train a classifier outside the library and reload it in a new process
+        run: ./verify/classifier.ps1
       - name: Train and reload a checkpoint
         run: |
           ./bloodtorch.exe train small 5 smoke.bt 42

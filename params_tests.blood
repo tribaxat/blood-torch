@@ -76,3 +76,142 @@ test "a tied parameter is one entry and counts once" {
     GradTape.release(move t)
     assert ParamSet.new().element_count() == 0
 }
+
+// A set of a matrix and a scalar, with distinct values from `fill`.
+priv fn params_model(fill: f32) -> ParamSet fails { TensorError, ParamError } {
+    let ps = ParamSet.new()
+    let a = Tensor.zeros([2,3])?
+    let b = Tensor.zeros([])?
+    for k in 0..6 { a.set([k/3,k%3],fill+k.to_f32()*0.25) }
+    b.set([],-fill)
+    let _ = ps.register("a",move a)?
+    let _ = ps.register("b",move b)?
+    ps
+}
+
+// Every value bit, then the edit counts, so a hidden write shows.
+priv fn params_state(ps: ParamSet) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for id in ps.ids() {
+        out.push(ps.value(id).edits())
+        for x in ps.value(id).values() { out.push(x.to_bits().to_u64()) }
+    }
+    out
+}
+
+priv fn params_patch(bytes: [u8], at: u64, with: [u8]) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    for x in bytes { out.push(x) }
+    for k in 0..with.len() { out[at+k] = with[k] }
+    out
+}
+
+priv fn params_load_refusal(mut ps: ParamSet, bytes: [u8]) -> Option<ParamBytesError> {
+    try { ps.load(bytes)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn params_mismatch(mut s: ParamSet, bytes: [u8]) {
+    let held = params_state(s)
+    assert params_load_refusal(mut s,bytes) == .Some(ParamBytesError.Mismatch)
+    assert params_state(s) == held
+}
+
+test "saved parameters have the documented bytes" {
+    let ps = ParamSet.new()
+    let _ = ps.register("w",Tensor.from_vec([1.0,2.0],[2])?)?
+    let bytes = ps.save()?
+    // magic, version 1, one entry, name "w", rank 1, dim 2, then 1.0 and 2.0 as f32 bits.
+    let want: [u8] = [0x42,0x54,0x50,0x53, 1,0,0,0, 1,0,0,0, 1,0,0,0, 0x77, 1, 2,0,0,0,0,0,0,0, 0,0,0x80,0x3f, 0,0,0,0x40]
+    assert bytes.len() == want.len() && bytes.len() == 34
+    for k in 0..want.len() { assert bytes[k] == want[k] }
+    assert ParamSet.format_version() == 1
+    assert ParamSet.new().save()?.len() == 12
+}
+
+test "saved parameters load into another set in every bit, negative zero and subnormals included" {
+    let ps = params_model(1.5)?
+    let first = ps.ids()[0]
+    ps.set(first,[0,0],std.f32.from_bits(0x80000000))
+    ps.set(first,[0,1],std.f32.from_bits(1))
+    ps.set(first,[0,2],std.f32.from_bits(0x7f7fffff))
+    let bytes = ps.save()?
+    assert bytes.len() == 68
+    let other = params_model(100.0)?
+    other.load(bytes)?
+    for id in ps.ids() {
+        let a = ps.value(id).values()
+        let b = other.value(id).values()
+        for k in 0..a.len() { assert a[k].to_bits() == b[k].to_bits() }
+    }
+    assert other.save()? == bytes
+    // A load is an edit: a tape recorded before it is stale.
+    let t = GradTape.new(true)
+    let x = t.param(other,other.ids()[0])?
+    let root = t.sum(other,x,[0,1],false)?
+    other.load(bytes)?
+    let got: Option<TapeError> = try { t.backward(mut other,root)?; Option.None } catch { e => .Some(e) }
+    assert got == .Some(TapeError.Stale { param: other.ids()[0] })
+}
+
+test "a refused load changes no value and no edit count" {
+    let ps = params_model(1.5)?
+    let bytes = ps.save()?
+    let other = params_model(100.0)?
+    let before = params_state(other)
+    let nan: [u8] = [0,0,0xc0,0x7f]
+    let inf: [u8] = [0,0,0x80,0x7f]
+    // Offsets: version 4, count 8, first name length 12, name 16, rank 17, dims 18 and 26,
+    // first values 34, the second entry from 58 and its last value 64.
+    let malformed = [
+        params_patch(bytes,0,[0x43]),
+        params_patch(bytes,4,[2]),
+        params_patch(bytes,12,[255,255,255,255]),
+        params_patch(bytes,16,[0xff]),
+        params_patch(bytes,34,inf),
+        params_patch(bytes,56,nan),
+        params_patch(bytes,64,nan),
+    ]
+    for b in malformed { assert params_load_refusal(mut other,b) is .Some(ParamBytesError.Malformed { .. }) }
+    let mismatched = [
+        params_patch(bytes,8,[3]),
+        params_patch(bytes,8,[255,255,255,255]),
+        params_patch(bytes,12,[2]),
+        params_patch(bytes,16,[0x78]),
+        params_patch(bytes,17,[1]),
+        params_patch(bytes,18,[3]),
+        params_patch(bytes,26,[2]),
+        params_patch(bytes,63,[1]),
+    ]
+    for b in mismatched { assert params_load_refusal(mut other,b) == .Some(ParamBytesError.Mismatch) }
+    // Every prefix is refused, and one extra byte is too.
+    for n in 0..bytes.len() { assert params_load_refusal(mut other,bytes[0..n]) is .Some(ParamBytesError.Malformed { .. }) }
+    let longer = params_patch(bytes,0,[0x42])
+    longer.push(0)
+    assert params_load_refusal(mut other,longer) == .Some(ParamBytesError.Malformed { at: 68 })
+    assert params_state(other) == before
+    // Another set: names, shapes or a count that differ.
+    let renamed = ParamSet.new()
+    let _ = renamed.register("a",Tensor.zeros([2,3])?)?
+    let _ = renamed.register("c",Tensor.zeros([])?)?
+    let reshaped = ParamSet.new()
+    let _ = reshaped.register("a",Tensor.zeros([3,2])?)?
+    let _ = reshaped.register("b",Tensor.zeros([])?)?
+    let fewer = ParamSet.new()
+    let _ = fewer.register("a",Tensor.zeros([2,3])?)?
+    let more = params_model(100.0)?
+    let _ = more.register("z",Tensor.zeros([1])?)?
+    params_mismatch(mut renamed,bytes)
+    params_mismatch(mut reshaped,bytes)
+    params_mismatch(mut fewer,bytes)
+    params_mismatch(mut more,bytes)
+    // The unchanged original still loads.
+    other.load(bytes)?
+    assert other.save()? == bytes
+}
+
+test "a save with a value that is not finite is refused" {
+    let ps = params_model(1.0)?
+    ps.set(ps.ids()[1],[],std.f32.from_bits(0x7f800000))
+    let got: Option<ParamBytesError> = try { let _ = ps.save()?; Option.None } catch { e => .Some(e) }
+    assert got == .Some(ParamBytesError.NonFinite)
+}

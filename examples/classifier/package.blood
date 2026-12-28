@@ -1,0 +1,5 @@
+Package {
+    name: "classifier_demo"
+    entry: "classifier_demo.main"
+    deps: [Dep { name: "bloodtorch", source: .Path { path: "../.." } }]
+}

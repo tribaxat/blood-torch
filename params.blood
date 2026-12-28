@@ -55,3 +55,88 @@ fn ParamSet.element_count(s: ParamSet) -> u64 {
     for i in 0..s.values.len() { n = n+s.values[i].layout().len() }
     n
 }
+
+// Why a save or load was refused. See docs/parameters.md.
+@derive(Copy, Eq, Show)
+enum ParamBytesError {
+    // A value that is NaN or infinite. Save refuses it so that every saved file loads.
+    NonFinite,
+    // Valid bytes for other names, shapes or a different count of entries than the set.
+    Mismatch,
+    Malformed { at: u64 }
+}
+
+// Byte format version 1, little endian. See docs/parameters.md.
+fn ParamSet.format_version() -> u32 { 1 }
+priv fn params_magic() -> u32 { 0x53505442 }
+
+// Names, shapes and values, in registration order. Gradients are not saved.
+fn ParamSet.save(s: ParamSet) -> Vec<u8> fails { ParamBytesError } {
+    for i in 0..s.values.len() { for x in s.values[i].values() { if !std.f32.is_finite(x) { fail ParamBytesError.NonFinite } } }
+    let b = std.bytes.Bytes.with_capacity(12+s.element_count()*4)
+    b.push_u32_le(params_magic())
+    b.push_u32_le(ParamSet.format_version())
+    b.push_u32_le(s.values.len().to_u32())
+    for i in 0..s.values.len() {
+        b.push_u32_le(s.names[i].len().to_u32())
+        b.push_str(s.names[i])
+        let dims = s.values[i].layout().shape()
+        b.push_byte(dims.len().to_u8())
+        for d in dims { b.push_u64_le(d) }
+        for x in s.values[i].values() { b.push_u32_le(x.to_bits()) }
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn params_bad(r: std.bytes.Reader) -> ParamBytesError { ParamBytesError.Malformed { at: r.pos() } }
+
+priv fn params_u8(mut r: std.bytes.Reader) -> u8 fails { ParamBytesError } {
+    let .Some(x) = r.u8() else { fail params_bad(r) }
+    x
+}
+
+priv fn params_u32(mut r: std.bytes.Reader) -> u32 fails { ParamBytesError } {
+    let .Some(x) = r.u32_le() else { fail params_bad(r) }
+    x
+}
+
+priv fn params_u64(mut r: std.bytes.Reader) -> u64 fails { ParamBytesError } {
+    let .Some(x) = r.u64_le() else { fail params_bad(r) }
+    x
+}
+
+// One pass over the bytes. Without `write` it only checks, so the caller can
+// run it first and change nothing until the whole file has passed.
+priv fn params_walk(mut s: ParamSet, bytes: [u8], write: bool) fails { ParamBytesError } {
+    let r = std.bytes.Reader.new(bytes)
+    if params_u32(mut r)? != params_magic() || params_u32(mut r)? != ParamSet.format_version() { fail params_bad(r) }
+    if params_u32(mut r)?.to_u64() != s.values.len() { fail ParamBytesError.Mismatch }
+    for i in 0..s.values.len() {
+        let len = params_u32(mut r)?.to_u64()
+        let .Some(name) = r.take(len) else { fail params_bad(r) }
+        if len != s.names[i].len() { fail ParamBytesError.Mismatch }
+        let text = try { std.text.from_utf8_slice(name)? } catch { _ => fail params_bad(r) }
+        if text != s.names[i] { fail ParamBytesError.Mismatch }
+        let dims = s.values[i].layout().shape()
+        if params_u8(mut r)?.to_u64() != dims.len() { fail ParamBytesError.Mismatch }
+        for k in 0..dims.len() { if params_u64(mut r)? != dims[k] { fail ParamBytesError.Mismatch } }
+        if write {
+            let w = s.values[i].values_mut()
+            for k in 0..w.len() { w[k] = std.f32.from_bits(params_u32(mut r)?) }
+        } else {
+            for _ in 0..s.values[i].layout().len() {
+                if !std.f32.is_finite(std.f32.from_bits(params_u32(mut r)?)) { fail params_bad(r) }
+            }
+        }
+    }
+    if r.remaining() != 0 { fail params_bad(r) }
+}
+
+// Replaces every value only when the bytes are complete, finite and name the
+// same entries, shapes and order as the set. Otherwise nothing changes, not even the edit
+// counts. Sizes come from the set, never from the bytes, so no allocation depends on an
+// untrusted count. A load is an edit, so a tape recorded before it is Stale.
+fn ParamSet.load(mut s: ParamSet, bytes: [u8]) fails { ParamBytesError } {
+    params_walk(mut s,bytes,false)?
+    params_walk(mut s,bytes,true)?
+}
