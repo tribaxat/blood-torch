@@ -1,0 +1,25 @@
+BloodTorch device=NVIDIA GeForce RTX 3090 size=small parameters=116544 batch=3 context=544 vocab=257 memory=false fp32 seed=42
+workspace_bytes=43816704 generated_kernels=54
+cpu_loss=5.5531154 gpu_loss=5.5531125 cpu_norm=3.9340384 gpu_norm=3.9340367 max_grad_diff=3.874302e-7 max_weight_diff=4.6959613e-6
+BloodTorch device=NVIDIA GeForce RTX 3090 size=1x32 parameters=20992 batch=1 context=4096 vocab=257 memory=false fp32 seed=42
+workspace_bytes=37118720 generated_kernels=90
+cpu_loss=5.545327 gpu_loss=5.5453124 cpu_norm=2.271676 gpu_norm=2.271675 max_grad_diff=2.8163195e-6 max_weight_diff=8.5299835e-6
+BloodTorch device=NVIDIA GeForce RTX 3090 size=small parameters=116544 batch=16 context=128 vocab=257 memory=false fp32 seed=42
+workspace_bytes=58562304 generated_kernels=48
+cpu_loss=5.559721 gpu_loss=5.559723 cpu_norm=3.934689 gpu_norm=3.9346893 max_grad_diff=4.4703484e-7 max_weight_diff=1.7501414e-5
+BloodTorch device=NVIDIA GeForce RTX 3090 size=medium parameters=826240 batch=16 context=128 vocab=257 memory=false fp32 seed=42
+workspace_bytes=223009536 generated_kernels=88
+cpu_loss=5.5635395 gpu_loss=5.5635443 cpu_norm=9.914587 gpu_norm=9.914572 max_grad_diff=7.748604e-7 max_weight_diff=6.5885484e-5
+BloodTorch device=NVIDIA GeForce RTX 3090 size=large parameters=2718912 batch=16 context=128 vocab=257 memory=false fp32 seed=42
+workspace_bytes=507047680 generated_kernels=128
+cpu_loss=5.481331 gpu_loss=5.4813313 cpu_norm=13.679024 gpu_norm=13.678938 max_grad_diff=4.7683716e-7 max_weight_diff=6.57232e-5
+BloodTorch device=NVIDIA GeForce RTX 3090 size=small parameters=150336 batch=8 context=256 vocab=768 memory=true fp32 seed=42
+workspace_bytes=81942272 generated_kernels=54
+cpu_loss=6.6567984 gpu_loss=6.656802 cpu_norm=0.65616035 gpu_norm=0.6561595 max_grad_diff=8.568168e-8 max_weight_diff=3.9292034e-5
+BloodTorch device=NVIDIA GeForce RTX 3090 size=small parameters=166720 batch=4 context=512 vocab=1024 memory=true fp32 seed=42
+workspace_bytes=107435776 generated_kernels=54
+cpu_loss=6.9389887 gpu_loss=6.938985 cpu_norm=0.5640324 gpu_norm=0.56403196 max_grad_diff=9.872019e-8 max_weight_diff=1.532305e-5
+   Creating library cublas.lib and object cublas.exp
+ok: check
+ok: built cuda_example.main -> demo.exe
+GPU library loss 5.597386 -> 5.201494, restored 5.2014976

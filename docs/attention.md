@@ -10,12 +10,19 @@ The development worker accepts whole sequences at multiples of 32 from 128 throu
 
 Auxiliary recall (`memory`) has separate square attention and supports only 128, 256 and 512. Frozen absolute-position models remain CPU-only at 128. A batch over 65,536 targets is rejected. A supported context alone provides no guarantee of fit for a chosen width, vocabulary and layer count. Check the [configuration](configuration.md) and memory plan first.
 
+See the [RTX 3090 measurements](../benchmarks/attention/README.md) for a matched memory and throughput comparison.
+
 ## Checks
 
-After building the CLI and workers, run these commands from the root. The last three require CUDA.
+Build the CLI and CPU worker first. The CUDA checks also require a CUDA worker and standalone GPU trainer. Run the timing comparison without competing jobs.
 
 ```powershell
+./build.ps1
+./runtime/build.ps1
 ./verify/attention.ps1
+# CUDA
+./gpu/build.ps1
+./runtime/build.ps1 -Gpu
 ./verify/attention.ps1 -Gpu
 ./gpu/run.ps1 check-batch small 3 544
 ./verify/attention-benchmark.ps1
