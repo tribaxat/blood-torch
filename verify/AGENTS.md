@@ -11,6 +11,7 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | Save, restore and replay | `resume.ps1`, `snapshots.ps1`* |
 | CLI or worker configuration | `config.ps1`* |
 | Tensor and tape ownership, aliasing and index traps | `tensor.ps1` |
+| Optimizer and schedule state in a new process | `optimizers.ps1` |
 | Vocabulary or BPE | `vocabulary.ps1`* |
 | Memory accounting and refusals | `memory.ps1`* |
 | Rows, context and scoring | `batches.ps1`* |
@@ -23,7 +24,7 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | Tracked files, links and a clean build | `candidate.ps1`*, which tests the committed `HEAD` only |
 | External package use | `consumer.ps1 -Revision <sha>`, which needs a pushed revision |
 
-CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `decode.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `optimizers.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. `optimizers.ps1` restores optimizer state in a second process on the CPU. Read the script and its protocol before starting one.
+CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `decode.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one.
 
 ## Rules
 
