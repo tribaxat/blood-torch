@@ -1,0 +1,34 @@
+# Verification guide
+
+Applies to `verify/`. The root guide also applies. Build the CLI and CPU worker first. Most scripts need PowerShell 7.4 and write to a new folder in `runs/`.
+
+## Pick a check
+
+These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA builds.
+
+| Changed behavior | Script |
+| --- | --- |
+| Save, restore and replay | `resume.ps1`, `snapshots.ps1`* |
+| CLI or worker configuration | `config.ps1`* |
+| Vocabulary or BPE | `vocabulary.ps1`* |
+| Memory accounting and refusals | `memory.ps1`* |
+| Rows, context and scoring | `batches.ps1`* |
+| Precision settings | `precision.ps1`* |
+| Long contexts | `attention.ps1`* |
+| Gradient accumulation | `accumulation.ps1`* |
+| Streamed documents | `stream.ps1`* |
+| Scale runner | `ladder.ps1`*, where `-Gpu` starts the actual large runs |
+| Archived baseline | `test-baseline.ps1` |
+| Tracked files, links and a clean build | `candidate.ps1`*, which tests the committed `HEAD` only |
+| External package use | `consumer.ps1 -Revision <sha>`, which needs a pushed revision |
+
+CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `decode.ps1`, `matched.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one.
+
+## Rules
+
+- Run timing scripts alone on an idle machine. Do not combine them with builds or other checks.
+- Python and C++ files here are optional references. No required check may depend on them.
+- A script must fail on a missing reply, a wrong reply count or a nonzero exit code. Check `$LASTEXITCODE` after native commands.
+- Use synthetic input and a unique output path. Never write into `benchmarks/` from a check.
+- Keep thresholds and fixed inputs. `baseline-v1.json` is a frozen protocol, so a new workload needs a new protocol file.
+- Add a new CPU check to the [workflow](../.github/workflows/cpu.yml) only after the owner agrees.

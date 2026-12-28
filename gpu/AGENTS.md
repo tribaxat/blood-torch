@@ -1,0 +1,29 @@
+# CUDA guide
+
+Applies to `gpu/`. The root guide also applies.
+
+## Build and check
+
+Needs the CUDA 13 toolkit in `BLOODTORCH_CUDA` or `.tools/cu13`. See the [GPU setup](../GPU.md#gpu-setup).
+
+```powershell
+pwsh -NoProfile -File gpu/build.ps1
+pwsh -NoProfile -File gpu/run.ps1 check small
+pwsh -NoProfile -File gpu/run.ps1 check medium
+pwsh -NoProfile -File gpu/run.ps1 check large
+pwsh -NoProfile -File gpu/run.ps1 check small 768 256
+pwsh -NoProfile -File gpu/run.ps1 check small 1024 512
+```
+
+The last two cover learned memory. Use `check-batch 8x320 4 128` for a custom shape, row count and context. `gpu/build.ps1 -CheckOnly` type-checks without linking.
+
+## Rules
+
+- The CPU implementation is the reference. `check` compares a complete first update with it. The limits are in [what must match](../docs/baseline.md#what-must-match). Fix a mismatch instead of raising a limit.
+- `gpu/build.ps1` compiles copies in `runs/gpu-build`. Edit the sources here, never the copies.
+- The CUDA worker and `gpu/library.ps1` also compile these files. After a change to a shared file, run `runtime/build.ps1 -Gpu` and `gpu/library.ps1 -Run`.
+- FP32 is the default. BF16 and FP16 are opt-in and keep FP32 storage. See [precision](../docs/precision.md).
+- CUDA runs are not bit-exact because of floating-point atomic reductions. Compare with tolerances, not hashes.
+- The PTX target is sm_86, tested on one RTX 3090. Do not claim support for other hardware without a run.
+- If you change an allocation, check that the [memory plan](../docs/memory.md) still matches it.
+- Do not run checks while another training or benchmark job uses the GPU.

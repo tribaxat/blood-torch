@@ -1,0 +1,42 @@
+# Documentation index
+
+Start with the [project README](../README.md) for installation and the [project profile](stack.md) for the layout and commands.
+
+## Using BloodTorch
+
+| Read | When you |
+| --- | --- |
+| [Library guide](library.md) | Call BloodTorch from a Blood program or need the BT01 layout |
+| [Worker guide](../runtime/README.md) | Control training through JSON lines |
+| [Configuration](configuration.md) | Choose a model shape or look up historical settings |
+| [Memory](memory.md) | Estimate or limit memory before training |
+| [Snapshots](snapshots.md) | Save, resume or change a model file format |
+| [Release 0.4.0](release-0.4.0.md) | Migrate from v0.3.1 or check tested combinations |
+
+## Training features
+
+| Read | When you |
+| --- | --- |
+| [Accumulation](accumulation.md) | Need an effective batch larger than one chunk |
+| [Streaming](stream.md) | Train on documents from disk with a resumable cursor |
+| [Attention](attention.md) | Use contexts above 512 |
+| [Precision](precision.md) | Use BF16 or FP16 on CUDA |
+| [Decoding](decode.md) | Score or generate on CUDA |
+
+## Measurement protocols
+
+| Read | When you |
+| --- | --- |
+| [Baseline](baseline.md) | Check a change for correctness or speed regressions |
+| [Pilot](pilot.md) | Repeat the 10M-class run |
+| [Ladder](ladder.md) | Repeat the 32M, 64M and 125M-class runs |
+| [Matched comparison](matched.md) | Compare a worker with PyTorch at equal quality |
+| [GPU comparison](../GPU.md) | Set up CUDA or repeat the v0.2 comparison |
+
+## Project
+
+| Read | When you |
+| --- | --- |
+| [Ecosystem](ecosystem.md) | Decide which repository owns a piece of work |
+| [Contributing](../CONTRIBUTING.md) | Prepare a change |
+| [AI setup record](ai-setup.md) and [plan](ai-setup-plan.md) | Change the agent guides |
