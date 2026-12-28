@@ -1,0 +1,199 @@
+namespace bloodtorch
+
+// The small byte GPT of gpt.blood built from the tape, the layers and a ParamSet,
+// using only public calls: an external project could write it. See docs/composable-gpt.md.
+// Rotary positions, causal masking, residuals, tied embeddings and the MLP, with
+// no bias on the head and no memory. The flat parameter vector of GPT.init maps to
+// named parameters and back (GptTape.new, GptTape.flat).
+
+@derive(Copy, Eq, Show)
+enum GptTapeError {
+    // Not a plain rotary model of 32-channel heads: memory, absolute positions, another epsilon or a size outside GPT.shape_error.
+    Config,
+    // A flat vector or a list of parts with the wrong number of elements or entries.
+    Length { expected: u64, actual: u64 },
+    Param { error: ParamError }
+}
+
+@derive(Copy)
+struct GptTapeBlock { ln1: LayerNorm, qkv: Linear, out: Linear, ln2: LayerNorm, up: Linear, down: Linear }
+
+// Entries of the ParamSet in registration order: wte.table, then for each layer h<i>.ln1.gamma, ln1.beta,
+// ln2.gamma, ln2.beta, qkv.weight, qkv.bias, out.weight, out.bias, up.weight, up.bias, down.weight,
+// down.bias, then ln_f.gamma and ln_f.beta. This is the order of the flat vector.
+struct GptTape { config: GPT, wte: Embedding, blocks: Vec<GptTapeBlock>, last: LayerNorm }
+
+priv fn gpt_tape_bad(e: TensorError) -> GptTapeError {
+    GptTapeError.Param { error: ParamError.Tape { error: TapeError.Tensor { error: e } } }
+}
+
+priv fn gpt_tape_register(mut ps: ParamSet, name: str, move value: Tensor) -> ParamId fails { GptTapeError } {
+    try { ps.register(name,move value)? } catch { e => fail GptTapeError.Param { error: e } }
+}
+
+priv fn gpt_tape_vector(flat: [f32], at: u64, n: u64) -> Tensor fails { TensorError } {
+    let t = Tensor.zeros([n])?
+    let w = t.values_mut()
+    for i in 0..n { w[i] = flat[at+i] }
+    t
+}
+
+// The flat layout stores a layer as [outputs][inputs] followed by its bias. The tape's
+// Linear wants [inputs, outputs], so the weight is transposed on the way in.
+priv fn gpt_tape_weight(flat: [f32], d: Dense) -> Tensor fails { TensorError } {
+    let t = Tensor.zeros([d.inputs,d.outputs])?
+    let w = t.values_mut()
+    for j in 0..d.outputs { for i in 0..d.inputs { w[i*d.outputs+j] = flat[d.offset+j*d.inputs+i] } }
+    t
+}
+
+priv fn gpt_tape_norm(mut ps: ParamSet, flat: [f32], name: str, at: u64, n: u64) -> LayerNorm fails { GptTapeError } {
+    let g = try { gpt_tape_vector(flat,at,n)? } catch { e => fail gpt_tape_bad(e) }
+    let b = try { gpt_tape_vector(flat,at+n,n)? } catch { e => fail gpt_tape_bad(e) }
+    let gamma = gpt_tape_register(mut ps,"${name}.gamma",move g)?
+    let beta = gpt_tape_register(mut ps,"${name}.beta",move b)?
+    LayerNorm { gamma, beta, width: n }
+}
+
+priv fn gpt_tape_linear(mut ps: ParamSet, flat: [f32], name: str, d: Dense) -> Linear fails { GptTapeError } {
+    let w = try { gpt_tape_weight(flat,d)? } catch { e => fail gpt_tape_bad(e) }
+    let b = try { gpt_tape_vector(flat,d.offset+d.inputs*d.outputs,d.outputs)? } catch { e => fail gpt_tape_bad(e) }
+    let weight = gpt_tape_register(mut ps,"${name}.weight",move w)?
+    let bias = gpt_tape_register(mut ps,"${name}.bias",move b)?
+    Linear { weight, bias, inputs: d.inputs, outputs: d.outputs }
+}
+
+// A model and its parameter set with the values of the flat vector `flat` (GPT.init, a checkpoint's weights).
+// Refused with Config or Length before anything is allocated.
+fn GptTape.new(g: GPT, flat: [f32]) -> (GptTape, ParamSet) fails { GptTapeError } {
+    if g.memory || !g.shape_error().is_empty() { fail GptTapeError.Config }
+    if flat.len() != g.count() { fail GptTapeError.Length { expected: g.count(), actual: flat.len() } }
+    let ps = ParamSet.new()
+    let w = g.width
+    let table = try { Tensor.zeros([g.vocab,w])? } catch { e => fail gpt_tape_bad(e) }
+    let tv = table.values_mut()
+    for i in 0..g.vocab*w { tv[i] = flat[i] }
+    let wte = Embedding { table: gpt_tape_register(mut ps,"wte.table",move table)?, count: g.vocab, width: w }
+    let blocks = Vec.new<GptTapeBlock>()
+    for i in 0..g.layers {
+        let b = g.block(i)
+        let ln1 = gpt_tape_norm(mut ps,flat,"h${i}.ln1",b.n1,w)?
+        let ln2 = gpt_tape_norm(mut ps,flat,"h${i}.ln2",b.n2,w)?
+        let qkv = gpt_tape_linear(mut ps,flat,"h${i}.qkv",b.qkv)?
+        let out = gpt_tape_linear(mut ps,flat,"h${i}.out",b.out)?
+        let up = gpt_tape_linear(mut ps,flat,"h${i}.up",b.up)?
+        let down = gpt_tape_linear(mut ps,flat,"h${i}.down",b.down)?
+        blocks.push(GptTapeBlock { ln1, qkv, out, ln2, up, down })
+    }
+    let last = gpt_tape_norm(mut ps,flat,"ln_f",g.start(g.layers),w)?
+    (GptTape { config: g, wte, blocks, last }, ps)
+}
+
+priv fn gpt_tape_put(mut out: Vec<f32>, parts: Vec<Vec<f32>>, k: u64, at: u64, n: u64) fails { GptTapeError } {
+    if parts[k].len() != n { fail GptTapeError.Length { expected: n, actual: parts[k].len() } }
+    for i in 0..n { out[at+i] = parts[k][i] }
+}
+
+// Inverse of gpt_tape_weight and gpt_tape_vector for the two entries k and k+1 of a layer.
+priv fn gpt_tape_put_linear(mut out: Vec<f32>, parts: Vec<Vec<f32>>, k: u64, d: Dense) fails { GptTapeError } {
+    if parts[k].len() != d.inputs*d.outputs { fail GptTapeError.Length { expected: d.inputs*d.outputs, actual: parts[k].len() } }
+    for j in 0..d.outputs { for i in 0..d.inputs { out[d.offset+j*d.inputs+i] = parts[k][i*d.outputs+j] } }
+    gpt_tape_put(mut out,parts,k+1,d.offset+d.inputs*d.outputs,d.outputs)?
+}
+
+// The flat vector for per-entry data in registration order: values, gradients, or the moments of an
+// optimizer. parts[k] holds entry k in the shape order of the entry. The mapping is the inverse of GptTape.new,
+// weights are transposed back. The number of entries and each length must fit, else Length.
+fn GptTape.flat(m: GptTape, parts: Vec<Vec<f32>>) -> Vec<f32> fails { GptTapeError } {
+    let g = m.config
+    let w = g.width
+    if parts.len() != 12*g.layers+3 { fail GptTapeError.Length { expected: 12*g.layers+3, actual: parts.len() } }
+    let out = zeros(g.count())
+    gpt_tape_put(mut out,parts,0,0,g.vocab*w)?
+    for i in 0..g.layers {
+        let b = g.block(i)
+        let k = 1+12*i
+        gpt_tape_put(mut out,parts,k,b.n1,w)?
+        gpt_tape_put(mut out,parts,k+1,b.n1+w,w)?
+        gpt_tape_put(mut out,parts,k+2,b.n2,w)?
+        gpt_tape_put(mut out,parts,k+3,b.n2+w,w)?
+        gpt_tape_put_linear(mut out,parts,k+4,b.qkv)?
+        gpt_tape_put_linear(mut out,parts,k+6,b.out)?
+        gpt_tape_put_linear(mut out,parts,k+8,b.up)?
+        gpt_tape_put_linear(mut out,parts,k+10,b.down)?
+    }
+    gpt_tape_put(mut out,parts,12*g.layers+1,g.start(g.layers),w)?
+    gpt_tape_put(mut out,parts,12*g.layers+2,g.start(g.layers)+w,w)?
+    out
+}
+
+priv fn gpt_tape_parts(ps: ParamSet, grads: bool) -> Vec<Vec<f32>> {
+    let parts = Vec.new<Vec<f32>>()
+    for id in ps.ids() {
+        let p = Vec.new<f32>()
+        for x in if grads { ps.grad(id).values() } else { ps.value(id).values() } { p.push(x) }
+        parts.push(move p)
+    }
+    parts
+}
+
+// The parameters (or their gradients) of `ps`, a set made by GptTape.new, as a flat vector.
+fn GptTape.values_flat(m: GptTape, ps: ParamSet) -> Vec<f32> fails { GptTapeError } { m.flat(gpt_tape_parts(ps,false))? }
+fn GptTape.grads_flat(m: GptTape, ps: ParamSet) -> Vec<f32> fails { GptTapeError } { m.flat(gpt_tape_parts(ps,true))? }
+
+priv fn gpt_tape_split(mut t: GradTape, ps: ParamSet, five: Var, part: u64, rotate: bool) -> Var fails { TapeError } {
+    let s = t.slice(ps,five,2,part,part+1)?
+    let h = t.permute(ps,s,[0,2,3,1,4])?
+    if rotate { t.rotary(ps,h,32)? } else { h }
+}
+
+priv fn gpt_tape_wrap(e: TensorError) -> TapeError { TapeError.Tensor { error: e } }
+
+// Logits [rows, time, vocab] for `ids` of rows*time tokens, rows being sequences of `time`.
+// Position 0 of each sequence starts the rotary angle and no token sees a later one. A bad
+// length is Length and an id of vocab or more BadIndex, both before anything is recorded.
+fn GptTape.forward(m: GptTape, mut t: GradTape, ps: ParamSet, ids: [u64], time: u64) -> Var fails { TapeError } {
+    gpt_tape_logits(m,mut t,ps,ids,time,m.wte.table)?
+}
+
+// The head is the table that makes the logits: the embedding's own for the tie, and another entry in a test of the tie.
+priv fn gpt_tape_logits(m: GptTape, mut t: GradTape, ps: ParamSet, ids: [u64], time: u64, head: ParamId) -> Var fails { TapeError } {
+    if time == 0 || time > 4096 || ids.len() == 0 || ids.len()%time != 0 {
+        fail TapeError.Tensor { error: TensorError.Length { expected: time, actual: ids.len() } }
+    }
+    let w = m.config.width
+    let rows = ids.len()/time
+    let heads = w/32
+    let first = m.wte.forward(mut t,ps,ids)?
+    let mask = try { Tensor.zeros([time,time])? } catch { e => fail gpt_tape_wrap(e) }
+    let mw = mask.values_mut()
+    for i in 0..time { for j in (i+1)..time { mw[i*time+j] = std.f32.NEG_INFINITY } }
+    let scale = try { Tensor.zeros([])? } catch { e => fail gpt_tape_wrap(e) }
+    scale.set([],1.0/std.f32.sqrt(32.0))
+    let x = t.reshape(ps,first,[rows,time,w])?
+    let mask_var = t.input(move mask)
+    let scale_var = t.input(move scale)
+    for i in 0..m.blocks.len() {
+        let b = m.blocks[i]
+        let n1 = b.ln1.forward(mut t,ps,x)?
+        let five = t.reshape(ps,b.qkv.forward(mut t,ps,n1)?,[rows,time,3,heads,32])?
+        let q = gpt_tape_split(mut t,ps,five,0,true)?
+        let k = gpt_tape_split(mut t,ps,five,1,true)?
+        let v = gpt_tape_split(mut t,ps,five,2,false)?
+        let scores = t.matmul(ps,q,t.transpose(ps,k,3,4)?)?
+        let probs = t.softmax(ps,t.add(ps,t.mul(ps,scores,scale_var)?,mask_var)?)?
+        let merged = t.reshape(ps,t.permute(ps,t.matmul(ps,probs,v)?,[0,3,1,2,4])?,[rows,time,w])?
+        x = t.add(ps,x,b.out.forward(mut t,ps,merged)?)?
+        let n2 = b.ln2.forward(mut t,ps,x)?
+        let hidden = t.gelu(ps,b.up.forward(mut t,ps,n2)?)?
+        x = t.add(ps,x,b.down.forward(mut t,ps,hidden)?)?
+    }
+    let table = t.transpose(ps,t.param(ps,head)?,0,1)?
+    t.matmul(ps,m.last.forward(mut t,ps,x)?,table)?
+}
+
+// Mean cross-entropy over all rows*time targets, as GPT's cross_entropy.
+fn GptTape.loss(m: GptTape, mut t: GradTape, ps: ParamSet, ids: [u64], targets: [u64], time: u64) -> Var fails { TapeError } {
+    let logits = m.forward(mut t,ps,ids,time)?
+    t.cross_entropy(ps,logits,targets)?
+}

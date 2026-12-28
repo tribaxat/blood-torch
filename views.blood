@@ -124,19 +124,29 @@ fn TensorView.broadcast(v: TensorView, shape: [u64]) -> TensorView fails { Tenso
     TensorView { data: v.data, layout: v.layout.broadcast(shape)? }
 }
 
-// Copies the elements into new contiguous storage, whatever the layout.
+// Copies the elements into new contiguous storage, whatever the layout. One run along the
+// last axis at a time, with the storage position of its start moved by the steps of the outer axes.
 fn TensorView.to_tensor(v: TensorView) -> Tensor fails { TensorError } {
     let out = Tensor.zeros(v.layout.shape())?
-    let index: [u64; 8] = [0,0,0,0,0,0,0,0]
+    let l = v.layout
+    if l.count == 0 { return out }
     let at = out.data.view_of_mut()
-    for n in 0..out.layout.count {
-        at[n] = v.data[v.layout.position(index[0..v.layout.rank])]
-        // Odometer step over the row-major index.
-        let k = v.layout.rank
+    if l.rank == 0 { at[0] = v.data[l.offset]; return out }
+    let run = l.dims[l.rank-1]
+    let step = l.steps[l.rank-1]
+    let index: [u64; 8] = [0,0,0,0,0,0,0,0]
+    let from = l.offset
+    let n: u64 = 0
+    while n < l.count {
+        if step == 1 { for j in 0..run { at[n+j] = v.data[from+j] } } else { for j in 0..run { at[n+j] = v.data[from+j*step] } }
+        n = n+run
+        let k = l.rank-1
         while k > 0 {
             k = k-1
             index[k] = index[k]+1
-            if index[k] < v.layout.dims[k] { break }
+            from = from+l.steps[k]
+            if index[k] < l.dims[k] { break }
+            from = from-l.dims[k]*l.steps[k]
             index[k] = 0
         }
     }

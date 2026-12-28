@@ -1,0 +1,198 @@
+namespace gpt_bench
+
+// One update of the specialized trainer against the same update written with the
+// tape, layers, ParamSet and Optimizer (gpt_tape.blood). Run by verify/gpt-benchmark.ps1,
+// which copies this file to app/main.blood next to the library. One line each:
+//   hash,<name>,<fnv1a 64 of the bits, decimal>
+//   check,<case>,<what>,<value>
+//   window,<case>,<variant>,<phase>,<index>,<updates>,<ns>
+//   alloc,<case>,<variant>,<allocs>,<bytes>
+//   peak,<case>,<variant>,<rss_bytes_after_setup>,<peak_rss_bytes_after_updates>
+// Modes by argument: none times both variants in one process, windows alternating which goes first;
+// "peak spec" or "peak comp" runs only that variant, so the process peak belongs to it alone.
+// Variant "spec" is gradient() on one thread plus AdamW.update, "comp" a recorded tape with
+// GptTape.loss, backward, Optimizer.step and zero_grad. Both start from the same weights,
+// read the same ids and targets and use rate 0.003, decay 0.05, beta2 0.95 and clip 1.
+// Before any timing the first update of both is compared: loss within 1e-5, every gradient within 1e-4
+// of the largest gradient, weights within 0.05*rate (the tolerances of gpt_tape_tests.blood, one bound over all parameters).
+
+const WARMUPS: u64 = 2
+const WINDOWS: u64 = 5
+const RATE: f32 = 0.003
+const BATCHES: u64 = 4
+
+@overflow(wrap)
+fn fnv_f32(v: [f32]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for x in v { h = (h ^ x.to_bits().to_u64())*1099511628211 }
+    h
+}
+
+@overflow(wrap)
+fn fnv_u64(v: [u64]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for x in v { h = (h ^ x)*1099511628211 }
+    h
+}
+
+fn weights(g: bloodtorch.GPT, seed: u64) -> Vec<f32> {
+    let p = g.init(seed)
+    for i in 0..p.len() {
+        if p[i] == 1.0 { p[i] = 1.0+((i%5).to_f32()-2.0)*0.05 }
+        else if p[i] == 0.0 { p[i] = ((i%7).to_f32()-3.0)*0.02 }
+        else { p[i] = p[i]*8.0 }
+    }
+    p
+}
+
+fn ids(n: u64, vocab: u64, salt: u64) -> Vec<u64> {
+    let v = Vec.new<u64>()
+    for i in 0..n { v.push((i*i*7+i*13+salt*5+3)%vocab) }
+    v
+}
+
+struct Spec { p: Vec<f32>, opt: bloodtorch.AdamW }
+struct Comp { m: bloodtorch.GptTape, ps: bloodtorch.ParamSet, opt: bloodtorch.Optimizer }
+struct Case { name: str, layers: u64, width: u64, rows: u64, time: u64, reps: u64 }
+
+fn spec_update(g: bloodtorch.GPT, mut s: Spec, x: [u64], y: [u64], time: u64) -> f32 {
+    let w = bloodtorch.gradient(g,s.p,x,y,time)
+    let _ = s.opt.update(mut s.p,w.values,RATE)
+    w.loss
+}
+
+fn comp_update(mut c: Comp, x: [u64], y: [u64], time: u64) -> f32 fails { bloodtorch.TapeError, bloodtorch.OptimError } {
+    let t = bloodtorch.GradTape.new(true)
+    let loss = c.m.loss(mut t,c.ps,x,y,time)?
+    let value = t.value(c.ps,loss).values()[0]
+    t.backward(mut c.ps,loss)?
+    bloodtorch.GradTape.release(move t)
+    let _ = c.opt.step(mut c.ps)?
+    c.ps.zero_grad()
+    value
+}
+
+fn start_spec(g: bloodtorch.GPT, p: Vec<f32>) -> Spec { Spec { p: p.clone(), opt: bloodtorch.AdamW.new(g.count()) } }
+
+fn start_comp(g: bloodtorch.GPT, p: Vec<f32>) -> Comp fails { bloodtorch.GptTapeError, bloodtorch.OptimError } {
+    let built = bloodtorch.GptTape.new(g,p)?
+    let opt = bloodtorch.Optimizer.new(built.1,.Adamw,.Constant { rate: RATE },0.05,.Some(1.0),0.95)?
+    Comp { m: built.0, ps: built.1, opt }
+}
+
+fn max_ratio(a: [f32], b: [f32]) -> f64 {
+    let d: f32 = 0.0
+    let big: f32 = 0.0
+    for i in 0..a.len() {
+        d = std.f32.max(d,std.f32.abs(a[i]-b[i]))
+        big = std.f32.max(big,std.f32.abs(b[i]))
+    }
+    d.to_f64()/(big.to_f64()+0.0000000001)
+}
+
+// The first update of both from equal weights. Asserts the bounds above, so a wrong model never gets timed.
+fn check(c: Case, g: bloodtorch.GPT, p0: Vec<f32>, x: [u64], y: [u64]) needs { std.sys.Stdio }
+    fails { std.sys.IoError, bloodtorch.TapeError, bloodtorch.OptimError, bloodtorch.GptTapeError } {
+    let s = start_spec(g,p0)
+    let k = start_comp(g,p0)?
+    let want = bloodtorch.gradient(g,s.p,x,y,c.time)
+    let t = bloodtorch.GradTape.new(true)
+    let loss = k.m.loss(mut t,k.ps,x,y,c.time)?
+    let lv = t.value(k.ps,loss).values()[0]
+    t.backward(mut k.ps,loss)?
+    let grad = max_ratio(k.m.grads_flat(k.ps)?,want.values)
+    let _ = s.opt.update(mut s.p,want.values,RATE)
+    let _ = k.opt.step(mut k.ps)?
+    let weights = max_ratio(k.m.values_flat(k.ps)?,s.p)
+    let loss_diff = std.f32.abs(lv-want.loss)
+    std.sys.Stdio.write_out("check,${c.name},loss_difference,$loss_diff\n")?
+    std.sys.Stdio.write_out("check,${c.name},gradient_ratio,$grad\n")?
+    std.sys.Stdio.write_out("check,${c.name},weight_ratio,$weights\n")?
+    assert loss_diff <= 0.00001 && grad <= 0.0001 && std.f32.abs(max_ratio(k.m.values_flat(k.ps)?,s.p).to_f32()) < 1.0
+}
+
+fn window(c: Case, variant: str, phase: str, index: u64, g: bloodtorch.GPT, xs: [Vec<u64>], ys: [Vec<u64>], mut s: Spec, mut k: Comp) -> f32
+    needs { std.sys.Stdio } fails { std.sys.IoError, bloodtorch.TapeError, bloodtorch.OptimError } {
+    let sink: f32 = 0.0
+    let t0 = std.perf.now_ns()
+    for n in 0..c.reps {
+        let b = (index*c.reps+n)%BATCHES
+        sink = sink+(if variant == "spec" { spec_update(g,mut s,xs[b],ys[b],c.time) } else { comp_update(mut k,xs[b],ys[b],c.time)? })
+    }
+    let ns = std.perf.now_ns()-t0
+    std.sys.Stdio.write_out("window,${c.name},$variant,$phase,$index,${c.reps},$ns\n")?
+    sink
+}
+
+fn run_case(c: Case, mode: str) -> f32 needs { std.sys.Stdio } fails { std.sys.IoError, bloodtorch.TapeError, bloodtorch.OptimError, bloodtorch.GptTapeError } {
+    let g = bloodtorch.GPT { layers: c.layers, width: c.width }
+    let p0 = weights(g,7)
+    let xs = Vec.new<Vec<u64>>()
+    let ys = Vec.new<Vec<u64>>()
+    for b in 0..BATCHES {
+        xs.push(ids(c.rows*c.time,g.vocab,b*2))
+        ys.push(ids(c.rows*c.time,g.vocab,b*2+1))
+    }
+    let sink: f32 = 0.0
+    if mode == "time" {
+        std.sys.Stdio.write_out("hash,${c.name}.initial_weights,${fnv_f32(p0)}\n")?
+        for b in 0..BATCHES {
+            std.sys.Stdio.write_out("hash,${c.name}.ids$b,${fnv_u64(xs[b])}\n")?
+            std.sys.Stdio.write_out("hash,${c.name}.targets$b,${fnv_u64(ys[b])}\n")?
+        }
+        check(c,g,p0,xs[0],ys[0])?
+    }
+    let s = start_spec(g,p0)
+    let k = start_comp(g,p0)?
+    if mode == "time" {
+        for variant in ["spec","comp"] {
+            // Two updates first, so the counts are those of a warm update.
+            for n in 0..2 { sink = sink+(if variant == "spec" { spec_update(g,mut s,xs[n],ys[n],c.time) } else { comp_update(mut k,xs[n],ys[n],c.time)? }) }
+            let a0 = std.perf.heap_allocs()
+            let b0 = std.perf.heap_bytes()
+            sink = sink+(if variant == "spec" { spec_update(g,mut s,xs[2],ys[2],c.time) } else { comp_update(mut k,xs[2],ys[2],c.time)? })
+            let allocs = std.perf.heap_allocs()-a0
+            let bytes = std.perf.heap_bytes()-b0
+            std.sys.Stdio.write_out("alloc,${c.name},$variant,$allocs,$bytes\n")?
+        }
+        for i in 0..(WARMUPS+WINDOWS) {
+            let phase = if i < WARMUPS { "warmup" } else { "sample" }
+            let spec_first = i % 2 == 0
+            for step in 0..2 {
+                let is_spec = (step == 0) == spec_first
+                sink = sink+window(c,if is_spec { "spec" } else { "comp" },phase,i,g,xs,ys,mut s,mut k)?
+            }
+        }
+    } else {
+        let before = std.perf.rss_bytes() ?? 0
+        for n in 0..(WARMUPS+WINDOWS) {
+            sink = sink+(if mode == "peak-spec" { spec_update(g,mut s,xs[n%BATCHES],ys[n%BATCHES],c.time) } else { comp_update(mut k,xs[n%BATCHES],ys[n%BATCHES],c.time)? })
+        }
+        let peak = std.perf.peak_rss_bytes() ?? 0
+        std.sys.Stdio.write_out("peak,${c.name},${if mode == "peak-spec" { "spec" } else { "comp" }},$before,$peak\n")?
+    }
+    sink
+}
+
+fn cases() -> Vec<Case> {
+    let v = Vec.new<Case>()
+    v.push(Case { name: "layers2_width64_rows16_ctx128", layers: 2, width: 64, rows: 16, time: 128, reps: 3 })
+    v.push(Case { name: "layers2_width64_rows4_ctx512", layers: 2, width: 64, rows: 4, time: 512, reps: 2 })
+    v.push(Case { name: "layers1_width32_rows8_ctx32", layers: 1, width: 32, rows: 8, time: 32, reps: 40 })
+    v
+}
+
+// mode: time, peak-spec or peak-comp. A second argument picks one case by index for the peak modes.
+pub fn main() fails { std.sys.IoError, bloodtorch.TapeError, bloodtorch.OptimError, bloodtorch.GptTapeError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let mode = if args.len() >= 1 { args[0] } else { "time" }
+        assert mode == "time" || mode == "peak-spec" || mode == "peak-comp"
+        let all = cases()
+        let sink: f32 = 0.0
+        for i in 0..all.len() {
+            if mode == "time" || (args.len() == 2 && (std.num.parse_u64(args[1]) ?? 99999) == i) { sink = sink+run_case(all[i],mode)? }
+        }
+        std.sys.Stdio.write_out("sink,$sink\n")?
+    }
+}

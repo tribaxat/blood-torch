@@ -1,0 +1,601 @@
+namespace bloodtorch
+
+// Tolerances, fixed before the first comparison run and not loosened. f32 has a unit roundoff of
+// 2^-24 = 6e-8. Both trainers use f32 for values; the tape sums in f64 where the specialized trainer
+// sums in f32 (statistics, softmax denominators, reductions), so they differ at the level of a few
+// roundoffs per stage. A dot product of n terms is off by about sqrt(n) roundoffs in practice (n roundoffs at worst),
+// and a value passes through about a dozen such stages. With n <= 256 here that is 12*16*6e-8 = 1.2e-5
+// relative to the sum of the absolute terms as a pessimistic figure, 3e-6 as a typical one.
+//   logits, absolute: 2e-5 (logits are below 3 in size; set from the pessimistic figure)
+//   loss, absolute: 1e-5 (the loss is a mean of row losses, each moved by at most the largest logit error twice)
+//   every gradient, per named parameter: |a-b| <= 1e-4 * max|b| of that parameter (a few times the pessimistic
+//     figure, since a gradient adds the errors of the forward pass and of a longer backward chain, and weight gradients
+//     sum over every row). A wrong rule moves its parameter by 1e-1 and more.
+//   first and second moments, per named parameter: the same fraction of the largest value of that parameter
+//     (a moment is a weighted mean of gradients, and a second moment of their squares: twice the error)
+//   weights after an update, absolute: 0.05*rate per update. AdamW divides by sqrt(v)+1e-8, so a weight moves by
+//     rate*g/(|g|+1e-8) and the move is insensitive to g unless |g| is below about 1e-7 (then it is bounded by
+//     2*rate, the first step being a sign). Rounding differences of 1e-11 in such gradients give 1e-3*rate.
+//   the same gradients through Optimizer and through AdamW.update: exact, the arithmetic of every element is the same
+//   free-running updates (each trainer on its own weights): loss 1e-4, weights 0.05*rate per update
+//   future-token isolation: exact (bit equal). Masked scores are -inf, their probabilities exactly 0.
+//   hand values: 1e-6; GradCheck: its defaults
+const GT_LOGITS: f32 = 0.00002
+const GT_LOSS: f32 = 0.00001
+const GT_GRAD: f64 = 0.0001
+const GT_MOMENT: f64 = 0.0001
+const GT_WEIGHT: f32 = 0.05
+const GT_FREE_LOSS: f32 = 0.0001
+const GT_RATE: f32 = 0.003
+
+priv fn gt_nums(xs: [f32], shape: [u64]) -> Tensor fails { TensorError } {
+    let d = Vec.new<f32>()
+    for x in xs { d.push(x) }
+    Tensor.from_vec(move d,shape)?
+}
+
+priv fn gt_near(a: f32, b: f32, tol: f32) -> bool { std.f32.abs(a-b) <= tol }
+
+priv fn gt_all_near(t: Tensor, want: [f32], tol: f32) -> bool {
+    let v = t.values()
+    if v.len() != want.len() { return false }
+    for i in 0..v.len() { if !gt_near(v[i],want[i],tol) { return false } }
+    true
+}
+
+// Varied, nonuniform values with no repeats inside a row.
+priv fn gt_fill(shape: [u64], salt: u64) -> Tensor fails { TensorError } {
+    let t = Tensor.zeros(shape)?
+    let w = t.values_mut()
+    for i in 0..w.len() { w[i] = ((i*7+salt)%13).to_f32()*0.3-1.8 }
+    t
+}
+
+// One operation of the tape on slot 0 (shape [2,3,4]), with the input used twice (y + x), weighted and summed.
+// kind 0: softmax, 1: rotary with head 2, 2: rotary with head 4.
+priv fn gt_op_run(mut ps: ParamSet, grad: bool, kind: u64) -> f32 fails { TapeError, TensorError } {
+    let t = GradTape.new(grad)
+    let x = t.param(ps,ParamId { at: 0 })?
+    let y = if kind == 0 { t.softmax(ps,x)? } else { t.rotary(ps,x,if kind == 1 { 2 } else { 4 })? }
+    let u = t.add(ps,y,x)?
+    let w = t.input(gt_fill([2,3,4],5)?)
+    let s = t.sum(ps,t.mul(ps,u,w)?,[0,1,2],false)?
+    let v = t.value(ps,s).values()[0]
+    if grad { t.backward(mut ps,s)? }
+    v
+}
+
+// The output of one operation of the tape on a parameter, and the set after backward with a seed.
+priv fn gt_op_hand(xs: [f32], shape: [u64], softmax: bool, head: u64, seed: [f32]) -> (Tensor, ParamSet) fails { TapeError, TensorError } {
+    let ps = ParamSet.new()
+    let _ = ps.add(gt_nums(xs,shape)?)?
+    let t = GradTape.new(true)
+    let x = t.param(ps,ParamId { at: 0 })?
+    let y = if softmax { t.softmax(ps,x)? } else { t.rotary(ps,x,head)? }
+    let out = t.value(ps,y).view().to_tensor()?
+    t.backward_with(mut ps,y,gt_nums(seed,shape)?)?
+    (out, ps)
+}
+
+test "softmax has hand values and gradients, and is stable under a shift and a masked entry" {
+    // [0, ln 3] gives [1/4, 3/4]. Backward with seed (0,1): y*(g - sum(g*y)) = (-3/16, 3/16).
+    let a = gt_op_hand([0.0,1.0986123],[1,2],true,0,[0.0,1.0])?
+    assert gt_all_near(a.0,[0.25,0.75],0.000001)
+    assert gt_all_near(a.1.grad(ParamId { at: 0 }),[-0.1875,0.1875],0.000001)
+    let b = gt_op_hand([0.0,0.0],[2],true,0,[1.0,0.0])?
+    assert gt_all_near(b.1.grad(ParamId { at: 0 }),[0.25,-0.25],0.000001)
+    // A common shift of 1e4 changes nothing and cannot overflow. Rows are independent.
+    let c = gt_op_hand([10000.0,10001.0,0.0,1.0],[2,2],true,0,[0.0,0.0,0.0,0.0])?
+    assert gt_all_near(c.0,[0.26894143,0.7310586,0.26894143,0.7310586],0.000001)
+    // A -inf entry gets exactly 0, and the gradient to it is 0 and not NaN.
+    let d = gt_op_hand([0.0,std.f32.NEG_INFINITY,0.5],[3],true,0,[1.0,1.0,0.0])?
+    assert d.0.values()[1] == 0.0 && gt_near(d.0.values()[0]+d.0.values()[2],1.0,0.000001)
+    let dg = d.1.grad(ParamId { at: 0 }).values()
+    assert dg[1] == 0.0 && std.f32.is_finite(dg[0]) && std.f32.is_finite(dg[2])
+    // A row with nothing finite has no peak: NaN, as documented.
+    let e = gt_op_hand([std.f32.NEG_INFINITY,std.f32.NEG_INFINITY],[2],true,0,[0.0,0.0])?
+    assert std.f32.is_nan(e.0.values()[0])
+    // One element is 1 whatever its value, and has no gradient.
+    let f = gt_op_hand([-7.0],[1],true,0,[1.0])?
+    assert f.0.values()[0] == 1.0 && f.1.grad(ParamId { at: 0 }).values()[0] == 0.0
+}
+
+priv fn gt_refuse_softmax(mut t: GradTape, ps: ParamSet, x: Var) -> Option<TapeError> {
+    try { let _ = t.softmax(ps,x)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn gt_refuse_rotary(mut t: GradTape, ps: ParamSet, x: Var, head: u64) -> Option<TapeError> {
+    try { let _ = t.rotary(ps,x,head)?; Option.None } catch { e => .Some(e) }
+}
+
+test "softmax passes GradCheck with an input used twice and refuses bad shapes first" {
+    let ps = ParamSet.new()
+    let _ = ps.add(gt_fill([2,3,4],2)?)?
+    let r = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => gt_op_run(mut p,g,0) ?? std.f32.NAN })
+    assert r.ok() && r.checked == 24
+    let t = GradTape.new(true)
+    let scalar = t.input(gt_nums([1.0],[])?)
+    let empty = t.input(Tensor.zeros([2,0])?)
+    let n = t.len()
+    let c0 = std.perf.heap_allocs()
+    assert gt_refuse_softmax(mut t,ps,scalar) == Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 0 } })
+    assert gt_refuse_softmax(mut t,ps,empty) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 1, actual: 0 } })
+    assert gt_refuse_softmax(mut t,ps,Var { at: 99 }) == Option.Some(TapeError.UnknownVar)
+    assert std.perf.heap_allocs() == c0 && t.len() == n && t.ops() == n
+    // No rows is an empty result, not an error.
+    let none = t.input(Tensor.zeros([0,3])?)
+    let o = t.softmax(ps,none)?
+    assert t.value(ps,o).layout().shape() == [0,3]
+}
+
+test "rotary has hand values, keeps norms and has the transposed gradient" {
+    // One pair, head 2: position 0 is the identity, position 1 turns by 1 radian.
+    let a = gt_op_hand([1.0,0.0,1.0,0.0],[2,2],false,2,[0.0,0.0,1.0,0.0])?
+    assert gt_all_near(a.0,[1.0,0.0,0.5403023,0.84147098],0.000001)
+    assert gt_all_near(a.1.grad(ParamId { at: 0 }),[0.0,0.0,0.5403023,-0.84147098],0.000001)
+    let b = gt_op_hand([0.0,0.0,0.0,1.0],[2,2],false,2,[0.0,0.0,0.0,1.0])?
+    assert gt_all_near(b.0,[0.0,0.0,-0.84147098,0.5403023],0.000001)
+    // Head 4: pair 1 turns by 1/10000^(1/2) = 0.01 radian at position 1.
+    let c = gt_op_hand([1.0,0.0,1.0,0.0,1.0,0.0,1.0,0.0],[2,4],false,4,[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0])?
+    assert gt_all_near(c.0,[1.0,0.0,1.0,0.0,0.5403023,0.84147098,0.99995,0.0099998333],0.000001)
+    // Two heads of 2 channels use the same angles, and rotation keeps the length of every pair.
+    let d = gt_op_hand([3.0,4.0,3.0,4.0,3.0,4.0,3.0,4.0],[2,4],false,2,[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0])?
+    let v = d.0.values()
+    assert gt_near(v[4],v[6],0.000001) && gt_near(v[5],v[7],0.000001)
+    assert gt_near(v[4]*v[4]+v[5]*v[5],25.0,0.0001) && v[0] == 3.0 && v[1] == 4.0
+    // A rank 3 input rotates by the index along the second to last axis, in every batch.
+    let e = gt_op_hand([1.0,0.0,1.0,0.0,1.0,0.0,1.0,0.0],[2,2,2],false,2,[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0])?
+    assert gt_all_near(e.0,[1.0,0.0,0.5403023,0.84147098,1.0,0.0,0.5403023,0.84147098],0.000001)
+}
+
+test "rotary passes GradCheck with an input used twice and refuses bad heads first" {
+    for kind in 1..3 {
+        let ps = ParamSet.new()
+        let _ = ps.add(gt_fill([2,3,4],2)?)?
+        let r = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => gt_op_run(mut p,g,kind) ?? std.f32.NAN })
+        assert r.ok() && r.checked == 24
+    }
+    let ps = ParamSet.new()
+    let t = GradTape.new(true)
+    let x = t.input(gt_fill([2,3,4],1)?)
+    let vec = t.input(gt_fill([4],1)?)
+    let n = t.len()
+    let c0 = std.perf.heap_allocs()
+    assert gt_refuse_rotary(mut t,ps,vec,2) == Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 1 } })
+    assert gt_refuse_rotary(mut t,ps,x,0) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 0, actual: 4 } })
+    assert gt_refuse_rotary(mut t,ps,x,3) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 3, actual: 4 } })
+    assert gt_refuse_rotary(mut t,ps,x,8) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 8, actual: 4 } })
+    assert gt_refuse_rotary(mut t,ps,Var { at: 99 },2) == Option.Some(TapeError.UnknownVar)
+    assert std.perf.heap_allocs() == c0 && t.len() == n && t.ops() == n
+    let ok = t.rotary(ps,x,4)?
+    assert t.value(ps,ok).layout().shape() == [2,3,4] && t.len() == n+1
+}
+
+// Weights that give attention a clear shape: the init of GPT scaled by 8 (it is 0.02 at best, which makes every
+// score about 0), the norm gains moved off 1 and the zero biases and shifts off 0, all deterministic.
+priv fn gt_init(g: GPT, seed: u64) -> Vec<f32> {
+    let p = g.init(seed)
+    for i in 0..p.len() {
+        if p[i] == 1.0 { p[i] = 1.0+((i%5).to_f32()-2.0)*0.05 }
+        else if p[i] == 0.0 { p[i] = ((i%7).to_f32()-3.0)*0.02 }
+        else { p[i] = p[i]*8.0 }
+    }
+    p
+}
+
+priv fn gt_ids(n: u64, vocab: u64, salt: u64) -> Vec<u64> {
+    let ids = Vec.new<u64>()
+    for i in 0..n { ids.push((i*i*7+i*13+salt*5+3)%vocab) }
+    ids
+}
+
+priv fn gt_maxdiff(a: [f32], b: [f32]) -> f32 {
+    if a.len() != b.len() { return std.f32.INFINITY }
+    let worst: f32 = 0.0
+    for i in 0..a.len() {
+        let d = std.f32.abs(a[i]-b[i])
+        if !(d <= worst) { worst = d }
+    }
+    worst
+}
+
+priv fn gt_seg(mut s: Vec<u64>, lo: u64, hi: u64) { s.push(lo); s.push(hi) }
+
+// Start and end of each named parameter in the flat vector, in order.
+priv fn gt_segments(g: GPT) -> Vec<u64> {
+    let s = Vec.new<u64>()
+    let w = g.width
+    gt_seg(mut s,0,g.vocab*w)
+    for i in 0..g.layers {
+        let b = g.block(i)
+        gt_seg(mut s,b.n1,b.n1+w)
+        gt_seg(mut s,b.n1+w,b.n1+2*w)
+        gt_seg(mut s,b.n2,b.n2+w)
+        gt_seg(mut s,b.n2+w,b.n2+2*w)
+        for d in [b.qkv,b.out,b.up,b.down] {
+            gt_seg(mut s,d.offset,d.offset+d.inputs*d.outputs)
+            gt_seg(mut s,d.offset+d.inputs*d.outputs,d.offset+d.inputs*d.outputs+d.outputs)
+        }
+    }
+    gt_seg(mut s,g.start(g.layers),g.start(g.layers)+w)
+    gt_seg(mut s,g.start(g.layers)+w,g.start(g.layers)+2*w)
+    s
+}
+
+// The largest over the named parameters of max|a-b| divided by max|b| of that parameter, plus 1e-10 so a parameter of zeros compares by size.
+priv fn gt_ratio(a: [f32], b: [f32], g: GPT) -> f64 {
+    let segs = gt_segments(g)
+    let worst: f64 = 0.0
+    for k in 0..segs.len()/2 {
+        let d: f64 = 0.0
+        let big: f64 = 0.0
+        for i in segs[2*k]..segs[2*k+1] {
+            let x = std.f32.abs(a[i]-b[i]).to_f64()
+            if !(x <= d) { d = x }
+            if std.f32.abs(b[i]).to_f64() > big { big = std.f32.abs(b[i]).to_f64() }
+        }
+        let r = d/(big+0.0000000001)
+        if !(r <= worst) { worst = r }
+    }
+    worst
+}
+
+// First or second moments of each entry of an AdamW optimizer, read from Optimizer.save (docs/optimizers.md, version 1).
+priv fn gt_moments(bytes: [u8], ps: ParamSet, second: bool) -> Vec<Vec<f32>> {
+    let r = std.bytes.Reader.new(bytes)
+    let _ = r.take(59)
+    let out = Vec.new<Vec<f32>>()
+    for id in ps.ids() {
+        let n = ps.value(id).layout().len()
+        let len = r.u32_le() ?? 0
+        let _ = r.take(len.to_u64())
+        let _ = r.u8()
+        let rank = r.u8() ?? 0
+        let _ = r.take(rank.to_u64()*8)
+        let _ = r.u64_le()
+        let first = Vec.new<f32>()
+        let next = Vec.new<f32>()
+        for _ in 0..n { first.push(std.f32.from_bits(r.u32_le() ?? 0)) }
+        for _ in 0..n { next.push(std.f32.from_bits(r.u32_le() ?? 0)) }
+        out.push(if second { move next } else { move first })
+    }
+    assert r.remaining() == 0
+    out
+}
+
+// The set that holds the weights `p`, loaded into an existing set.
+priv fn gt_reload(g: GPT, mut ps: ParamSet, p: [f32]) fails { GptTapeError, LoadError } {
+    let fresh = GptTape.new(g,p)?
+    ps.load_from(fresh.1)?
+}
+
+@derive(Copy)
+struct GtStep { norm: f32, logits: f32, loss: f32, grad: f64, first: f64, second: f64, weights: f32 }
+
+// `steps` updates of the specialized trainer and the composed one from the same weights and ids, compared after
+// each. With `synced` the composed weights are replaced by the specialized ones after every update, so each
+// step compares one update from equal weights. Without, each trainer runs on its own weights.
+priv fn gt_steps(g: GPT, seed: u64, rows: u64, time: u64, steps: u64, synced: bool) -> Vec<GtStep>
+    fails { TapeError, TensorError, GptTapeError, OptimError, ParamError, LoadError } {
+    let p = gt_init(g,seed)
+    let built = GptTape.new(g,p)?
+    let m = built.0
+    let ps = built.1
+    let opt = Optimizer.new(ps,.Adamw,.Constant { rate: GT_RATE },0.05,.Some(1.0),0.95)?
+    let spec = AdamW.new(g.count())
+    let out = Vec.new<GtStep>()
+    for s in 0..steps {
+        let ids = gt_ids(rows*time,g.vocab,seed+s*3)
+        let tgt = gt_ids(rows*time,g.vocab,seed+s*3+1)
+        let pred = g.forward(p,ids,time)
+        let want = gradient(g,p,ids,tgt,time)
+        let t = GradTape.new(true)
+        let logits = m.forward(mut t,ps,ids,time)?
+        let loss = t.cross_entropy(ps,logits,tgt)?
+        let ld = gt_maxdiff(t.value(ps,logits).values(),pred.logits)
+        let lv = t.value(ps,loss).values()[0]
+        t.backward(mut ps,loss)?
+        let gr = gt_ratio(m.grads_flat(ps)?,want.values,g)
+        let norm = opt.step(mut ps)?
+        ps.zero_grad()
+        let _ = spec.update(mut p,want.values,GT_RATE)
+        let bytes = opt.save(ps)?
+        let f1 = gt_ratio(m.flat(gt_moments(bytes,ps,false))?,spec.first,g)
+        let f2 = gt_ratio(m.flat(gt_moments(bytes,ps,true))?,spec.second,g)
+        let wd = gt_maxdiff(m.values_flat(ps)?,p)
+        out.push(GtStep { norm, logits: ld, loss: std.f32.abs(lv-want.loss), grad: gr, first: f1, second: f2, weights: wd })
+        if synced { gt_reload(g,mut ps,p)? }
+    }
+    out
+}
+
+test "composed GPT matches the specialized trainer: logits, loss, gradients and one update, several shapes" {
+    // (layers, width, rows, time): two layers and one head, two heads and several rows, a short context, one position.
+    let cases: [(u64, u64, u64, u64)] = [(2,32,2,8),(1,64,3,5),(2,32,4,2),(1,32,4,1)]
+    for c in cases {
+        let r = gt_steps(GPT { layers: c.0, width: c.1 },c.0*100+c.1,c.2,c.3,1,true)?
+        let s = r[0]
+        // The gradient norm is above the clip limit 1, so the clipped update is the one compared.
+        assert s.norm > 1.0
+        assert s.logits <= GT_LOGITS
+        assert s.loss <= GT_LOSS
+        assert s.grad <= GT_GRAD
+        assert s.first <= GT_MOMENT && s.second <= 2.0*GT_MOMENT
+        assert s.weights <= GT_WEIGHT*GT_RATE
+    }
+}
+
+test "composed GPT matches over four updates from equal weights each time" {
+    let r = gt_steps(GPT { layers: 2, width: 32 },7,2,8,4,true)?
+    for s in r {
+        assert s.logits <= GT_LOGITS && s.loss <= GT_LOSS && s.grad <= GT_GRAD
+        assert s.first <= GT_MOMENT && s.second <= 2.0*GT_MOMENT
+        assert s.weights <= GT_WEIGHT*GT_RATE
+    }
+}
+
+test "composed GPT follows the specialized trainer over free-running updates" {
+    let r = gt_steps(GPT { layers: 1, width: 64 },11,3,5,4,false)?
+    // The first update starts from equal weights and meets the bounds of the synchronized test.
+    assert r[0].logits <= GT_LOGITS && r[0].grad <= GT_GRAD && r[0].weights <= GT_WEIGHT*GT_RATE
+    for k in 0..r.len() {
+        assert r[k].loss <= GT_FREE_LOSS
+        assert r[k].weights <= GT_WEIGHT*GT_RATE*(k+1).to_f32()
+    }
+}
+
+test "the same gradients give the same moments and weights through Optimizer and AdamW, exactly" {
+    let g = GPT { layers: 2, width: 32 }
+    let p = gt_init(g,3)
+    let built = GptTape.new(g,p)?
+    let m = built.0
+    let ps = built.1
+    let opt = Optimizer.new(ps,.Adamw,.Constant { rate: GT_RATE },0.05,.Some(1.0),0.95)?
+    let spec = AdamW.new(g.count())
+    for s in 0..3 {
+        let want = gradient(g,p,gt_ids(16,g.vocab,s),gt_ids(16,g.vocab,s+9),8)
+        // The specialized gradient, laid out by name, goes into the set through the tape as the seed of each leaf.
+        let named = GptTape.new(g,want.values)?
+        let t = GradTape.new(true)
+        for id in ps.ids() {
+            t.backward_with(mut ps,t.param(ps,id)?,named.1.value(id).view().to_tensor()?)?
+        }
+        let norm = opt.step(mut ps)?
+        ps.zero_grad()
+        let want_norm = spec.update(mut p,want.values,GT_RATE)
+        assert norm == want_norm
+        assert m.values_flat(ps)? == p
+        let bytes = opt.save(ps)?
+        assert m.flat(gt_moments(bytes,ps,false))? == spec.first
+        assert m.flat(gt_moments(bytes,ps,true))? == spec.second
+    }
+}
+
+priv fn gt_logits(m: GptTape, ps: ParamSet, ids: [u64], time: u64, record: bool) -> Vec<f32> fails { TapeError } {
+    let t = GradTape.new(record)
+    let l = m.forward(mut t,ps,ids,time)?
+    let out = Vec.new<f32>()
+    for x in t.value(ps,l).values() { out.push(x) }
+    out
+}
+
+test "a future token cannot change earlier logits, in any row, and inference gives the same bits" {
+    let g = GPT { layers: 2, width: 32 }
+    let built = GptTape.new(g,gt_init(g,13))?
+    let m = built.0
+    let ps = built.1
+    let time: u64 = 6
+    let ids = gt_ids(12,g.vocab,4)
+    let other = gt_ids(12,g.vocab,4)
+    other[4] = (ids[4]+1)%g.vocab
+    other[6+2] = (ids[6+2]+5)%g.vocab
+    let a = gt_logits(m,ps,ids,time,true)?
+    let b = gt_logits(m,ps,other,time,true)?
+    let v = g.vocab
+    // Row 0 changed at position 4: positions 0 to 3 are bit equal, 4 and 5 differ. Row 1 changed at 2.
+    assert a[0..4*v] == b[0..4*v]
+    assert a[4*v..5*v] != b[4*v..5*v] && a[5*v..6*v] != b[5*v..6*v]
+    assert a[6*v..8*v] == b[6*v..8*v]
+    assert a[8*v..9*v] != b[8*v..9*v]
+    // A row never reads another: row 1 of `ids` is the same sequence alone.
+    let alone = gt_logits(m,ps,ids[6..12],time,true)?
+    assert alone[0..6*v] == a[6*v..12*v]
+    // The same weights on an inference tape: the same bits.
+    assert gt_logits(m,ps,ids,time,false)? == a
+}
+
+test "tied weights add the gradient of the embedding use and of the head use" {
+    let g = GPT { layers: 1, width: 32 }
+    let p = gt_init(g,17)
+    let ids = gt_ids(12,g.vocab,2)
+    let tgt = gt_ids(12,g.vocab,6)
+    let tied = GptTape.new(g,p)?
+    let ps = tied.1
+    assert ps.element_count() == g.count()
+    let t = GradTape.new(true)
+    let loss = tied.0.loss(mut t,ps,ids,tgt,6)?
+    t.backward(mut ps,loss)?
+    // The same model with a second entry for the head, copied from the table: nothing is shared.
+    let split = GptTape.new(g,p)?
+    let sp = split.1
+    let head = sp.register("head.table",sp.value(split.0.wte.table).view().to_tensor()?)?
+    assert sp.element_count() == g.count()+g.vocab*g.width
+    let u = GradTape.new(true)
+    let logits = gpt_tape_logits(split.0,mut u,sp,ids,6,head)?
+    let l2 = u.cross_entropy(sp,logits,tgt)?
+    u.backward(mut sp,l2)?
+    let table = ps.grad(tied.0.wte.table).values()
+    let first = sp.grad(split.0.wte.table).values()
+    let second = sp.grad(head).values()
+    let both = false
+    for i in 0..table.len() {
+        assert table[i] == first[i]+second[i]
+        if first[i] != 0.0 && second[i] != 0.0 { both = true }
+    }
+    assert both
+    // The other parameters see one use and agree exactly.
+    for id in ps.ids() {
+        if id != tied.0.wte.table { assert ps.grad(id).values() == sp.grad(id).values() }
+    }
+}
+
+test "the flat vector and the named parameters map both ways" {
+    let g = GPT { layers: 2, width: 32 }
+    let p = gt_init(g,19)
+    let built = GptTape.new(g,p)?
+    let m = built.0
+    let ps = built.1
+    let w = g.width
+    assert ps.len() == 12*g.layers+3 && ps.element_count() == g.count()
+    assert ps.name(ps.ids()[0])? == "wte.table" && ps.name(ps.ids()[1])? == "h0.ln1.gamma"
+    assert ps.name(ps.ids()[13])? == "h1.ln1.gamma" && ps.name(ps.ids()[25])? == "ln_f.gamma" && ps.name(ps.ids()[26])? == "ln_f.beta"
+    assert ps.value(m.wte.table).layout().shape() == [g.vocab,w]
+    assert ps.value(m.blocks[1].qkv.weight).layout().shape() == [w,3*w]
+    assert ps.value(m.blocks[1].down.weight).layout().shape() == [4*w,w]
+    // Flat to named: element [i, j] of a weight is flat[offset + j*inputs + i], inputs counting along a row of the flat layout.
+    let b = g.block(1)
+    assert ps.value(m.blocks[1].qkv.weight).at([3,5]) == p[b.qkv.offset+5*w+3]
+    assert ps.value(m.blocks[1].down.weight).at([100,7]) == p[b.down.offset+7*4*w+100]
+    assert ps.value(m.blocks[1].qkv.bias).at([9]) == p[b.qkv.offset+3*w*w+9]
+    assert ps.value(m.blocks[0].ln2.beta).at([4]) == p[g.block(0).n2+w+4]
+    assert ps.value(m.last.gamma).at([2]) == p[g.start(g.layers)+2]
+    // Round trip, bit for bit.
+    assert m.values_flat(ps)? == p
+    // Named to flat: one named element moves one flat element.
+    ps.set(m.blocks[1].qkv.weight,[3,5],123.0)
+    let q = m.values_flat(ps)?
+    let at = b.qkv.offset+5*w+3
+    assert q[at] == 123.0
+    q[at] = p[at]
+    assert q == p
+    // The gradients of a backward pass come out in the same layout.
+    let ids = gt_ids(8,g.vocab,1)
+    let t = GradTape.new(true)
+    let loss = m.loss(mut t,ps,ids,gt_ids(8,g.vocab,2),8)?
+    t.backward(mut ps,loss)?
+    let flat = m.grads_flat(ps)?
+    assert flat.len() == g.count()
+    assert flat[at] == ps.grad(m.blocks[1].qkv.weight).at([3,5])
+}
+
+test "bad configurations, lengths and inputs are typed errors before any work" {
+    let g = GPT { layers: 1, width: 32 }
+    let p = gt_init(g,23)
+    assert gt_new_error(GPT { memory: true, ..g },p) == Option.Some(GptTapeError.Config)
+    assert gt_new_error(GPT { layers: 0, width: 32 },p) == Option.Some(GptTapeError.Config)
+    assert gt_new_error(GPT { layers: 1, width: 48 },p) == Option.Some(GptTapeError.Config)
+    assert gt_new_error(GPT { absolute_head: 32, ..g },p) == Option.Some(GptTapeError.Config)
+    assert gt_new_error(g,p[0..p.len()-1]) == Option.Some(GptTapeError.Length { expected: g.count(), actual: g.count()-1 })
+    let built = GptTape.new(g,p)?
+    let m = built.0
+    let ps = built.1
+    let parts = Vec.new<Vec<f32>>()
+    assert gt_flat_error(m,parts) == Option.Some(GptTapeError.Length { expected: 15, actual: 0 })
+    for i in 0..15 { parts.push(Vec.filled<f32>(1,0.0)) }
+    assert gt_flat_error(m,parts) == Option.Some(GptTapeError.Length { expected: g.vocab*g.width, actual: 1 })
+    let t = GradTape.new(true)
+    let n = t.len()
+    let ids = gt_ids(6,g.vocab,1)
+    let bad: [u64] = [1,2,g.vocab,3]
+    let c0 = std.perf.heap_allocs()
+    assert gt_forward_error(m,mut t,ps,ids,0) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 0, actual: 6 } })
+    assert gt_forward_error(m,mut t,ps,ids,4) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 4, actual: 6 } })
+    assert gt_forward_error(m,mut t,ps,[],3) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 3, actual: 0 } })
+    assert gt_forward_error(m,mut t,ps,ids,4097) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 4097, actual: 6 } })
+    assert gt_forward_error(m,mut t,ps,bad,2) == Option.Some(TapeError.BadIndex { at: 2, value: g.vocab })
+    assert std.perf.heap_allocs() == c0 && t.len() == n && t.ops() == n
+    // A target at or above the vocabulary is refused by the loss.
+    let l = m.forward(mut t,ps,ids,3)?
+    let before = t.len()
+    let e = gt_refuse_loss(mut t,ps,l,[0,1,2,3,4,g.vocab])
+    assert e == Option.Some(TapeError.BadIndex { at: 5, value: g.vocab }) && t.len() == before
+}
+
+priv fn gt_new_error(g: GPT, p: [f32]) -> Option<GptTapeError> {
+    try { let _ = GptTape.new(g,p)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn gt_flat_error(m: GptTape, parts: Vec<Vec<f32>>) -> Option<GptTapeError> {
+    try { let _ = m.flat(parts)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn gt_forward_error(m: GptTape, mut t: GradTape, ps: ParamSet, ids: [u64], time: u64) -> Option<TapeError> {
+    try { let _ = m.forward(mut t,ps,ids,time)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn gt_refuse_loss(mut t: GradTape, ps: ParamSet, x: Var, labels: [u64]) -> Option<TapeError> {
+    try { let _ = t.cross_entropy(ps,x,labels)?; Option.None } catch { e => .Some(e) }
+}
+
+// True when t holds, in row-major order, the element v.at(index) for every index.
+priv fn gt_copy_is_view(v: TensorView, t: Tensor) -> bool {
+    let shape = v.layout().shape()
+    if t.layout().shape() != shape { return false }
+    let n = t.layout().len()
+    let index = Vec.filled<u64>(shape.len(),0)
+    for k in 0..n {
+        if t.values()[k] != v.at(index) { return false }
+        let a = shape.len()
+        while a > 0 {
+            a = a-1
+            index[a] = index[a]+1
+            if index[a] < shape[a] { break }
+            index[a] = 0
+        }
+    }
+    true
+}
+
+test "to_tensor copies the elements of every kind of view in row-major order" {
+    let x = gt_fill([3,4,5,2],1)?
+    let y = gt_fill([6],4)?
+    let s = gt_fill([],2)?
+    assert gt_copy_is_view(x.view(),x.view().to_tensor()?)
+    assert gt_copy_is_view(x.view().permute([2,0,3,1])?,x.view().permute([2,0,3,1])?.to_tensor()?)
+    assert gt_copy_is_view(x.view().transpose(2,3)?,x.view().transpose(2,3)?.to_tensor()?)
+    assert gt_copy_is_view(x.view().slice(1,1,3)?.slice(3,1,2)?,x.view().slice(1,1,3)?.slice(3,1,2)?.to_tensor()?)
+    assert gt_copy_is_view(x.view().slice(2,2,5)?,x.view().slice(2,2,5)?.to_tensor()?)
+    // Stretched axes, also the last one, and a scalar stretched to a matrix.
+    assert gt_copy_is_view(y.view().reshape([6,1])?.broadcast([6,4])?,y.view().reshape([6,1])?.broadcast([6,4])?.to_tensor()?)
+    assert gt_copy_is_view(y.view().broadcast([2,3,6])?,y.view().broadcast([2,3,6])?.to_tensor()?)
+    assert gt_copy_is_view(s.view().broadcast([2,3])?,s.view().broadcast([2,3])?.to_tensor()?)
+    assert gt_copy_is_view(s.view(),s.view().to_tensor()?)
+    // No elements: an empty tensor of the same shape.
+    let e = Tensor.zeros([3,0,2])?
+    assert e.view().to_tensor()?.layout().shape() == [3,0,2]
+    assert y.view().slice(0,2,2)?.to_tensor()?.layout().len() == 0
+}
+
+test "a matrix shared by a batch gets the sum over the batch as its gradient, from one product" {
+    // y = x*w with x [2,3,4] and w [4,5]: dw[i][j] = sum over b, t of x[b][t][i]*g[b][t][j], exact on dyadic values.
+    let ps = ParamSet.new()
+    let xid = ps.add(gt_fill([2,3,4],1)?)?
+    let wid = ps.add(gt_fill([4,5],2)?)?
+    let seed = gt_fill([2,3,5],3)?
+    let t = GradTape.new(true)
+    let y = t.matmul(ps,t.param(ps,xid)?,t.param(ps,wid)?)?
+    t.backward_with(mut ps,y,seed.view().to_tensor()?)?
+    let dw = ps.grad(wid).values()
+    let dx = ps.grad(xid).values()
+    for i in 0..4 { for j in 0..5 {
+        let want: f32 = 0.0
+        for r in 0..6 { want = want+ps.value(xid).values()[r*4+i]*seed.values()[r*5+j] }
+        assert dw[i*5+j] == want
+    } }
+    for r in 0..6 { for i in 0..4 {
+        let want: f32 = 0.0
+        for j in 0..5 { want = want+seed.values()[r*5+j]*ps.value(wid).values()[i*5+j] }
+        assert dx[r*4+i] == want
+    } }
+    // The same with a matrix in front: a batch of matrices times a batch of matrices keeps its batch.
+    let qs = ParamSet.new()
+    let a = qs.add(gt_fill([2,3,4],1)?)?
+    let b = qs.add(gt_fill([2,4,5],2)?)?
+    let u = GradTape.new(true)
+    let z = u.matmul(qs,u.param(qs,a)?,u.param(qs,b)?)?
+    u.backward_with(mut qs,z,seed.view().to_tensor()?)?
+    assert qs.grad(b).layout().shape() == [2,4,5]
+    let first: f32 = 0.0
+    for t in 0..3 { first = first+qs.value(a).values()[t*4+1]*seed.values()[t*5+2] }
+    assert qs.grad(b).values()[1*5+2] == first
+}

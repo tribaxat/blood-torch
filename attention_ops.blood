@@ -1,0 +1,112 @@
+namespace bloodtorch
+
+// Softmax over the last axis and rotary positions on the tape, the two
+// operations that a GPT block cannot compose from the arithmetic nodes without
+// losing stability (softmax) or going many times slower (rotary). See
+// docs/composable-gpt.md. Each is one node with its own backward rule.
+
+// Row of the softmax: the peak is subtracted first, the exponentials are kept in the
+// output, summed in f64 and scaled once. A -inf entry gives exactly 0. A row of only
+// -inf has no peak to subtract and gives NaN, as does any NaN in the row.
+priv fn attn_softmax_row(s: [f32], mut o: [f32], at: u64, n: u64) {
+    let peak = s[at]
+    for j in 0..n { peak = std.f32.max(peak,s[at+j]) }
+    let sum: f64 = 0.0
+    // A masked entry is exactly 0, and costs no exponential.
+    for j in 0..n {
+        o[at+j] = if s[at+j] == std.f32.NEG_INFINITY { 0.0 } else { std.f32.exp(s[at+j]-peak) }
+        sum = sum+o[at+j].to_f64()
+    }
+    let inv = (1.0/sum).to_f32()
+    for j in 0..n { o[at+j] = o[at+j]*inv }
+}
+
+// y = exp(x-peak)/sum(exp(x-peak)) over the last axis. A scalar or an empty last axis is
+// refused (Rank, Length) before anything is allocated. No rows is an empty result.
+fn GradTape.softmax(mut t: GradTape, ps: ParamSet, x: Var) -> Var fails { TapeError } {
+    tape_check(t,ps,x)?
+    let out = {
+        let v = tape_operand(t,ps,x)
+        let shape = layers_rows(v)?
+        let o = tape_zeros(v.layout().shape())?
+        let w = o.values_mut()
+        let s = v.values()
+        for r in 0..shape.0 { attn_softmax_row(s,mut w,r*shape.1,shape.1) }
+        o
+    }
+    tape_push(mut t,move out,TapeOp.Softmax { x })
+}
+
+// dx = y*(g - sum(g*y)) per row, from the node's own value y. The sum is in f64.
+priv fn attn_back_softmax(mut d: Tensor, g: Tensor, y: Tensor) {
+    let n = y.layout().dims[y.layout().rank-1]
+    let o = d.values_mut()
+    let s = g.values()
+    let p = y.values()
+    for r in 0..p.len()/n {
+        let at = r*n
+        let dot: f64 = 0.0
+        for j in 0..n { dot = dot+s[at+j].to_f64()*p[at+j].to_f64() }
+        let c = dot.to_f32()
+        for j in 0..n { o[at+j] = o[at+j]+p[at+j]*(s[at+j]-c) }
+    }
+}
+
+// cos and sin of position/10000^(j/(head/2)) for pair j, as GPT.forward (attention.blood
+// rotate) computes them in f32. Row `pos` holds head/2 cosines and then head/2 sines.
+priv fn attn_angles(time: u64, head: u64) -> Vec<f32> {
+    let half = head/2
+    let table = zeros(time*head)
+    for p in 0..time {
+        for j in 0..half {
+            let angle = p.to_f32()/std.f32.pow(10000.0,j.to_f32()/half.to_f32())
+            table[p*head+j] = std.f32.cos(angle)
+            table[p*head+half+j] = std.f32.sin(angle)
+        }
+    }
+    table
+}
+
+// Rotates the adjacent channel pairs (2j, 2j+1) inside each group of `head` channels of the
+// last axis by the angle of the position, the index along the axis before it. x is [.., time, channels],
+// and head is an even divisor of channels. The result is x with a = a*c - b*s, b = a*s + b*c.
+// Anything else is Rank (fewer than 2 axes) or Length { expected: head, actual: channels }, before allocation.
+fn GradTape.rotary(mut t: GradTape, ps: ParamSet, x: Var, head: u64) -> Var fails { TapeError } {
+    tape_check(t,ps,x)?
+    let out = {
+        let v = tape_operand(t,ps,x)
+        let l = v.layout()
+        if l.rank < 2 { fail TapeError.Tensor { error: TensorError.Rank { rank: l.rank } } }
+        let c = l.dims[l.rank-1]
+        if head == 0 || head%2 != 0 || c%head != 0 { fail TapeError.Tensor { error: TensorError.Length { expected: head, actual: c } } }
+        let o = tape_zeros(l.shape())?
+        attn_rotate(mut o.values_mut(),v.values(),l.dims[l.rank-2],c,head,false)
+        o
+    }
+    tape_push(mut t,move out,TapeOp.Rotary { x, head })
+}
+
+// o = rotation of s by the angle table. Backward uses the inverse rotation, the transpose of the forward one, and adds it into d.
+priv fn attn_rotate(mut o: [f32], s: [f32], time: u64, c: u64, head: u64, inverse: bool) {
+    let table = attn_angles(time,head)
+    let half = head/2
+    for r in 0..s.len()/c {
+        let p = (r%time)*head
+        for h in 0..c/head {
+            for j in 0..half {
+                let i = r*c+h*head+2*j
+                let cs = table[p+j]
+                let sn = if inverse { -table[p+half+j] } else { table[p+half+j] }
+                let a = s[i]
+                let b = s[i+1]
+                o[i] = o[i]+a*cs-b*sn
+                o[i+1] = o[i+1]+a*sn+b*cs
+            }
+        }
+    }
+}
+
+priv fn attn_back_rotary(mut d: Tensor, g: Tensor, head: u64) {
+    let l = d.layout()
+    attn_rotate(mut d.values_mut(),g.values(),l.dims[l.rank-2],l.dims[l.rank-1],head,true)
+}

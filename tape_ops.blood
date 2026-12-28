@@ -214,6 +214,16 @@ priv fn tape_back_matmul_a(mut d: Tensor, g: Tensor, b: Tensor) fails { TapeErro
 
 priv fn tape_back_matmul_b(mut d: Tensor, g: Tensor, a: Tensor) fails { TapeError } {
     let r = a.layout().rank
+    // One matrix shared by a batch of a: a single product over all the rows of the batch,
+    // instead of a product per batch element that is summed afterwards.
+    if d.layout().rank == 2 && r > 2 {
+        let rows: u64 = 1
+        for i in 0..r-1 { rows = rows*a.layout().dims[i] }
+        let n = g.layout().dims[g.layout().rank-1]
+        let q = try { a.view().reshape([rows,a.layout().dims[r-1]])?.transpose(0,1)?.matmul(g.view().reshape([rows,n])?)? } catch { e => fail TapeError.Tensor { error: e } }
+        tape_accumulate(mut d,q,false)
+        return
+    }
     let p = try { a.view().transpose(r-2,r-1)?.matmul(g.view())? } catch { e => fail TapeError.Tensor { error: e } }
     tape_unbroadcast(mut d,p,false)?
 }

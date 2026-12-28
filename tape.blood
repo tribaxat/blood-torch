@@ -80,7 +80,9 @@ enum TapeOp {
     LayerNorm { x: Var, gamma: Var, beta: Var },
     Embedding { table: Var, ids: Vec<u64> },
     CrossEntropy { logits: Var, labels: Vec<u64> },
-    View { src: Var, layout: Layout }
+    View { src: Var, layout: Layout },
+    Softmax { x: Var },
+    Rotary { x: Var, head: u64 }
 }
 
 // FNV-1a over the bit patterns. It catches a replaced tensor whose edit
@@ -157,6 +159,16 @@ priv fn Tensor.add_from(mut d: Tensor, g: Tensor) {
     for i in 0..x.len() { x[i] = x[i]+s[i] }
 }
 
+// Makes the gradient buffer of node i, zeros in the shape of its value, unless it exists.
+priv fn tape_need(mut grads: Vec<Tensor>, t: GradTape, ps: ParamSet, i: u64) fails { TapeError } {
+    let shape = t.operand(ps,Var { at: i }).layout().shape()
+    if grads[i].layout().shape() != shape {
+        let fresh = tape_zeros(shape)?
+        let old = tape_swap(mut grads,i,move fresh)?
+        Tensor.release(move old)
+    }
+}
+
 // Leaves the slot empty. A node's gradient is final once it is passed on.
 priv fn tape_take(mut grads: Vec<Tensor>, i: u64) -> Tensor fails { TapeError } {
     let empty = tape_zeros([0])?
@@ -180,6 +192,7 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
                 .Add { a, b } | .Mul { a, b } | .Sub { a, b } | .Div { a, b } | .MatMul { a, b } => { live[a.at] = true; live[b.at] = true },
                 .Sum { src, .. } | .Mean { src, .. } | .Max { src, .. } => live[src.at] = true,
                 .Relu { x } | .Gelu { x } => live[x.at] = true,
+                .Softmax { x } | .Rotary { x, .. } => live[x.at] = true,
                 .LayerNorm { x, gamma, beta } => { live[x.at] = true; live[gamma.at] = true; live[beta.at] = true },
                 .Embedding { table, .. } => live[table.at] = true,
                 .CrossEntropy { logits, .. } => live[logits.at] = true,
@@ -210,6 +223,7 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
                 .Add { a, b } | .Mul { a, b } | .Sub { a, b } | .Div { a, b } | .MatMul { a, b } => need[a.at] || need[b.at],
                 .Sum { src, .. } | .Mean { src, .. } | .Max { src, .. } => need[src.at],
                 .Relu { x } | .Gelu { x } => need[x.at],
+                .Softmax { x } | .Rotary { x, .. } => need[x.at],
                 .LayerNorm { x, gamma, beta } => need[x.at] || need[gamma.at] || need[beta.at],
                 .Embedding { table, .. } => need[table.at],
                 .CrossEntropy { logits, .. } => need[logits.at],
@@ -218,77 +232,101 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
             }
         }
     }
+    // A buffer is made when the first rule adds into it (tape_need), not for every node up front, so the
+    // peak holds the gradients of the nodes in flight and not those of the whole graph.
     let grads = Vec.with_capacity<Tensor>(n)
-    for i in 0..n {
-        grads.push(if need[i] { tape_zeros(t.operand(ps,Var { at: i }).layout().shape())? } else { tape_zeros([0])? })
+    for i in 0..n { grads.push(tape_zeros([0])?) }
+    if need[root.at] {
+        tape_need(mut grads,t,ps,root.at)?
+        grads[root.at].add_from(seed)
     }
-    if need[root.at] { grads[root.at].add_from(seed) }
     for k in 0..n {
         let i = root.at-k
         if need[i] {
             match t.ops[i] {
                 .Add { a, b } => {
                     let g = tape_take(mut grads,i)?
-                    if need[a.at] { tape_unbroadcast(mut grads[a.at],g,false)? }
-                    if need[b.at] { tape_unbroadcast(mut grads[b.at],g,false)? }
+                    if need[a.at] { tape_need(mut grads,t,ps,a.at)?; tape_unbroadcast(mut grads[a.at],g,false)? }
+                    if need[b.at] { tape_need(mut grads,t,ps,b.at)?; tape_unbroadcast(mut grads[b.at],g,false)? }
                 },
                 .Sub { a, b } => {
                     let g = tape_take(mut grads,i)?
-                    if need[a.at] { tape_unbroadcast(mut grads[a.at],g,false)? }
-                    if need[b.at] { tape_unbroadcast(mut grads[b.at],g,true)? }
+                    if need[a.at] { tape_need(mut grads,t,ps,a.at)?; tape_unbroadcast(mut grads[a.at],g,false)? }
+                    if need[b.at] { tape_need(mut grads,t,ps,b.at)?; tape_unbroadcast(mut grads[b.at],g,true)? }
                 },
                 .Mul { a, b } => {
                     let g = tape_take(mut grads,i)?
-                    if need[a.at] { tape_back_mul(mut grads[a.at],g,t.operand(ps,b))? }
-                    if need[b.at] { tape_back_mul(mut grads[b.at],g,t.operand(ps,a))? }
+                    if need[a.at] { tape_need(mut grads,t,ps,a.at)?; tape_back_mul(mut grads[a.at],g,t.operand(ps,b))? }
+                    if need[b.at] { tape_need(mut grads,t,ps,b.at)?; tape_back_mul(mut grads[b.at],g,t.operand(ps,a))? }
                 },
                 .Div { a, b } => {
                     let g = tape_take(mut grads,i)?
-                    if need[a.at] { tape_back_div_a(mut grads[a.at],g,t.operand(ps,b))? }
-                    if need[b.at] { tape_back_div_b(mut grads[b.at],g,t.operand(ps,a),t.operand(ps,b))? }
+                    if need[a.at] { tape_need(mut grads,t,ps,a.at)?; tape_back_div_a(mut grads[a.at],g,t.operand(ps,b))? }
+                    if need[b.at] { tape_need(mut grads,t,ps,b.at)?; tape_back_div_b(mut grads[b.at],g,t.operand(ps,a),t.operand(ps,b))? }
                 },
                 .Sum { src, axes } => {
                     let g = tape_take(mut grads,i)?
+                    tape_need(mut grads,t,ps,src.at)?
                     tape_back_fold(mut grads,src.at,g,axes,false)?
                 },
                 .Mean { src, axes } => {
                     let g = tape_take(mut grads,i)?
+                    tape_need(mut grads,t,ps,src.at)?
                     tape_back_fold(mut grads,src.at,g,axes,true)?
                 },
                 .Max { src, axes } => {
                     let g = tape_take(mut grads,i)?
+                    tape_need(mut grads,t,ps,src.at)?
                     tape_back_max(mut grads[src.at],g,t.operand(ps,src),t.operand(ps,Var { at: i }),axes)?
                 },
                 .MatMul { a, b } => {
                     let g = tape_take(mut grads,i)?
-                    if need[a.at] { tape_back_matmul_a(mut grads[a.at],g,t.operand(ps,b))? }
-                    if need[b.at] { tape_back_matmul_b(mut grads[b.at],g,t.operand(ps,a))? }
+                    if need[a.at] { tape_need(mut grads,t,ps,a.at)?; tape_back_matmul_a(mut grads[a.at],g,t.operand(ps,b))? }
+                    if need[b.at] { tape_need(mut grads,t,ps,b.at)?; tape_back_matmul_b(mut grads[b.at],g,t.operand(ps,a))? }
                 },
                 .Relu { x } => {
                     let g = tape_take(mut grads,i)?
+                    tape_need(mut grads,t,ps,x.at)?
                     layers_back_relu(mut grads[x.at],g,t.operand(ps,x))
                 },
                 .Gelu { x } => {
                     let g = tape_take(mut grads,i)?
+                    tape_need(mut grads,t,ps,x.at)?
                     layers_back_gelu(mut grads[x.at],g,t.operand(ps,x))
                 },
                 .LayerNorm { x, gamma, beta } => {
                     let g = tape_take(mut grads,i)?
+                    if need[x.at] { tape_need(mut grads,t,ps,x.at)? }
+                    if need[gamma.at] { tape_need(mut grads,t,ps,gamma.at)? }
+                    if need[beta.at] { tape_need(mut grads,t,ps,beta.at)? }
                     let r = layers_back_norm(mut grads[x.at],g,t.operand(ps,x),t.operand(ps,gamma),need[x.at])?
                     if need[gamma.at] { grads[gamma.at].add_from(r.0) }
                     if need[beta.at] { grads[beta.at].add_from(r.1) }
                 },
                 .Embedding { table, ids } => {
                     let g = tape_take(mut grads,i)?
+                    tape_need(mut grads,t,ps,table.at)?
                     layers_back_embedding(mut grads[table.at],g,ids)
                 },
                 .CrossEntropy { logits, labels } => {
                     let g = tape_take(mut grads,i)?
+                    tape_need(mut grads,t,ps,logits.at)?
                     layers_back_loss(mut grads[logits.at],g,t.operand(ps,logits),labels)
                 },
                 .View { src, layout } => {
                     let g = tape_take(mut grads,i)?
+                    tape_need(mut grads,t,ps,src.at)?
                     tape_scatter(mut grads[src.at],g,layout)
+                },
+                .Softmax { x } => {
+                    let g = tape_take(mut grads,i)?
+                    tape_need(mut grads,t,ps,x.at)?
+                    attn_back_softmax(mut grads[x.at],g,t.operand(ps,Var { at: i }))
+                },
+                .Rotary { x, head } => {
+                    let g = tape_take(mut grads,i)?
+                    tape_need(mut grads,t,ps,x.at)?
+                    attn_back_rotary(mut grads[x.at],g,head)
                 },
                 .Input | .Leaf { .. } => (),
             }
@@ -296,7 +334,7 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
     }
     for i in 0..n {
         if live[i] {
-            if t.ops[i] is .Leaf { slot, .. } { ps.grads[slot].add_from(grads[i]) }
+            if t.ops[i] is .Leaf { slot, .. } { tape_need(mut grads,t,ps,i)?; ps.grads[slot].add_from(grads[i]) }
         }
     }
 }

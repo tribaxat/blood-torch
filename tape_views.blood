@@ -36,11 +36,25 @@ priv fn tape_next(mut index: [u64; 8], from: u64, l: Layout) -> u64 {
 priv fn tape_scatter(mut d: Tensor, g: Tensor, l: Layout) {
     let x = d.values_mut()
     let s = g.values()
+    if l.count == 0 { return }
+    if l.rank == 0 { x[l.offset] = x[l.offset]+s[0]; return }
+    let run = l.dims[l.rank-1]
+    let step = l.steps[l.rank-1]
     let index: [u64; 8] = [0,0,0,0,0,0,0,0]
     let at = l.offset
-    for n in 0..l.count {
-        x[at] = x[at]+s[n]
-        at = tape_next(mut index,at,l)
+    let n: u64 = 0
+    while n < l.count {
+        for j in 0..run { x[at+j*step] = x[at+j*step]+s[n+j] }
+        n = n+run
+        let k = l.rank-1
+        while k > 0 {
+            k = k-1
+            index[k] = index[k]+1
+            at = at+l.steps[k]
+            if index[k] < l.dims[k] { break }
+            at = at-l.dims[k]*l.steps[k]
+            index[k] = 0
+        }
     }
 }
 
