@@ -17,6 +17,8 @@ Use `small`, `medium` or `large` as before, or give `LAYERSxWIDTH` in decimal. F
 - For width W, layers L and vocabulary V, tied embeddings give V×W + L×(12×W² + 13×W) + 2×W parameters. Memory adds 17×W. Bounds are checked before multiplication, with a 150 million parameter ceiling to cover the proposed 125M ladder. This is a geometry check. It does not guarantee enough RAM or VRAM.
 - The [worker](../runtime/README.md#session-protocol) can train non-preset models in memory. Legacy checkpoint writes and the standalone train and benchmark commands require a preset geometry. Use `verify/config.ps1` after the CPU builds and add `-Gpu` after building the CUDA worker to verify the interface and refusal paths.
 
+Use the [FP32 memory planner](memory.md) to estimate host and device tensor storage before training.
+
 ## Historical settings
 
 These are the settings for the published December 2026 runs. They describe the tested machine. The CPU trainer does not need a CUDA installation.

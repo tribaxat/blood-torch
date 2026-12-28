@@ -1,0 +1,5 @@
+"size","device","params","estimated_host_bytes","host_peak_working_set_bytes","cuda_arena_bytes","gpu_before_mib","gpu_samples_mib","gpu_peak_delta_bytes","step1_loss","refusal","step2_loss"
+"small","cpu","116544","37431296","36450304","",,"",,"5.611993","memory_budget","5.017351"
+"3x96","cpu","360384","76707840","73506816","",,"",,"5.618002","memory_budget","4.8699474"
+"small","NVIDIA GeForce RTX 3090","116544","1488728","440532992","58562304","2334","2625,2657,2657","338690048","5.61199","memory_budget","5.0173516"
+"3x96","NVIDIA GeForce RTX 3090","360384","4414808","444444672","126426880","2334","2691,2723,2723","407896064","5.618002","memory_budget","4.869949"

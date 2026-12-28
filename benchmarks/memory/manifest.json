@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "revision": "ce465a83d24b67f441b3ce3508acbb63049e9767",
+  "dirty": true,
+  "training_sources_dirty": false,
+  "started_utc": "2026-12-28T16:11:17.2730950Z",
+  "gpu_requested": true,
+  "blood": "blood 0.0.25 (#02fef4fd, store vintage #e480e909)",
+  "cpu": "AMD Ryzen 7 5700X 8-Core Processor",
+  "seed": 42,
+  "rate": 0.002,
+  "workers": 4,
+  "train_sha256": "EABADFD99CF6A07E7F2C2388914DC3E9B0EFBC8ADE01DD5E2EFAF4DAD4A0DED1",
+  "gpu": "NVIDIA GeForce RTX 3090, 621.14, 24576 MiB",
+  "finished_utc": "2026-12-28T16:11:20.5839288Z"
+}
