@@ -1,0 +1,78 @@
+namespace bloodtorch
+
+priv fn params_tensor(n: u64) -> Tensor fails { TensorError } { Tensor.from_vec(Vec.filled<f32>(n,1.0),[n])? }
+
+priv fn params_refusal(mut ps: ParamSet, name: str) -> Option<ParamError> fails { TensorError } {
+    let t = params_tensor(1)?
+    try { let _ = ps.register(name,move t)?; Option.None } catch { e => .Some(e) }
+}
+
+test "names are kept in registration order and found both ways" {
+    let ps = ParamSet.new()
+    let a = ps.register("wte",params_tensor(6)?)?
+    let b = ps.register("blocks.0.attn.q",params_tensor(4)?)?
+    let c = ps.register("lm_head",params_tensor(2)?)?
+    assert ps.name(a)? == "wte" && ps.name(b)? == "blocks.0.attn.q" && ps.name(c)? == "lm_head"
+    assert ps.find("blocks.0.attn.q") == .Some(b)
+    assert ps.find("wte") == .Some(a) && ps.find("lm_head") == .Some(c)
+    assert ps.find("missing") == .None && ps.find("WTE") == .None
+    let ids = ps.ids()
+    assert ids.len() == 3 && ids[0] == a && ids[1] == b && ids[2] == c
+    assert ps.len() == 3 && ps.value(b).layout().len() == 4
+}
+
+test "add gives a default name that no explicit name can take" {
+    let ps = ParamSet.new()
+    let x = ps.add(params_tensor(1)?)?
+    let n = ps.register("w",params_tensor(1)?)?
+    let y = ps.add(params_tensor(1)?)?
+    assert ps.name(x)? == "#0" && ps.name(n)? == "w" && ps.name(y)? == "#2"
+    assert ps.find("#2") == .Some(y)
+    assert params_refusal(mut ps,"#0")? == .Some(ParamError.ReservedName)
+    assert ps.len() == 3
+}
+
+test "bad names are refused before anything is stored" {
+    let ps = ParamSet.new()
+    let w = ps.register("w",params_tensor(3)?)?
+    assert params_refusal(mut ps,"")? == .Some(ParamError.EmptyName)
+    assert params_refusal(mut ps,"w")? == .Some(ParamError.DuplicateName { id: w })
+    let longest = Vec.new<u8>()
+    for _ in 0..ParamSet.max_name_len() { longest.push(97) }
+    let ok = std.text.from_utf8(longest)?
+    let id = ps.register(ok,params_tensor(1)?)?
+    assert ps.name(id)? == ok
+    let over = ok.clone()
+    over.push("a")
+    assert params_refusal(mut ps,over)? == .Some(ParamError.NameTooLong { len: ParamSet.max_name_len()+1 })
+    assert ps.len() == 2 && ps.element_count() == 4
+    assert ps.find("w") == .Some(w)
+}
+
+test "an id from another set is an error, not a trap" {
+    let ps = ParamSet.new()
+    let other = ParamSet.new()
+    let _ = ps.register("a",params_tensor(1)?)?
+    let b = other.register("b",params_tensor(1)?)?
+    let _ = other.register("c",params_tensor(1)?)?
+    let far = other.ids()[1]
+    let got: Option<ParamError> = try { let _ = ps.name(far)?; Option.None } catch { e => .Some(e) }
+    assert got == .Some(ParamError.UnknownParam)
+    assert ps.name(b)? == "a"
+}
+
+test "a tied parameter is one entry and counts once" {
+    // An output head that reuses the embedding holds the same id twice, not two entries.
+    let ps = ParamSet.new()
+    let wte = ps.register("wte",Tensor.zeros([4,3])?)?
+    let bias = ps.register("bias",params_tensor(5)?)?
+    assert ps.element_count() == 17
+    let t = GradTape.new(true)
+    let embed = t.param(ps,wte)?
+    let head = t.param(ps,wte)?
+    let _ = t.add(ps,embed,head)?
+    let _ = t.param(ps,bias)?
+    assert ps.len() == 2 && ps.element_count() == 17 && ps.ids().len() == 2
+    GradTape.release(move t)
+    assert ParamSet.new().element_count() == 0
+}

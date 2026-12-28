@@ -21,15 +21,16 @@ struct ParamId { priv at: u64 }
 
 // Trainable tensors and their gradients. The set owns both, so an optimizer
 // that borrows it mutably is the only writer between graphs.
-struct ParamSet { priv values: Vec<Tensor>, priv grads: Vec<Tensor> }
+struct ParamSet { priv values: Vec<Tensor>, priv grads: Vec<Tensor>, priv names: Vec<str> }
 
-fn ParamSet.new() -> ParamSet { ParamSet { values: Vec.new<Tensor>(), grads: Vec.new<Tensor>() } }
+fn ParamSet.new() -> ParamSet { ParamSet { values: Vec.new<Tensor>(), grads: Vec.new<Tensor>(), names: Vec.new<str>() } }
 fn ParamSet.len(s: ParamSet) -> u64 { s.values.len() }
 
 fn ParamSet.add(mut s: ParamSet, move value: Tensor) -> ParamId fails { TapeError } {
     let grad = tape_zeros(value.layout().shape())?
     s.values.push(move value)
     s.grads.push(move grad)
+    s.names.push(params_default_name(s.values.len()-1))
     ParamId { at: s.values.len()-1 }
 }
 

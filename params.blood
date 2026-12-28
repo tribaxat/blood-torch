@@ -1,0 +1,57 @@
+namespace bloodtorch
+
+// Stable parameter names. See docs/parameters.md.
+@derive(Copy, Eq, Show)
+enum ParamError {
+    EmptyName,
+    NameTooLong { len: u64 },
+    ReservedName,
+    DuplicateName { id: ParamId },
+    UnknownParam,
+    Tape { error: TapeError }
+}
+
+// Longest name in bytes. Names starting with '#' are reserved for defaults.
+fn ParamSet.max_name_len() -> u64 { 128 }
+
+priv fn params_default_name(at: u64) -> str {
+    let n = "#".clone()
+    std.text.push_u64(mut n,at)
+    n
+}
+
+// Registers a tensor under a name. Validation runs before anything is allocated or stored.
+fn ParamSet.register(mut s: ParamSet, name: str, move value: Tensor) -> ParamId fails { ParamError } {
+    if name.is_empty() { fail ParamError.EmptyName }
+    if name.len() > ParamSet.max_name_len() { fail ParamError.NameTooLong { len: name.len() } }
+    if name.starts_with("#") { fail ParamError.ReservedName }
+    let old = s.find(name)
+    if old.is_some() { fail ParamError.DuplicateName { id: old.unwrap_or(ParamId { at: 0 }) } }
+    let id = try { s.add(move value)? } catch { e => fail ParamError.Tape { error: e } }
+    s.names[id.at] = name.clone()
+    id
+}
+
+fn ParamSet.name(s: ParamSet, id: ParamId) -> str fails { ParamError } {
+    if id.at >= s.names.len() { fail ParamError.UnknownParam }
+    s.names[id.at].clone()
+}
+
+fn ParamSet.find(s: ParamSet, name: str) -> Option<ParamId> {
+    for i in 0..s.names.len() { if s.names[i] == name { return .Some(ParamId { at: i }) } }
+    .None
+}
+
+// Every id in registration order.
+fn ParamSet.ids(s: ParamSet) -> Vec<ParamId> {
+    let out = Vec.new<ParamId>()
+    for i in 0..s.names.len() { out.push(ParamId { at: i }) }
+    out
+}
+
+// Elements over all entries. A tied parameter is one entry, so it counts once.
+fn ParamSet.element_count(s: ParamSet) -> u64 {
+    let n = 0
+    for i in 0..s.values.len() { n = n+s.values[i].layout().len() }
+    n
+}
