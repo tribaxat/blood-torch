@@ -46,6 +46,8 @@ jobs:
         run: ./verify/accumulation.ps1
       - name: Replay a bounded UTF-8 stream
         run: ./verify/stream.ps1
+      - name: Check the scale runner on a small CPU fixture
+        run: ./verify/ladder.ps1
       - name: Validate archived baseline and reject broken evidence
         run: ./verify/test-baseline.ps1
       - name: Exercise the pushed revision outside the workspace
