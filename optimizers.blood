@@ -1,0 +1,265 @@
+namespace bloodtorch
+
+// SGD and AdamW over the named parameters of a ParamSet. See docs/optimizers.md.
+@derive(Copy, Eq, Show)
+enum OptimError {
+    BadConfig,
+    Mismatch,
+    NonFinite,
+    UnknownParam,
+    Malformed { at: u64 }
+}
+
+@derive(Copy, Eq, Show)
+enum OptimKind { Sgd, Adamw }
+
+// The rate for the update that is about to run, from the number of updates done so far.
+@derive(Copy, Eq, Show)
+enum Schedule {
+    Constant { rate: f32 },
+    // Rises linearly to peak over warmup updates, then falls linearly to floor at total.
+    Linear { peak: f32, warmup: u64, total: u64, floor: f32 }
+}
+
+fn Schedule.rate(s: Schedule, step: u64) -> f32 {
+    match s {
+        .Constant { rate } => rate,
+        .Linear { peak, warmup, total, floor } => {
+            if step < warmup { peak*(step+1).to_f32()/warmup.to_f32() }
+            else if step >= total { floor }
+            else { peak-(peak-floor)*(step-warmup).to_f32()/(total-warmup).to_f32() }
+        },
+    }
+}
+
+priv fn optim_rate_ok(x: f32) -> bool { std.f32.is_finite(x) && x >= 0.0 }
+
+fn Schedule.valid(s: Schedule) -> bool {
+    match s {
+        .Constant { rate } => optim_rate_ok(rate),
+        .Linear { peak, warmup, total, floor } => optim_rate_ok(peak) && optim_rate_ok(floor) && warmup <= total,
+    }
+}
+
+// Names and shapes are copied from the set when the optimizer is made, and checked again on every use.
+// Only the set that made it, or one with the same names and shapes in the same order, is accepted.
+struct Optimizer {
+    kind: OptimKind,
+    schedule: Schedule,
+    decay: f32,
+    clip: Option<f32>,
+    beta2: f32,
+    steps: u64,
+    priv names: Vec<str>,
+    priv shapes: Vec<Vec<u64>>,
+    priv frozen: Vec<bool>,
+    priv states: Vec<AdamW>
+}
+
+priv fn optim_config_ok(kind: OptimKind, schedule: Schedule, decay: f32, clip: Option<f32>, beta2: f32) -> bool {
+    let clip_ok = match clip { .Some(c) => std.f32.is_finite(c) && c > 0.0, .None => true }
+    schedule.valid() && optim_rate_ok(decay) && clip_ok && std.f32.is_finite(beta2) && beta2 >= 0.0 && beta2 < 1.0
+}
+
+priv fn optim_shape(ps: ParamSet, i: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for d in ps.values[i].layout().shape() { out.push(d) }
+    out
+}
+
+fn Optimizer.new(ps: ParamSet, kind: OptimKind, schedule: Schedule, decay: f32, clip: Option<f32>, beta2: f32) -> Optimizer fails { OptimError } {
+    if !optim_config_ok(kind,schedule,decay,clip,beta2) { fail OptimError.BadConfig }
+    let o = Optimizer { kind, schedule, decay, clip, beta2, steps: 0, names: Vec.new<str>(), shapes: Vec.new<Vec<u64>>(), frozen: Vec.new<bool>(), states: Vec.new<AdamW>() }
+    for i in 0..ps.values.len() {
+        o.names.push(ps.names[i].clone())
+        o.shapes.push(optim_shape(ps,i))
+        o.frozen.push(false)
+        o.states.push(AdamW.new(if kind == .Adamw { ps.values[i].layout().len() } else { 0 }))
+    }
+    o
+}
+
+fn Optimizer.fits(o: Optimizer, ps: ParamSet) -> bool {
+    if o.names.len() != ps.values.len() { return false }
+    for i in 0..o.names.len() {
+        if o.names[i] != ps.names[i] || o.shapes[i] != optim_shape(ps,i) { return false }
+    }
+    true
+}
+
+// A frozen entry keeps its value, moments and update count, and is left out of the clipping norm.
+fn Optimizer.freeze(mut o: Optimizer, id: ParamId, frozen: bool) fails { OptimError } {
+    if id.at >= o.frozen.len() { fail OptimError.UnknownParam }
+    o.frozen[id.at] = frozen
+}
+
+// One update from the gradients in the set. Nothing is written until every
+// new value and moment is computed and finite, so a refusal changes no value,
+// moment, counter or configuration. Returns the global gradient norm before clipping.
+fn Optimizer.step(mut o: Optimizer, mut ps: ParamSet) -> f32 fails { OptimError } {
+    if !o.fits(ps) { fail OptimError.Mismatch }
+    if !optim_config_ok(o.kind,o.schedule,o.decay,o.clip,o.beta2) { fail OptimError.BadConfig }
+    let rate = o.schedule.rate(o.steps)
+    let squared: f64 = 0.0
+    for i in 0..o.frozen.len() {
+        if !o.frozen[i] { for x in ps.grads[i].values() { squared = squared+x.to_f64()*x.to_f64() } }
+    }
+    let norm = std.f64.sqrt(squared).to_f32()
+    if !std.f32.is_finite(rate) || !std.f32.is_finite(norm) { fail OptimError.NonFinite }
+    // Same expression as AdamW.apply, with the limit 1.0 replaced by the configured one.
+    let scale: f32 = match o.clip { .Some(c) => std.f32.min(1.0,c/(norm+0.000001)), .None => 1.0 }
+    let values = Vec.new<Vec<f32>>()
+    let states = Vec.new<AdamW>()
+    for i in 0..o.frozen.len() {
+        let p = Vec.new<f32>()
+        let st = AdamW.new(0)
+        if !o.frozen[i] {
+            let g = Vec.new<f32>()
+            for x in ps.grads[i].values() { g.push(x*scale) }
+            for x in ps.values[i].values() { p.push(x) }
+            if o.kind == .Adamw {
+                st = o.states[i].clone()
+                let _ = st.apply(mut p,g,rate,o.beta2,o.decay,false)
+                for x in st.second { if !std.f32.is_finite(x) { fail OptimError.NonFinite } }
+            } else {
+                for k in 0..p.len() { p[k] = p[k]*(1.0-rate*o.decay)-rate*g[k] }
+            }
+            for x in p { if !std.f32.is_finite(x) { fail OptimError.NonFinite } }
+        }
+        values.push(move p)
+        states.push(move st)
+    }
+    for i in 0..o.frozen.len() {
+        if !o.frozen[i] {
+            let w = ps.values[i].values_mut()
+            for k in 0..w.len() { w[k] = values[i][k] }
+            if o.kind == .Adamw { o.states[i] = states[i].clone() }
+        }
+    }
+    o.steps = o.steps+1
+    norm
+}
+
+// Byte format version 1, little endian. See docs/optimizers.md.
+fn Optimizer.format_version() -> u32 { 1 }
+priv fn optim_magic() -> u32 { 0x504f5442 }
+priv fn optim_max_steps() -> u64 { 1000000000000 }
+
+fn Optimizer.save(o: Optimizer, ps: ParamSet) -> Vec<u8> fails { OptimError } {
+    if !o.fits(ps) { fail OptimError.Mismatch }
+    let b = std.bytes.Bytes.with_capacity(64)
+    b.push_u32_le(optim_magic())
+    b.push_u32_le(Optimizer.format_version())
+    b.push_byte(if o.kind == .Adamw { 1 } else { 0 })
+    let c: f32 = match o.clip { .Some(c) => c, .None => 0.0 }
+    b.push_byte(if o.clip.is_some() { 1 } else { 0 })
+    b.push_u32_le(c.to_bits())
+    b.push_u32_le(o.decay.to_bits())
+    b.push_u32_le(o.beta2.to_bits())
+    match o.schedule {
+        .Constant { rate } => {
+            b.push_byte(0); b.push_u32_le(rate.to_bits()); b.push_u64_le(0); b.push_u64_le(0); b.push_u32_le(0)
+        },
+        .Linear { peak, warmup, total, floor } => {
+            b.push_byte(1); b.push_u32_le(peak.to_bits()); b.push_u64_le(warmup); b.push_u64_le(total); b.push_u32_le(floor.to_bits())
+        },
+    }
+    b.push_u64_le(o.steps)
+    b.push_u32_le(o.names.len().to_u32())
+    for i in 0..o.names.len() {
+        b.push_u32_le(o.names[i].len().to_u32())
+        b.push_str(o.names[i])
+        b.push_byte(if o.frozen[i] { 1 } else { 0 })
+        b.push_byte(o.shapes[i].len().to_u8())
+        for d in o.shapes[i] { b.push_u64_le(d) }
+        if o.kind == .Adamw {
+            b.push_u64_le(o.states[i].step)
+            for x in o.states[i].first { b.push_u32_le(x.to_bits()) }
+            for x in o.states[i].second { b.push_u32_le(x.to_bits()) }
+        }
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn optim_bad(r: std.bytes.Reader) -> OptimError { OptimError.Malformed { at: r.pos() } }
+
+priv fn optim_u8(mut r: std.bytes.Reader) -> u8 fails { OptimError } {
+    let .Some(x) = r.u8() else { fail optim_bad(r) }
+    x
+}
+
+priv fn optim_u32(mut r: std.bytes.Reader) -> u32 fails { OptimError } {
+    let .Some(x) = r.u32_le() else { fail optim_bad(r) }
+    x
+}
+
+priv fn optim_u64(mut r: std.bytes.Reader) -> u64 fails { OptimError } {
+    let .Some(x) = r.u64_le() else { fail optim_bad(r) }
+    x
+}
+
+priv fn optim_f32(mut r: std.bytes.Reader) -> f32 fails { OptimError } {
+    let x = std.f32.from_bits(optim_u32(mut r)?)
+    if !std.f32.is_finite(x) { fail optim_bad(r) }
+    x
+}
+
+priv fn optim_moments(mut r: std.bytes.Reader, n: u64, nonnegative: bool) -> Vec<f32> fails { OptimError } {
+    let v = Vec.new<f32>()
+    for _ in 0..n {
+        let x = optim_f32(mut r)?
+        if nonnegative && x < 0.0 { fail optim_bad(r) }
+        v.push(x)
+    }
+    v
+}
+
+// Replaces the whole optimizer, configuration included, only when the bytes are
+// well formed and name the same entries, shapes and order as the set. Otherwise
+// the optimizer and the set are left exactly as they were. Sizes come from the
+// set, never from the bytes, so no allocation depends on an untrusted count.
+fn Optimizer.load(mut o: Optimizer, ps: ParamSet, bytes: [u8]) fails { OptimError } {
+    let r = std.bytes.Reader.new(bytes)
+    if optim_u32(mut r)? != optim_magic() || optim_u32(mut r)? != Optimizer.format_version() { fail optim_bad(r) }
+    let kind: OptimKind = match optim_u8(mut r)? { 0 => .Sgd, 1 => .Adamw, _ => fail optim_bad(r) }
+    let has_clip = optim_u8(mut r)?
+    let c = optim_f32(mut r)?
+    let clip: Option<f32> = match has_clip { 0 => if c == 0.0 { .None } else { fail optim_bad(r) }, 1 => .Some(c), _ => fail optim_bad(r) }
+    let decay = optim_f32(mut r)?
+    let beta2 = optim_f32(mut r)?
+    let tag = optim_u8(mut r)?
+    let a = optim_f32(mut r)?
+    let warmup = optim_u64(mut r)?
+    let total = optim_u64(mut r)?
+    let d = optim_f32(mut r)?
+    let schedule: Schedule = match tag {
+        0 => if warmup == 0 && total == 0 && d == 0.0 { .Constant { rate: a } } else { fail optim_bad(r) },
+        1 => .Linear { peak: a, warmup, total, floor: d },
+        _ => fail optim_bad(r),
+    }
+    if !optim_config_ok(kind,schedule,decay,clip,beta2) { fail optim_bad(r) }
+    let steps = optim_u64(mut r)?
+    if steps > optim_max_steps() { fail optim_bad(r) }
+    if optim_u32(mut r)?.to_u64() != ps.values.len() { fail OptimError.Mismatch }
+    let n = Optimizer.new(ps,kind,schedule,decay,clip,beta2)?
+    n.steps = steps
+    for i in 0..ps.values.len() {
+        let len = optim_u32(mut r)?.to_u64()
+        let .Some(name) = r.take(len) else { fail optim_bad(r) }
+        if len != ps.names[i].len() { fail OptimError.Mismatch }
+        let text = try { std.text.from_utf8_slice(name)? } catch { _ => fail optim_bad(r) }
+        if text != ps.names[i] { fail OptimError.Mismatch }
+        n.frozen[i] = match optim_u8(mut r)? { 0 => false, 1 => true, _ => fail optim_bad(r) }
+        let rank = optim_u8(mut r)?.to_u64()
+        if rank != n.shapes[i].len() { fail OptimError.Mismatch }
+        for k in 0..rank { if optim_u64(mut r)? != n.shapes[i][k] { fail OptimError.Mismatch } }
+        if kind == .Adamw {
+            let step = optim_u64(mut r)?
+            if step > optim_max_steps() { fail optim_bad(r) }
+            let count = n.states[i].first.len()
+            n.states[i] = AdamW { first: optim_moments(mut r,count,false)?, second: optim_moments(mut r,count,true)?, step }
+        }
+    }
+    if r.remaining() != 0 { fail optim_bad(r) }
+    o = move n
+}
