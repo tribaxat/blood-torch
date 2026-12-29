@@ -18,7 +18,8 @@ fn accumulate_request(mut j: Job, req: std.json.Cursor, op: str) -> str
         let total = req.field("targets")?.as_u64()?
         let rate = req.f64_or("rate",0.003)?.to_f32()
         let ema = req.f64_or("ema",0.0)?.to_f32()
-        if total == 0 || total > 16777216 || !(rate >= 0.00001 && rate <= 0.1) || !(ema >= 0.0 && ema <= 1.0) {
+        if j.state.opt.step >= MAX_TRAINING_STEPS || total == 0 || total > 16777216 ||
+            !(rate >= 0.00001 && rate <= 0.1) || !(ema >= 0.0 && ema <= 1.0) {
             return "{\"error\":\"invalid_update\"}"
         }
         let decay: f32 = if req.bool_or("full",false)? { 0.1 } else { 0.05 }

@@ -192,6 +192,7 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
 }
 
 fn advance(mut job: Job, req: std.json.Cursor) -> str needs { TrainingHost } fails { std.Malformed, std.json.Bad } {
+    if job.state.opt.step >= MAX_TRAINING_STEPS { fail std.Malformed { at: job.state.opt.step } }
     let rate = req.f64_or("rate",0.003)?.to_f32()
     let ctx = job.context
     if !std.f32.is_finite(rate) || rate < 0.00001 || rate > 0.1 || (job.ids.len() <= ctx+1 && req.get_field("windows")? is .None) {

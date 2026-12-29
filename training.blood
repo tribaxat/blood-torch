@@ -100,7 +100,7 @@ fn TrainingState.advance(mut state: TrainingState, ids: [u64], rate: f32, worker
 
 fn TrainingState.advance_at(mut state: TrainingState, ids: [u64], rate: f32, workers: u64, rows: u64, context: u64) -> f32
     needs { std.tasks.Tasks } fails { std.Malformed } {
-    if !state.g.batch_error(rows,context,false).is_empty() || workers == 0 || workers > 8 ||
+    if state.opt.step >= MAX_TRAINING_STEPS || !state.g.batch_error(rows,context,false).is_empty() || workers == 0 || workers > 8 ||
         ids.len() <= context+1 || !std.f32.is_finite(rate) || rate <= 0.0 || rate > 0.1 {
         fail std.Malformed { at: 0 }
     }

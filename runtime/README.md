@@ -73,6 +73,11 @@ Each step draws one offset per row or accepts exactly that many `offsets`. Alter
 
 The automatic sampler advances only after a successful update. On CPU, a step with `profile=true` returns `requires_cuda` and leaves the next batch unchanged. Run `./verify/profile-replay.ps1` to compare the snapshots and next loss with a control session.
 
+At the [last resumable step](../docs/snapshots.md#limits-and-recovery)
+you can still save or score. A further `step` is fatal and `begin` returns
+`invalid_update`. The [boundary check](../verify/worker-boundaries.ps1)
+verifies the last update, reload and refusal.
+
 The teacher must match the student's depth, width, memory setting,
 vocabulary and ordered merges. Different architectures can have the
 same parameter count. The [boundary check](../verify/worker-boundaries.ps1)

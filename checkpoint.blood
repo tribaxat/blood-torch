@@ -1,5 +1,8 @@
 namespace bloodtorch
 
+// All resume formats accept this last step. Refuse another update before sampling.
+priv const MAX_TRAINING_STEPS: u64 = 1000000000000
+
 fn TrainingState.snapshot(s: TrainingState, resume: bool, context: u64, workers: u64, versioned: bool) -> Snapshot {
     Snapshot { g: s.g, resume, averaged: resume && !s.average.is_empty(), versioned, context, workers }
 }
@@ -78,7 +81,7 @@ fn restore_training(bytes: [u8], seed: u64, resume: bool) -> TrainingState fails
     if !full { return TrainingState { g, p, tok, average: Vec.new<f32>(), rng: Random { state: seed }, opt: AdamW.new(g.count()) } }
     let step = r.u64_le() ?? 0
     let state = r.u64_le() ?? 0
-    if state == 0 || state >= 2147483647 || step > 1000000000000 { fail std.Malformed { at: r.pos() } }
+    if state == 0 || state >= 2147483647 || step > MAX_TRAINING_STEPS { fail std.Malformed { at: r.pos() } }
     let first = read_vector(mut r,g.count(),false)?
     let second = read_vector(mut r,g.count(),true)?
     let average = if averaged { read_vector(mut r,g.count(),false)? } else { Vec.new<f32>() }

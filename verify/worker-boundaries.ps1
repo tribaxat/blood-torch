@@ -51,6 +51,35 @@ if ($same[0].vocab -ne 387 -or $same[0].params -ne 75968 -or $different[0].param
 $null = Invoke-WorkerFixture @($student,$teacher) 'std.Malformed'
 Write-Output 'An equal parameter count cannot substitute for a matching teacher architecture'
 
+# The final representable update must still produce a reloadable BTR3.
+$initial = @{size='1x32';docs=@('abc '*48);workers=1;rows=1;accumulate=$true}
+$near = @{op='save';resume=$true;versioned=$true;path="$dir/near-limit.btr"}
+$intro = Invoke-WorkerFixture @($initial,$near)
+$file = [IO.File]::ReadAllBytes($near.path)
+if ([BitConverter]::ToUInt32($file,12) -ne 4 -or [BitConverter]::ToUInt32($file,16) -ne 0) {
+    throw 'Expected an explicit row count and no merges'
+}
+$maxStep = 1000000000000L
+[BitConverter]::GetBytes($maxStep-1).CopyTo($file,52+4*$intro[0].params)
+[IO.File]::WriteAllBytes($near.path,$file)
+$resume = $initial.Clone()
+$resume.resume = $true
+$resume.base = $near.path
+$limit = $near.Clone()
+$limit.path = "$dir/at-limit.btr"
+$r = Invoke-WorkerFixture @($resume,@{op='step'},$limit)
+if ($r[0].step -ne $maxStep-1 -or $r[1].step -ne $maxStep -or $r[2].step -ne $maxStep) {
+    throw 'Last permitted step did not commit'
+}
+$resume.base = $limit.path
+$null = Invoke-WorkerFixture @($resume,@{op='step'}) 'std.Malformed'
+$again = $near.Clone()
+$again.path = "$dir/unchanged.btr"
+$r = Invoke-WorkerFixture @($resume,@{op='begin';targets=128},$again) -ErrorsAt @{1='invalid_update'}
+if ($r[0].step -ne $maxStep -or $r[2].step -ne $maxStep -or
+    (Get-FileHash $again.path).Hash -ne (Get-FileHash $limit.path).Hash) { throw 'Refused begin changed the checkpoint' }
+Write-Output 'The last permitted update reloads and further steps and accumulation are refused'
+
 # A rejected packet between chunks must preserve the pending gradient.
 $job = @{size='1x32';docs=@();rows=1;workers=1;accumulate=$true}
 $begin = @{op='begin';targets=129}
