@@ -128,6 +128,8 @@ A missing reply or failed process in a successful session fails the check.
   lattice equality across layouts and thread counts before measuring.
   `operators_tests` checks partial panels against FP64, paired rows of dots
   against the original lane order and strided batch packing with broadcast.
+  The [elementwise profile](operators.md#elementwise-profile) compares
+  parallel add with ordinary add and separates storage costs from computation.
 
 ## Verification record
 

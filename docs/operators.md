@@ -148,6 +148,22 @@ repeated reads or physical cache traffic. Preserve input hashes, allocation
 counts and all windows. The [PyTorch comparison](pytorch-comparison.md)
 supplies the cross-library results.
 
+### Elementwise profile
+
+Run `pwsh -NoProfile -File verify/operator-profile.ps1 -Suite elementwise`
+alone. Time a contiguous FP32 add with eight workers on 256×1024 and
+4096×2048, respectively 50 and five calls per window. Use two warmups
+and the median of five further windows in a release build. Require all
+results to match the ordinary addition before reporting.
+
+Measure reserving storage, writing the first and second time in 4 KiB
+blocks, creating and releasing a zero tensor, computing into existing
+storage with the original chunked loop, and the full allocating parallel
+call. Estimate the first-write premium by subtracting the repeat write
+from the first. The separate probes isolate costs but do not partition
+the full call exactly. Reserving capacity uses a different entry point
+from filling a vector. Neither measurement determines OS allocator policy.
+
 ### Correctness tests
 
 ```powershell

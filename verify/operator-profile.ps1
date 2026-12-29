@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 # Local release profiles. Use the same competing-process guard as operators-benchmark.ps1.
-param([ValidateSet('matmul')][string]$Suite='matmul')
+param([ValidateSet('matmul','elementwise')][string]$Suite='matmul')
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $root=Split-Path $PSScriptRoot
@@ -45,22 +45,31 @@ try {
     if (@($lines -match '^sink,').Count -ne 1 -or $rows.Count+1 -ne $lines.Count) {throw 'Missing sink or unexpected output'}
     $rows | Export-Csv windows.csv -NoTypeInformation
     $fixtures=@(Get-ChildItem -Filter '*.f32' -File | Sort-Object Name)
-    if (($fixtures.Name -join ',') -ne 'a.f32,at.f32,b.f32,bt.f32' -or ($fixtures | Where-Object Length -ne 2097152)) {
-        throw 'Unexpected matrix fixture set'
+    if ($Suite -eq 'matmul') {
+        if (($fixtures.Name -join ',') -ne 'a.f32,at.f32,b.f32,bt.f32' -or ($fixtures | Where-Object Length -ne 2097152)) {
+            throw 'Unexpected matrix fixture set'
+        }
+        $expected=@('nn','nt','tn','tt' | ForEach-Object { "$_/single"; "$_/parallel" }) + 'component/zero','component/gather'
+    } else {
+        if (($fixtures.Name -join ',') -ne 'a_large.f32,a_small.f32,b_large.f32,b_small.f32' -or
+            ($fixtures.Length -ne 4) -or (($fixtures | ForEach-Object Length) -join ',') -ne '33554432,1048576,33554432,1048576') {
+            throw 'Unexpected elementwise fixture set'
+        }
+        $expected=@('reserve','first','repeat','zeros','compute','total' | ForEach-Object { "small/$_"; "large/$_" })
     }
     $fixtures | ForEach-Object {
         [pscustomobject]@{file=$_.Name;bytes=$_.Length;sha256=(Get-FileHash $_.FullName).Hash}
     } | Export-Csv fixtures.csv -NoTypeInformation
-    $expected=@('nn','nt','tn','tt' | ForEach-Object { "$_/single"; "$_/parallel" }) + 'component/zero','component/gather'
     $groups=$rows | Group-Object { "$($_.case)/$($_.variant)" }
     if (Compare-Object ($expected | Sort-Object) ($groups.Name | Sort-Object)) {throw 'Unexpected profile cases'}
     foreach ($g in $groups) {
         $reps=if ($g.Name -like '*/single') {2} elseif ($g.Name -like '*/parallel') {5} else {10}
+        if ($Suite -eq 'elementwise') { $reps=if ($g.Name -like 'small/*') {50} else {5} }
         if (($g.Group.index -join ',') -ne '0,1,2,3,4,5,6' -or ($g.Group | Where-Object { [int]$_.reps -ne $reps })) {
             throw "Invalid windows for $($g.Name)"
         }
         $ns=@($g.Group | Select-Object -Skip 2 | ForEach-Object { [long]$_.ns/[int]$_.reps } | Sort-Object)
-        $rate=if ($g.Name -notlike 'component/*') { " effective_GBps=$([math]::Round(5242880/$ns[2],3))" }
+        $rate=if ($Suite -eq 'matmul' -and $g.Name -notlike 'component/*') { " effective_GBps=$([math]::Round(5242880/$ns[2],3))" }
         Write-Host "$($g.Name) median_ns=$([math]::Round($ns[2]))$rate"
     }
 } finally {

@@ -1,0 +1,84 @@
+namespace bloodtorch
+
+priv fn profile_source(name: str, rows: u64, cols: u64, salt: u64) -> Tensor
+    needs { std.sys.Fs } fails { TensorError, std.sys.IoError } {
+    let data = Vec.with_capacity<f32>(rows*cols)
+    let bytes = std.bytes.Bytes.with_capacity(rows*cols*4)
+    for i in 0..rows*cols {
+        let x = ((i*7+salt)%17).to_f32()/4.0-2.0
+        data.push(x)
+        bytes.push_u32_le(x.to_bits())
+    }
+    std.sys.Fs.write("$name.f32",std.bytes.Bytes.into_vec(move bytes))?
+    Tensor.from_vec(move data,[rows,cols])?
+}
+
+priv fn profile_add(name: str, rows: u64, cols: u64, reps: u64) -> f32
+    needs { std.tasks.Tasks, std.sys.Stdio, std.sys.Fs } fails { TensorError, std.sys.IoError } {
+    let a = profile_source("a_$name",rows,cols,3)?
+    let b = profile_source("b_$name",rows,cols,5)?
+    let x = a.view()
+    let y = b.view()
+    let len = rows*cols
+    let page = zeros(1024)
+    let out = Tensor.zeros([rows,cols])?
+    let dst = out.values_mut()
+    let chunk = op_chunk(len,8,64)
+    let ref = x.add(y)?
+    assert ref.values() == x.add_parallel(y,8)?.values()
+    let dims = x.layout().dims
+    let sink: f32 = 0.0
+    for i in 0..7 {
+        // Same allocation for both writes, with a 4 KiB zero source. Reserve never reads spare slots.
+        let alloc: u64 = 0
+        let first: u64 = 0
+        let repeat: u64 = 0
+        let a0 = std.perf.heap_allocs()
+        let b0 = std.perf.heap_bytes()
+        for j in 0..reps {
+            let t0 = std.perf.now_ns()
+            let buf = Vec.with_capacity<f32>(len)
+            let t1 = std.perf.now_ns()
+            for p in 0..(len/1024) { buf.items.copy_from_slice(p*1024,page.view_of(),0,1024) }
+            let t2 = std.perf.now_ns()
+            sink = sink+buf[j]
+            for p in 0..(len/1024) { buf.items.copy_from_slice(p*1024,page.view_of(),0,1024) }
+            let t3 = std.perf.now_ns()
+            sink = sink+buf[len-1-j]
+            alloc = alloc+(t1-t0)
+            first = first+(t2-t1)
+            repeat = repeat+(t3-t2)
+        }
+        let calls = std.perf.heap_allocs()-a0
+        let bytes = std.perf.heap_bytes()-b0
+        std.sys.Stdio.write_out("window,$name,reserve,$i,$reps,$alloc,$calls,$bytes\nwindow,$name,first,$i,$reps,$first,0,0\nwindow,$name,repeat,$i,$reps,$repeat,0,0\n")?
+        for variant in ["zeros","compute","total"] {
+            let h0 = std.perf.heap_allocs()
+            let m0 = std.perf.heap_bytes()
+            let start = std.perf.now_ns()
+            for j in 0..reps {
+                if variant == "compute" {
+                    std.tasks.par_for_chunks_mut(mut dst,chunk) { idx, mut part => op_fill(mut part,idx*chunk,x,y,dims,.Add) }
+                    sink = sink+dst[j]+dst[len-j-1]
+                } else {
+                    let r = if variant == "total" { x.add_parallel(y,8)? } else { Tensor.zeros([rows,cols])? }
+                    sink = sink+r.values()[j]+r.values()[len-j-1]
+                }
+            }
+            let ns = std.perf.now_ns()-start
+            let count = std.perf.heap_allocs()-h0
+            let allocated = std.perf.heap_bytes()-m0
+            std.sys.Stdio.write_out("window,$name,$variant,$i,$reps,$ns,$count,$allocated\n")?
+        }
+    }
+    assert dst == ref.values()
+    sink
+}
+
+pub fn main() fails { TensorError, std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let small = profile_add("small",256,1024,50)?
+        let large = profile_add("large",4096,2048,5)?
+        std.sys.Stdio.write_out("sink,$small,$large\n")?
+    }
+}
