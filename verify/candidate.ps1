@@ -13,6 +13,7 @@ $old=$env:Path,$env:BLOODTORCH_CUDA,$env:BLOOD_NO_VERDICT_CACHE
 try {
     git -C $root archive --format=zip -o $archive $sha
     $entries=[IO.Compression.ZipFile]::OpenRead($archive)
+    $utf8=[Text.UTF8Encoding]::new($false,$true)
     try {
         foreach ($entry in $entries.Entries) {
             if ($entry.FullName.EndsWith('/')) {continue}
@@ -20,6 +21,11 @@ try {
                 $entry.FullName -notmatch '(^LICENSE$|^\.gitattributes$|^\.gitignore$|\.(blood|ps1|md|svg|yml|json|jsonl|csv|txt|log|cpp|py)$)') {
                 throw "Unexpected archive entry $($entry.FullName)"
             }
+            # All permitted entries are text. Disable BOM auto-detection so UTF-16 also fails.
+            $reader=[IO.StreamReader]::new($entry.Open(),$utf8,$false)
+            try { [void]$reader.ReadToEnd() }
+            catch [Text.DecoderFallbackException] { throw "Invalid UTF-8 in $($entry.FullName)" }
+            finally { $reader.Dispose() }
         }
         Write-Output "revision=$sha entries=$($entries.Entries.Count) sha256=$((Get-FileHash $archive).Hash)"
     } finally { $entries.Dispose() }

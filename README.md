@@ -70,6 +70,8 @@ pwsh -NoProfile -File build.ps1
 
 The build runs the test suite and a separate consumer program. The five-step CPU smoke test should give a validation loss near **4.14**. Choose a new filename on each run. The trainer refuses existing files.
 
+In a development checkout, use [the root build](docs/stack.md#components) to keep scratch sources in `runs/` out of compiler discovery. Save tracked text as UTF-8 for the distribution checks.
+
 ### Train on an NVIDIA GPU
 
 Install CUDA 13 with cuBLAS. Point `BLOODTORCH_CUDA` at the toolkit root. The code generator targets **sm_86** and has been tested on an RTX 3090. [GPU requirements and checks](GPU.md#gpu-setup) include the expected file layout.

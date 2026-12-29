@@ -11,6 +11,8 @@ For focused Blood tests, set the compiler environment from that guide first.
 
 ```powershell
 $env:BLOOD_NO_VERDICT_CACHE = '1'
+pwsh -NoProfile -File build.ps1 -CheckOnly
+if ($LASTEXITCODE) { throw 'Workspace check failed' }
 .tools/bin/blood.exe test --list
 .tools/bin/blood.exe test -k translation
 pwsh -NoProfile -File build.ps1
@@ -103,6 +105,12 @@ A missing reply or failed process in a successful session fails the check.
   use `scripts/windows.ps1`. Build the staged consumers separately when
   changing their copy lists. The archive smoke tests a clean source tree using
   the existing toolchain.
+- [build-inputs.ps1](../verify/build-inputs.ps1) creates a disposable local
+  repository with synthetic text. It checks that the root build ignores a
+  type error under `runs/`, preserves an existing package manifest and
+  rejects the same type error in a root source. The archive reader accepts
+  UTF-8 with a BOM and names the file with a lone invalid byte. Run
+  `candidate.ps1` on the committed tree for the full positive case.
 - `test-baseline.ps1` runs `check-baseline.ps1` against archived data and
   deliberately damaged copies. `ladder.ps1` without flags exercises the small
   CPU case. Keep published [benchmark evidence](../benchmarks/AGENTS.md) unchanged.

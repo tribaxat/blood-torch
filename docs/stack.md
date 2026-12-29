@@ -18,6 +18,14 @@ Toolchain and layout checked against `1fa3927` on 29 December 2026. See the [roo
 
 The [workspace](../workspace.blood) members are the root, `cli`, `examples/one-step` and `examples/tensor`. A root build does not compile `gpu/` or `runtime/`.
 
+On its first run, [build.ps1](../build.ps1) creates an ignored
+`runs/package.blood` if absent. Blood stops root source discovery at this
+package boundary, so scratch programs under `runs/` stay outside the build.
+Use `build.ps1 -CheckOnly` before direct compiler commands in a fresh
+checkout containing scratch sources. The build preserves existing manifests.
+Keep tracked text in UTF-8. The [candidate check](../verify/candidate.ps1)
+validates the committed bytes and names a file with invalid encoding.
+
 [Staged module lists](../scripts/modules.ps1) specify the model shared with the parity fixture, the training modules used by both workers and the trainer, and the tensor modules for CUDA. The [worker build](../runtime/build.ps1) adds the worker-only modules. Test from empty staging directories after renaming a module so stale copies cannot mask an omission.
 
 ## Toolchain
@@ -43,6 +51,8 @@ Run from the repository root in PowerShell.
 To run matching tests only, set the compiler paths once per session. `build.ps1` sets them only for its own run.
 
 ```powershell
+pwsh -NoProfile -File build.ps1 -CheckOnly
+if ($LASTEXITCODE) { throw 'Workspace check failed' }
 . ./scripts/windows.ps1
 $env:Path = "$PWD\.tools\llvm\bin;$env:Path"
 $env:BLOOD_CC = "$PWD\.tools\llvm\bin\clang-23.exe"

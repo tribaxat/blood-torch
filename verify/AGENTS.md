@@ -39,6 +39,7 @@ See the [coverage map](../docs/test-coverage.md) for inputs, expectations and re
 | Worker errors, masked retries, generation and frozen models | `worker-boundaries.ps1` |
 | CPU profiling refusal and exact sampler replay | `profile-replay.ps1` |
 | Library and streamed [snapshot writers](../docs/snapshots.md#verification) | `snapshot-writers.ps1` |
+| Root scratch exclusion and invalid UTF-8 in an archive | `build-inputs.ps1` with Git and the pinned compiler, then `candidate.ps1` after commit |
 
 After changing `worker-fixture.ps1`, run all five worker checks above and
 `resume.ps1`. Check `resume.ps1 -PassThru` as well because the baseline
