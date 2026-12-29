@@ -9,8 +9,39 @@ test "mixed projections validate scale and reject unsupported PTX targets" {
         assert p.supported(8,6) && p.supported(9,0)
     }
     assert !(Precision { bf16: true, scale: 8 }).valid()
+    assert !(Precision { scale: 2 }).valid()
+    for scale in [1u64,1073741824] { assert (Precision { fp16: true, scale }).valid() }
     assert !(Precision { fp16: true, bf16: true }).valid()
     for bad in [0u64,3,2147483648,std.u64.MAX] { assert !(Precision { fp16: true, scale: bad }).valid() }
+}
+
+test "seeded draws advance once and keep independent streams" {
+    let rng = Random { state: 1 }
+    let copy = rng
+    for value in [48271u64,182605794,1291394886] {
+        assert rng.draw(257) == value%257 && rng.state == value
+    }
+    assert copy.draw(1) == 0 && copy.state == 48271
+}
+
+test "external BPE separates digits and recognizes contractions without crossing words" {
+    let pairs = [Merge { left: 97, right: 49 }, Merge { left: 39, right: 115 }]
+    let native = Tokenizer.restore(pairs)?
+    let external = Tokenizer.from_pairs(pairs,true)?
+    let text = "a1's"
+    let a = native.encode(text)
+    let b = external.encode(text)
+    assert a.len() == 3 && a[0] == 257 && a[1] == 39 && a[2] == 115
+    assert b.len() == 3 && b[0] == 97 && b[1] == 49 && b[2] == 258
+    assert external.text(b)? == text && native.text(a)? == text
+}
+
+test "xray default context inspects only the last 128 tokens" {
+    let s = TrainingState.new("1x32",Tokenizer.restore([])?,false,42)?
+    let block = "0123456789abcdef"
+    let tail = "$block$block$block$block$block$block$block$block"
+    assert xray(s,[],"prefix$tail")? == xray_at(s,[],128,tail)?
+    assert xray(s,[],tail)? != xray_at(s,[],127,tail)?
 }
 
 test "recomputed heads match full masked RoPE forward and backward on ragged prefixes" {

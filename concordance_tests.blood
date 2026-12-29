@@ -1,0 +1,37 @@
+namespace bloodtorch
+
+test "concordance blends suffix votes with a uniform predictor and resets odds between rows" {
+    // One A -> B observation, with one unit of escape mass. The packed
+    // suffix for byte 65 falls in bucket 4548 with low word 146866176.
+    let index = Vec.filled<u64>(8264,0)
+    index[0] = 1
+    index[1] = 257
+    index[2] = 1
+    index[3] = 1000
+    index[4] = 1000
+    index[7] = 1
+    for i in (71+4548)..8263 { index[i] = 1 }
+    index[8263] = 146866176+66*64+1
+    let y = zeros(4*257)
+    combine_index(index,[65,66,65,67],2,mut y)
+    for j in 0..257 {
+        // Gate starts at 1/2, half the vote escapes to the neural model.
+        let expected: f32 = 0.75/257.0+(if j == 66 { 0.25 } else { 0.0 })
+        assert std.f32.abs(std.f32.exp(y[j])-expected) < 0.000001
+        assert y[j] == y[514+j]
+        assert std.f32.abs(std.f32.exp(y[257+j])-1.0/257.0) < 0.000001
+    }
+}
+
+test "concordance local repetition backs off without crossing documents" {
+    let index = Vec.filled<u64>(8263,0)
+    index[1] = 257
+    index[2] = 1
+    let y = zeros(6*257)
+    combine_index(index,[65,65,65,65,65,66],3,mut y)
+    // AA has one previous continuation A. Half of the 30% local weight votes for A.
+    assert std.f32.abs(std.f32.exp(y[514+65])-(0.15+0.85/257.0)) < 0.000001
+    for i in [0u64,1,3,4,5] {
+        assert std.f32.abs(std.f32.exp(y[i*257+65])-1.0/257.0) < 0.000001
+    }
+}

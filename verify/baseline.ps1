@@ -97,9 +97,9 @@ try {
     . ./scripts/windows.ps1
     $manifest.revision = git rev-parse HEAD
     $manifest.dirty = [bool](git status --porcelain)
-    $manifest.training_sources_dirty = [bool](git status --porcelain -- '*.blood' build.ps1 runtime/build.ps1 gpu/build.ps1 gpu/library.ps1 gpu/run.ps1 scripts/windows.ps1 examples/one-step/cuda.blood.txt)
+    $manifest.training_sources_dirty = [bool](git status --porcelain -- '*.blood' build.ps1 runtime/build.ps1 gpu/build.ps1 gpu/library.ps1 gpu/run.ps1 scripts/windows.ps1 scripts/modules.ps1 examples/one-step/cuda.blood.txt)
     $manifest.harness_sha256 = [ordered]@{}
-    foreach ($file in Get-Item verify/baseline*,verify/check-baseline.ps1,verify/workers.ps1,verify/resume.ps1) {
+    foreach ($file in Get-Item verify/baseline*,verify/check-baseline.ps1,verify/workers.ps1,verify/resume.ps1,verify/worker-fixture.ps1) {
         $manifest.harness_sha256[$file.Name] = (Get-FileHash $file.FullName).Hash
     }
     $manifest.tools = [ordered]@{

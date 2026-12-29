@@ -1,0 +1,57 @@
+namespace bloodtorch
+
+priv fn accepts_translation(g: GPT, p: [f32], data: [u8]) -> bool {
+    try {
+        let _ = Translation.load(g,p,data)?
+        true
+    } catch {
+        std.Malformed { .. } => false,
+    }
+}
+
+test "translation readout preserves unrelated vocabulary logits and resets history at row boundaries" {
+    let g = GPT { layers: 1, width: 32 }
+    // Opposite unit embeddings have zero mean. Only the first coordinate contributes.
+    let p = zeros(g.count())
+    p[0] = 1.0
+    p[g.width] = -1.0
+    let targets = Vec.new<u64>()
+    targets.push(2)
+    targets.push(256)
+    let t = Translation.new(g,p,move targets)?
+    t.readout[15] = 2.0
+    t.readout[14] = 3.0
+    t.readout[16*g.width+15] = -1.0
+    let saved = Translation.load(g,p,t.pack())?
+    let ids = [0u64,1,1,0]
+    let expected = [2.0f32,1.0,-2.0,-1.0]
+    let other = [-1.0f32,1.0,1.0,-1.0]
+    let y = Vec.filled<f32>(4*g.vocab,5.0)
+    saved.apply(g,p,ids,2,mut y)
+    for i in 0..4 {
+        for j in 0..g.vocab {
+            let delta = if j == 2 { expected[i] } else if j == 256 { other[i] } else { 0.0 }
+            assert y[i*g.vocab+j] == 5.0+delta
+        }
+    }
+}
+
+test "translation BTA1 rejects truncated, duplicate, out of range and nonfinite data" {
+    let g = GPT { layers: 1, width: 32 }
+    let p = g.init(42)
+    let targets = Vec.new<u64>()
+    targets.push(1)
+    targets.push(2)
+    let bytes = Translation.new(g,p,move targets)?.pack()
+    assert accepts_translation(g,p,bytes)
+    assert !accepts_translation(g,p,bytes[0..(bytes.len()-1)])
+    bytes[12] = 1
+    assert !accepts_translation(g,p,bytes)
+    bytes[12] = 2
+    bytes[13] = 1
+    assert !accepts_translation(g,p,bytes)
+    bytes[13] = 0
+    bytes[18] = 128
+    bytes[19] = 127
+    assert !accepts_translation(g,p,bytes)
+}

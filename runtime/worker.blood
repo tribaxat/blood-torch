@@ -87,17 +87,14 @@ fn stage_state(move fd: std.os.Fd, state: TrainingState, info: Snapshot)
     let b = std.bytes.Bytes.new()
     snapshot_prefix(state,info,mut b)
     std.sys.Fs.write_all(fd,b.view_of())?
+    write_vector(fd,snapshot_weights(state,info.resume),false)?
     if info.resume {
-        write_vector(fd,state.p,false)?
         b.clear()
-        b.push_u64_le(state.opt.step)
-        b.push_u64_le(state.rng.state)
+        resume_counters(state,mut b)
         std.sys.Fs.write_all(fd,b.view_of())?
-        write_vector(fd,state.opt.first,false)?
-        write_vector(fd,state.opt.second,true)?
-        write_vector(fd,state.average,false)?
-    } else {
-        write_vector(fd,state.inference(),false)?
+        for part in resume_vectors(state) {
+            write_vector(fd,part.values,part.nonnegative)?
+        }
     }
     if std.sys.Fs.size(fd)? != info.length() { fail std.Malformed { at: 0 } }
     std.sys.Fs.sync(fd,.Stable)?
@@ -208,7 +205,8 @@ fn advance(mut job: Job, req: std.json.Cursor) -> str needs { TrainingHost } fai
             return "{\"error\":\"invalid_windows\",\"expected\":${count*(ctx+1)}}"
         }
     }
-    let saved_rng = job.state.rng.state
+    // Commit automatic draws only when the optimizer update succeeds.
+    let rng = job.state.rng
     let offsets = if !packed.is_empty() {
         let idx = Vec.new<u64>()
         for i in 0..count { idx.push(i*(ctx+1)) }
@@ -217,7 +215,7 @@ fn advance(mut job: Job, req: std.json.Cursor) -> str needs { TrainingHost } fai
         list.decode<Vec<u64>>()?
     } else {
         let draws = Vec.new<u64>()
-        for _ in 0..count { draws.push(job.state.rng.draw(job.ids.len()-ctx-1)) }
+        for _ in 0..count { draws.push(rng.draw(job.ids.len()-ctx-1)) }
         draws
     }
     if offsets.len() != count { return "{\"error\":\"invalid_offsets\"}" }
@@ -244,9 +242,9 @@ fn advance(mut job: Job, req: std.json.Cursor) -> str needs { TrainingHost } fai
     job.backend.profile(profile)
     let loss = job.backend.learn(mut job.state,b,rate,decay,mut rows) ?? {
         if !job.backend.skipped() { fail std.Malformed { at: job.state.opt.step } }
-        job.state.rng.state = saved_rng
         return "{\"error\":\"nonfinite_update\",\"skipped\":true,\"step\":${job.state.opt.step}}"
     }
+    job.state.rng = rng
     if ema > 0.0 {
         job.backend.weights(mut job.state)?
         job.state.smooth(ema)
@@ -335,6 +333,43 @@ fn generate_text(s: TrainingState, index: [u64], ctx: u64, prompt: str, length: 
     "{\"text\":${std.json.encode(text)}}"
 }
 
+// Raw logits use inference weights without the readouts applied by score and generate.
+priv fn model_logits(s: TrainingState, context: u64, ids: [u64]) -> str fails { std.Malformed } {
+    if ids.is_empty() || ids.len() > context { fail std.Malformed { at: 0 } }
+    for id in ids { if id >= s.g.vocab { fail std.Malformed { at: id } } }
+    let pred = s.g.forward(s.inference(),ids,ids.len())
+    let values = pred.logits.slice(pred.logits.len()-s.g.vocab,pred.logits.len())
+    "{\"logits\":${std.json.encode(values)}}"
+}
+
+priv fn save_requested(j: Job, state: TrainingState, req: std.json.Cursor, resume: bool)
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    write_state(req.field("path")?.as_str()?,state,resume,j.context,j.rows,j.workers,req.bool_or("versioned",false)?,j.snapshot_budget)?
+}
+
+priv fn export_projection(j: Job, req: std.json.Cursor) -> str
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let candidate = j.state.clone()
+    candidate.p = train_projection(j.state,j.context,req.field("batches")?.decode<Vec<Vec<Answer>>>()?,req.field("seed")?.as_u64()?)?
+    save_requested(j,candidate,req,false)?
+    "{\"updates\":8}"
+}
+
+// Inspection may substitute weights or mute a head only on an isolated copy.
+priv fn inspect_prediction(j: Job, prompt: str) -> str fails { std.Malformed } {
+    if j.state.average.is_empty() { return xray_at(j.state,j.index,j.context,prompt)? }
+    let averaged = j.state.clone()
+    averaged.p = averaged.average.clone()
+    xray_at(averaged,j.index,j.context,prompt)?
+}
+
+priv fn read_ablated(j: Job, req: std.json.Cursor) -> str needs { std.tasks.Tasks }
+    fails { std.Malformed, std.json.Bad } {
+    let muted = j.state.clone()
+    disable_head(mut muted,req.field("layer")?.as_u64()?,req.field("head")?.as_u64()?)?
+    read_choices(muted,j.index,j.context,req.field("questions")?.decode<Vec<Choice>>()?)?
+}
+
 fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let op = req.field("op")?.as_str()?
@@ -365,12 +400,7 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
     }
     if op == "logits" {
         j.backend.weights(mut j.state)?
-        let ids = req.field("ids")?.decode<Vec<u64>>()?
-        if ids.is_empty() || ids.len() > j.context { fail std.Malformed { at: 0 } }
-        for id in ids { if id >= j.state.g.vocab { fail std.Malformed { at: id } } }
-        let pred = j.state.g.forward(j.state.inference(),ids,ids.len())
-        let values = pred.logits.slice(pred.logits.len()-j.state.g.vocab,pred.logits.len())
-        return "{\"logits\":${std.json.encode(values)}}"
+        return model_logits(j.state,j.context,req.field("ids")?.decode<Vec<u64>>()?)?
     }
     if op == "step" { return advance(mut j,req)? }
     if op == "restore" {
@@ -437,32 +467,18 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         let ids = j.state.tok.documents(req.field("docs")?.decode<Vec<str>>()?)
         return "{\"ids\":${std.json.encode(ids)}}"
     }
-    if op == "save" && req.bool_or("resume",false)? { j.backend.download(mut j.state)? } else { j.backend.weights(mut j.state)? }
+    // Only a resumable save needs optimizer state from the backend.
+    let resume = op == "save" && req.bool_or("resume",false)?
+    if resume { j.backend.download(mut j.state)? } else { j.backend.weights(mut j.state)? }
     if op == "save" {
-        write_state(req.field("path")?.as_str()?,j.state,req.bool_or("resume",false)?,j.context,j.rows,j.workers,req.bool_or("versioned",false)?,j.snapshot_budget)?
+        save_requested(j,j.state,req,resume)?
         return "{\"step\":${j.state.opt.step}}"
     }
     if op == "adapt" || op == "load_adapter" || op == "save_adapter" || op == "clear_adapter" { return adjust(mut j.state,j.index,req,op)? }
     if op == "quiz" { return quiz(j.state,j.index,j.context,req.field("items")?.decode<Vec<Answer>>()?)? }
-    if op == "projection" {
-        let candidate = j.state.clone()
-        candidate.p = train_projection(j.state,j.context,req.field("batches")?.decode<Vec<Vec<Answer>>>()?,req.field("seed")?.as_u64()?)?
-        write_state(req.field("path")?.as_str()?,candidate,false,j.context,j.rows,j.workers,req.bool_or("versioned",false)?,j.snapshot_budget)?
-        return "{\"updates\":8}"
-    }
-    if op == "xray" {
-        if !j.state.average.is_empty() {
-            let averaged = j.state.clone()
-            averaged.p = averaged.average.clone()
-            return xray_at(averaged,j.index,j.context,req.str_or("prompt","")?)?
-        }
-        return xray_at(j.state,j.index,j.context,req.str_or("prompt","")?)?
-    }
-    if op == "ablated" {
-        let muted = j.state.clone()
-        disable_head(mut muted,req.field("layer")?.as_u64()?,req.field("head")?.as_u64()?)?
-        return read_choices(muted,j.index,j.context,req.field("questions")?.decode<Vec<Choice>>()?)?
-    }
+    if op == "projection" { return export_projection(j,req)? }
+    if op == "xray" { return inspect_prediction(j,req.str_or("prompt","")?)? }
+    if op == "ablated" { return read_ablated(j,req)? }
     if op == "score" { return measure(j.state,j.index,j.context,req.field("docs")?.decode<Vec<str>>()?)? }
     if op == "read" { return read_choices(j.state,j.index,j.context,req.field("questions")?.decode<Vec<Choice>>()?)? }
     if op == "generate" {

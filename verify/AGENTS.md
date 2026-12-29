@@ -28,6 +28,22 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | Both examples from new projects | `examples.ps1 -Revision <sha>`, which CI runs on pushes, or `-Local` before a push |
 | Operator and dtype rules of the [compatibility matrix](../docs/compatibility.md) | `compatibility.ps1` |
 
+Run these CPU checks locally after the CLI and worker builds. They are outside CI.
+See the [coverage map](../docs/test-coverage.md) for inputs, expectations and remaining gaps.
+
+| Changed behavior | Script |
+| --- | --- |
+| Training arguments, file creation, evaluation and scoring | `cli.ps1` |
+| Rank-four, recall and translation readouts | `adapters.ps1` |
+| Reading, ablation, xray, quiz, projection and suffix index | `inspection.ps1` |
+| Worker errors, masked retries, generation and frozen models | `worker-boundaries.ps1` |
+| CPU profiling refusal and exact sampler replay | `profile-replay.ps1` |
+| Library and streamed [snapshot writers](../docs/snapshots.md#verification) | `snapshot-writers.ps1` |
+
+After changing `worker-fixture.ps1`, run all five worker checks above and
+`resume.ps1`. Check `resume.ps1 -PassThru` as well because the baseline
+runner records its output.
+
 CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `cuda-tensors.ps1`, `cuda-tensors-benchmark.ps1`, `decode.ps1`, `gpt-benchmark.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1`, `pytorch-comparison.ps1`, `pytorch-comparison-report.ps1`, `v040-checkpoints.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one. `v040-checkpoints.ps1` builds the v0.4.0 tag in a scratch worktree below `runs/`, so the tag must exist locally. `pytorch-comparison.ps1` follows the [PyTorch comparison protocol](../docs/pytorch-comparison.md), needs the optional PyTorch environment, and its `-Smoke` run is never evidence. `pytorch-comparison-report.ps1` makes the table from its run folder.
 
 ## Rules

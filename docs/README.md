@@ -53,4 +53,6 @@ Start with the [project README](../README.md) for installation and the [project 
 | --- | --- |
 | [Ecosystem](ecosystem.md) | Decide which repository owns a piece of work |
 | [Contributing](../CONTRIBUTING.md) | Prepare a change |
+| [Test coverage](test-coverage.md) | Find a behavior, its regression checks and verification limits |
+| [Refactoring assessment](refactoring-assessment.md) | Decide which changes are worth making and what must pass first |
 | [AI setup record](ai-setup.md) and [plan](ai-setup-plan.md) | Change the agent guides |

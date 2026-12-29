@@ -50,6 +50,8 @@ The reader checks a regular, non-symlink file descriptor and its size before map
 
 ## Verification
 
+Run `pwsh -NoProfile -File verify/snapshot-writers.ps1` after building the CPU worker. It saves both files after two steps, restores the training state, and checks the library output byte for byte against the worker for all three format generations. The writers share weight selection, counter encoding and vector order. The worker still validates each value and stages at most 64 KiB of vector data per write.
+
 After the CPU builds, run `pwsh -NoProfile -File verify/snapshots.ps1`. CI checks legacy byte hashes, inference, next-step replay, refusal paths and custom CLI reload. The four reference hashes came from building the unmodified v0.3.1 worker and feeding the synthetic requests in the script. The Blood tests cover truncation, impossible shapes, unknown dtype, nonfinite values and averaged continuation.
 
 After building the CUDA worker, add `-Gpu -Large` for the optional integration run. It writes a 535,154,368-byte BTR3 file for 10×608 (44,596,192 parameters, step zero), checks default refusal and explicit reload at 560,000,000 bytes, and interrupts a separate writer during staging. The test requires space for two copies. This checks I/O, without claiming large-model training. The smaller restart test checks step 2 across processes. CPU requires equal loss and SHA-256 of the whole continuation file. CUDA accepts absolute loss error at most 0.0001. Both compare the held-out score of the exported predictor with the live score.

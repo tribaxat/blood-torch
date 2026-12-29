@@ -9,12 +9,13 @@ $root = Split-Path -Parent $PSScriptRoot
 $Tools = (Resolve-Path -LiteralPath $Tools).Path
 $Torch = (Resolve-Path -LiteralPath $Torch).Path
 . "$root\scripts\windows.ps1"
+. "$root\scripts\modules.ps1"
 $h = "${env:ProgramFiles(x86)}\Windows Kits\10\Include\$($sdk.Name)"
 $dir = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("bloodtorch-" + [guid]::NewGuid().ToString('N')))
 $old = $env:Path,$env:LIB,$env:INCLUDE,$env:BLOOD_CC,$env:CUDA_VISIBLE_DEVICES
 Push-Location $dir.FullName
 try {
-    foreach ($source in 'package','gpt','memory','attention','kernels','random') {
+    foreach ($source in @('package') + $modelModules) {
         Copy-Item -LiteralPath "$root\$source.blood" -Destination .
     }
     Copy-Item -LiteralPath "$PSScriptRoot\fixture.blood.txt" -Destination main.blood

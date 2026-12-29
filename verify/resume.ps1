@@ -1,24 +1,23 @@
 # Exercise the public worker protocol using a fresh checkpoint on every run.
 param([switch]$PassThru)
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot/worker-fixture.ps1"
 $root = Split-Path -Parent $PSScriptRoot
 $path = Join-Path $root "runs/restore-$([guid]::NewGuid().ToString('N')).btr"
 $docs = @('The red kite is over the hill. Mia picks it up and walks home. ' * 16)
-$step = '{"op":"step","rate":0.002}'
+$step = @{op='step';rate=0.002}
 try {
-    $requests = @(
-        (ConvertTo-Json -Compress -InputObject @{docs=$docs;seed=42;memory=$true;merges=8})
+    $replies = Invoke-WorkerFixture @(
+        @{docs=$docs;seed=42;memory=$true;merges=8}
         $step
-        (ConvertTo-Json -Compress -InputObject @{op='save';path=$path;resume=$true})
+        @{op='save';path=$path;resume=$true}
         $step
-        (ConvertTo-Json -Compress -InputObject @{op='save';path="$path.before";resume=$true})
-        (ConvertTo-Json -Compress -InputObject @{op='restore';path=$path})
+        @{op='save';path="$path.before";resume=$true}
+        @{op='restore';path=$path}
         $step
-        (ConvertTo-Json -Compress -InputObject @{op='save';path="$path.after";resume=$true})
-        'quit'
+        @{op='save';path="$path.after";resume=$true}
     )
-    $replies = @($requests | & "$root/runs/bloodtorch-cpu.exe" | ConvertFrom-Json)
-    if ($LASTEXITCODE -or $replies.Count -ne 8 -or !$replies[0].memory -or
+    if ($replies.Count -ne 8 -or !$replies[0].memory -or
         $replies[0].vocab -ne 265 -or ($replies.step -join ',') -ne '0,1,1,2,2,1,2,2' -or
         ![double]::IsFinite($replies[6].loss) -or $replies[6].loss -le 0 -or
         $replies[3].loss -ne $replies[6].loss) { throw 'CPU checkpoint replay failed' }

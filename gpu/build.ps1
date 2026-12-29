@@ -8,6 +8,7 @@ $tools = "$root\.tools"
 $stage = "$root\runs\gpu-build"
 $cudaRoot = (Resolve-Path -LiteralPath $Cuda).Path
 . "$root\scripts\windows.ps1"
+. "$root\scripts\modules.ps1"
 $old = $env:Path,$env:LIB,$env:BLOOD_CC
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Push-Location $stage
@@ -15,10 +16,12 @@ try {
     $env:Path = "$tools\bin;$tools\llvm\bin;$env:Path"
     $env:BLOOD_CC = "$tools\llvm\bin\clang-23.exe"
     $env:LIB = "$stage;$cudaRoot\lib\x64;$msvc\lib\x64;$sdk\ucrt\x64;$sdk\um\x64;$env:LIB"
-    foreach ($src in 'adamw','budget','gpt','memory','attention','kernels','random','stories','model_io','tensor','views','operators','params','tape','tape_ops','tape_views','layers','attention_ops') {
+    # Keep staged modules out of concurrent root package discovery.
+    Copy-Item -LiteralPath "$PSScriptRoot\package.blood" -Destination . -Force
+    foreach ($src in $trainingModules + $cudaTensorModules) {
         Copy-Item -LiteralPath "$root\$src.blood" -Destination . -Force
     }
-    Copy-Item -Path "$PSScriptRoot\*.blood" -Destination . -Force
+    Copy-Item -Path "$PSScriptRoot\*.blood" -Exclude package.blood -Destination . -Force
     & "$tools\bin\blood.exe" check
     if ($LASTEXITCODE) { throw 'GPU check failed' }
     if (!$CheckOnly) {

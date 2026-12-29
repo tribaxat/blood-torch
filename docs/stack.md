@@ -17,6 +17,8 @@ Facts that depend on the toolchain or layout. Agent guides point here instead of
 
 The [workspace](../workspace.blood) members are the root, `cli`, `examples/one-step` and `examples/tensor`. A root build does not compile `gpu/` or `runtime/`.
 
+[Staged module lists](../scripts/modules.ps1) specify the model shared with the parity fixture, the training modules used by both workers and the trainer, and the tensor modules for CUDA. The [worker build](../runtime/build.ps1) adds the worker-only modules. Test from empty staging directories after renaming a module so stale copies cannot mask an omission.
+
 ## Toolchain
 
 - Windows x64, PowerShell 7.4 or later for most of `verify/`, Visual Studio 2022 C++ tools and a Windows SDK.

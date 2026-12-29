@@ -13,18 +13,36 @@ fn snapshot_prefix(s: TrainingState, info: Snapshot, mut b: std.bytes.Bytes) {
     }
 }
 
+// Both writers use this order. Borrow the vectors so streaming stays bounded.
+priv fn snapshot_weights(s: TrainingState, resume: bool) -> [f32] {
+    if resume { s.p.view_of() } else { s.inference() }
+}
+
+priv fn resume_counters(s: TrainingState, mut b: std.bytes.Bytes) {
+    b.push_u64_le(s.opt.step)
+    b.push_u64_le(s.rng.state)
+}
+
+priv struct ResumeVector { values: [f32], nonnegative: bool = false }
+
+priv fn resume_vectors(s: TrainingState) -> [ResumeVector; 3] {
+    [
+        ResumeVector { values: s.opt.first.view_of() },
+        ResumeVector { values: s.opt.second.view_of(), nonnegative: true },
+        ResumeVector { values: s.average.view_of() }
+    ]
+}
+
 fn checkpoint(s: TrainingState, resume: bool) -> Vec<u8> {
     let info = s.snapshot(resume,128,8,!s.g.legacy())
     let b = std.bytes.Bytes.with_capacity(info.length())
     snapshot_prefix(s,info,mut b)
-    let source = if resume { s.p.view_of() } else { s.inference() }
-    for w in source { b.push_u32_le(w.to_bits()) }
+    for w in snapshot_weights(s,resume) { b.push_u32_le(w.to_bits()) }
     if resume {
-        b.push_u64_le(s.opt.step)
-        b.push_u64_le(s.rng.state)
-        for x in s.opt.first { b.push_u32_le(x.to_bits()) }
-        for x in s.opt.second { b.push_u32_le(x.to_bits()) }
-        for x in s.average { b.push_u32_le(x.to_bits()) }
+        resume_counters(s,mut b)
+        for part in resume_vectors(s) {
+            for x in part.values { b.push_u32_le(x.to_bits()) }
+        }
     }
     assert b.len() == info.length()
     std.bytes.Bytes.into_vec(move b)

@@ -35,7 +35,7 @@ Run in PowerShell 7.
 
 ## Easy to miss
 
-- **Adding or renaming a root module.** `gpu/build.ps1`, `runtime/build.ps1` and `verify/parity.ps1` copy root modules from hard-coded lists. The root build passes even when these lists are wrong. Update the ones that need the module, then build the worker and the GPU trainer.
+- **Adding or renaming a root module.** Update the shared [module lists](scripts/modules.ps1) or the worker-only list in `runtime/build.ps1`. Check both workers and the GPU trainer from empty staging directories. The root build cannot detect missing staged dependencies. The optional parity fixture uses only the model list.
 - **Changing the version.** It is stored in `package.blood` and `gpu/package.blood`, and `verify/candidate.ps1` checks for the exact value.
 - **Adding a file type.** `verify/candidate.ps1` rejects tracked files with unlisted extensions and any broken relative link in Markdown.
 - **Worktrees in `runs/`.** They sit below this file. In one of them, follow the guide from its own checkout.

@@ -46,6 +46,7 @@ The opening object requires an array of UTF-8 strings named `docs`. For inferenc
 | `step` | Draw a batch or consume explicit start offsets or packed windows. Return step, average loss, per-row losses and predicted byte count |
 | `context` | Rebuild for a different context while retaining weights and moments |
 | `score`, `read` | Measure bits per original UTF-8 byte through the last partial window, or return four answer losses for each question |
+| `logits` | Return the last position's raw logits for `ids`, using inference weights without the external index or adapter readouts |
 | `generate`, `xray`, `ablated` | Sample, inspect the next-token distribution or score with a selected head muted |
 | `save`, `restore` | Write an unused file, or restore a resumable snapshot with matching shape and tokenization |
 | `index` | Attach a validated external continuation table. The frozen table participates in scoring only |
@@ -70,6 +71,8 @@ quit
 
 Each step draws one offset per row or accepts exactly that many `offsets`. Alternatively send a flat `windows` array of rows × (context + 1) token IDs, one shifted target per position. Empty or malformed packets return an error before the optimizer moves. Replies retain the `rows` array of row losses and include `targets` and `context`. The arithmetic mean covers all targets. The causal mask and rotary positions restart at each row. Score includes the final partial window, weighted by actual tokens. Generation, reading and scoring use the active context. Teacher replay and the student use the same batch geometry. Request versioned resume files for non-default rows.
 
+The automatic sampler advances only after a successful update. On CPU, a step with `profile=true` returns `requires_cuda` and leaves the next batch unchanged. Run `./verify/profile-replay.ps1` to compare the snapshots and next loss with a control session.
+
 In Blood use `TrainingState.advance_at` or `GpuTrainer.open_batch` for explicit rows and context. The original methods retain their defaults. Run `./verify/batches.ps1` and repeat with `-Gpu` to check reconfiguration, rejected packets, teacher updates and exact CPU replay. See the [variable-batch GPU checks](../benchmarks/batches/README.md).
 
 ## Inference on CUDA
@@ -81,7 +84,7 @@ Use [cached prefill and decode](../docs/decode.md) or add `"cuda":true` to eligi
 - BT01 retains the original 257-token inference layout. BT02 adds a memory flag, merge count and ordered merge pairs before the weights. Neither format stores input documents.
 - BTR1 adds the optimizer step, batch RNG position and both moment arrays. BTR2 also stores a moving average for evaluation. Supply the same dataset when resuming. External samplers and training policies must restore their own state.
 - BTP1 is the frozen CPU interchange for converted GPT-2 weights with absolute positions. It uses the first 128 positions, transposed projection matrices and a byte-first vocabulary. The supported head width is divisible by eight. It cannot be used for full-backbone updates.
-- BTA1 stores a vocabulary-restricted translation readout. Ordinary rank-four factors are stored separately in JSON. An external index and adapters must be preserved alongside a base when required.
+- BTA1 stores a vocabulary-restricted translation readout. Ordinary rank-four factors are stored separately in JSON. Both can contribute to scoring together. When both are loaded, `save_adapter` writes the translation readout and `clear_adapter` clears both. Keep each adapter and the external index separately from a base export.
 
 Floating-point atomic reductions on CUDA can give slightly different trajectories. Exact CPU continuation requires the same worker count, batch selection and optimizer settings.
 

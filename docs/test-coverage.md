@@ -1,0 +1,144 @@
+# Behavior coverage
+
+Use this map before changing a contract. It records which checks exercise a
+behavior and where evidence is missing. A passing example alone cannot
+establish all error paths. There is no line or branch percentage here.
+
+## Reproduce the checks
+
+Use PowerShell 7.4 or later at the checkout root with the [pinned tools](stack.md#commands).
+For focused Blood tests, set the compiler environment from that guide first.
+
+```powershell
+$env:BLOOD_NO_VERDICT_CACHE = '1'
+.tools/bin/blood.exe test --list
+.tools/bin/blood.exe test -k translation
+pwsh -NoProfile -File build.ps1
+pwsh -NoProfile -File runtime/build.ps1
+foreach ($test in 'cli','adapters','inspection','worker-boundaries','profile-replay','snapshot-writers') {
+    pwsh -NoProfile -File "verify/$test.ps1"
+    if ($LASTEXITCODE) { throw "$test failed" }
+}
+```
+
+The six scripts above are local checks. Run the additional checks from the
+[CPU workflow](../.github/workflows/cpu.yml) and [verification guide](../verify/AGENTS.md)
+for the areas touched. A zero-match Blood filter exits with code 2.
+Use a fresh folder under `runs/` for generated models and fixtures.
+
+## Library
+
+Source and test names in this table omit the root `.blood` extension.
+`test "…"` declarations are discovered by Blood. Keep new focused tests in
+`<area>_tests.blood` in namespace `bloodtorch`. Extend an existing suite when
+it already owns the behavior. The last column names extra scripts under `verify/`.
+
+| Source | Behavior and counterexample | Blood tests | Extra checks |
+| --- | --- | --- | --- |
+| tensor, views | Ownership, aliasing, shapes, strides, empty and oversized layouts, invalid indexes | tensor_tests, views_tests | tensor.ps1, compatibility.ps1 |
+| operators | Scalar references, broadcasting, strided matmul, reduction tails, IEEE division, allocation bounds | operators_tests | compatibility.ps1 |
+| tape, tape_ops, tape_views, gradcheck | Finite differences, shared gradients, stale values, refused operations and custom rules | tape_tests, tape_ops_tests, tape_views_tests, tape_custom_tests | tensor.ps1, custom-layer.ps1 |
+| layers, attention_ops, gpt_tape | Embeddings, tied weights, causal masking and composed versus specialized GPT updates | layers_tests, gpt_tape_tests | examples.ps1 -Local |
+| params, optimizers, adamw | Shared and frozen parameters, clipping, schedules, malformed state and replay | params_tests, optimizers_tests, checks | classifier.ps1, optimizers.ps1 |
+| gpt, attention, kernels, memory | Shape limits, residual gradients, recomputation, batch isolation, causal memory and loss stability | checks, training_tests, gpt_tape_tests | config.ps1, attention.ps1, batches.ps1 |
+| budget, training | Precision limits, memory estimates, weighted gradients, averaging, refusal and replay | training_tests | memory.ps1, precision.ps1, accumulation.ps1 |
+| random, stories, tokenizer | Seeded draws, shifted targets, distinct documents, Unicode, merge order and external word boundaries | stories, training_tests | vocabulary.ps1, stream.ps1 |
+| checkpoint, model_io | BT01–BT03, BTR1–BTR3, BTP1, invalid headers, writer agreement and exact CPU resume | checks, training_tests | resume.ps1, snapshots.ps1, snapshot-writers.ps1, v040-checkpoints.ps1, worker-boundaries.ps1 |
+| adapter, translation | Rank-four and recall gradients, target-only writes, history reset, BTA1 round trip and malformed data | training_tests, translation_tests | adapters.ps1 |
+| concordance, inspect | Suffix backoff, local repetition, row isolation, index checksum and context truncation | concordance_tests, training_tests | inspection.ps1 |
+
+For example, changing `Translation.apply` requires the translation filter above.
+It checks two target IDs against hand-computed logits across two independent
+rows. The BTA1 test rejects duplicate IDs and truncated weights. Follow with
+`verify/adapters.ps1` to catch mistakes in the worker integration. The
+[worker guide](../runtime/README.md) describes the on-disk readouts.
+
+## Executables and workers
+
+The [worker](../runtime/worker.blood) shares its dispatcher between
+[cpu](../runtime/cpu/backend.blood) and [cuda](../runtime/cuda/backend.blood).
+The table includes all 28 operation names at the baseline. A CPU result applies
+to the shared protocol only. Check device-specific implementations separately.
+
+| Entry point or operations | What to verify | Checks under `verify/` |
+| --- | --- | --- |
+| CLI main and files | `config`, `plan`, `train`, `train-v3`, `score`, `eval`, overwrite refusal and malformed checkpoints | config.ps1, memory.ps1, cli.ps1 |
+| Open, `plan`, `context` | Model defaults, budgets, refusal without replacing the job, frozen model restrictions | config.ps1, batches.ps1, memory.ps1, worker-boundaries.ps1 |
+| `step`, `save`, `restore` | Invalid offsets and windows, snapshot geometry, tokenizer match and next loss and state | batches.ps1, snapshots.ps1, resume.ps1, vocabulary.ps1 |
+| `begin`, `micro`, `cancel` in accumulate | Weighting, incomplete state, invalid masks and counts, retry against a clean two-chunk snapshot | accumulation.ps1, precision.ps1, worker-boundaries.ps1 |
+| `teacher`, `fit` | Rehearsal, batch geometry, long contexts and vocabulary compatibility | attention.ps1, batches.ps1, vocabulary.ps1 |
+| `stream`, `encode`, `score` | Byte boundaries, BPE, partial windows, bounded host streaming and cursor recovery | worker-boundaries.ps1, stream.ps1, vocabulary.ps1, batches.ps1 |
+| `logits`, `generate`, `prefill`, `decode`, `reset` | Absolute positions, seed replay, unavailable CPU cache, CUDA invalidation and fallback | worker-boundaries.ps1, decode.ps1 |
+| `adapt`, `load_adapter`, `save_adapter`, `clear_adapter` in adjust | Readout changes the score, clearing restores baseline, fresh process restores adapted score, base bytes remain identical | adapters.ps1 |
+| `index`, `read`, `ablated`, `xray` | Known continuation, corrupt checksum, four ordered losses, isolated head masking and normalized attention | inspection.ps1 |
+| `projection`, `quiz` in lessons | Score answer tokens only, reject wrong batch sizes, reload folded model and preserve the live one | inspection.ps1 |
+
+The local CPU worker checks and [resume.ps1](../verify/resume.ps1) use
+[worker-fixture.ps1](../verify/worker-fixture.ps1).
+A recoverable error must appear at the expected reply index. A fatal request
+runs last in its own session and must give the expected diagnostic and exit.
+A missing reply or failed process in a successful session fails the check.
+
+## CUDA, packaging and tools
+
+- Follow the [CUDA guide](../gpu/AGENTS.md) on an idle GPU. The trainer checks
+  exercise main, train, plan, session, cuda, emit, ops, attention_gpu, tiled,
+  recall and vocabulary against a CPU update. Test the three presets, both
+  learned-memory shapes and `check-batch 8x320 4 128`.
+- Build the CUDA worker and run the starred scripts in the verification guide
+  with `-Gpu`, except the large ladder. These cover distill and precision.
+  Run `decode.ps1` for cached decoding and `cuda-tensors.ps1` for tensor_cuda
+  and tensor_cuda_tape. Keep the [numerical limits](baseline.md#what-must-match).
+- The root build exercises the workspace, CLI, one-step and tensor packages.
+  `gpu/library.ps1 -Run` builds the CUDA example. Classifier, custom-layer and GPT
+  consumers have separate scripts. `examples.ps1 -Local` checks local sources,
+  while `consumer.ps1 -Revision <sha>` needs a pushed commit. `candidate.ps1`
+  archives committed HEAD and cannot validate pending files.
+- `bootstrap.ps1` supplies the pinned tools. The root, worker and GPU builds
+  use `scripts/windows.ps1`. Build the staged consumers separately when
+  changing their copy lists. The archive smoke tests a clean source tree using
+  the existing toolchain.
+- `test-baseline.ps1` runs `check-baseline.ps1` against archived data and
+  deliberately damaged copies. `ladder.ps1` without flags exercises the small
+  CPU case. Keep published [benchmark evidence](../benchmarks/AGENTS.md) unchanged.
+- Optional references include `parity.ps1` with the C++ CPU reference and
+  `pytorch-comparison.ps1 -Smoke` with the Python reference and CPU/CUDA Blood
+  fixtures. Use `pytorch-comparison-report.ps1 -Run <folder>` only after a
+  complete run. Smoke results establish script functionality only.
+
+## Verification record
+
+Checked 29 December 2026 on Windows x64 against `1c0a091` and the added tests.
+These results apply to this revision and one RTX 3090. Record new results
+when the affected behavior changes.
+
+| Result | Evidence |
+| --- | --- |
+| Passed after the fix | [profile-replay.ps1](../verify/profile-replay.ps1) checks the [CPU profiling refusal](refactoring-assessment.md#cpu-profiling-refusal) against an uninterrupted run, including both snapshots and the next loss. |
+| Passed after refactoring | Both writers agreed on all six formats. Interrupting a large save preserved the previous 535,154,368-byte checkpoint. The combined adapter test covered both load orders, clearing, raw logits and separate exports. |
+| Passed | Fresh Blood runs went from 188 to 195 passing tests, retaining all original names. The CLI, adapters, inspection and worker boundary checks passed. |
+| Passed | CPU workflow checks including the 73 compatibility rows, CLI smoke, CPU worker, snapshots, small ladder and archived baseline. The v0.4.0 recheck found zero mismatches in 30 comparisons after rebuilding both binaries. |
+| Passed | CUDA trainer and library, worker checks with `-Gpu` except ladder, cached decoding and all 180 CUDA tensor cases. A one-step GPU checkpoint reloaded with the same validation score on CPU. |
+| Passed | Local examples and the package consumer and examples at the pushed base revision. The archive check covered the committed base only. |
+| Passed | LibTorch CPU parity for all three presets. The 68-case PyTorch smoke run passed 380 initial correctness checks, completed its single round and generated a report. |
+| Detected faults | In disposable copies, omitting either the translation history reset or the suffix odds reset broke the corresponding test. Excluding the maximum valid FP16 scale broke the precision test. |
+
+### Limited or unverified
+
+- Only fixture preparation ran for `pilot.ps1`. The operator, GPT and CUDA
+  tensor benchmark programs were type-checked in isolated packages.
+  `matched.py` and `python_gpu.py` reached their CLI help. The optional
+  `torch_gpu.cpp` comparator built and refused missing arguments.
+- Full timing protocols were excluded. These include baseline, workers,
+  matched and standalone benchmarks, the three benchmark programs above,
+  and the attention, precision and accumulation benchmarks. The full pilot,
+  large GPU ladder, fresh tool installation and release-tag installation
+  were also outside this run.
+- The synthetic BTP1 case checks positions and refusal on a tiny model.
+  It does not establish compatibility with every converted model. Concurrent
+  save races, physical device loss and other GPU
+  architectures need separate tests before changes to those paths.
+
+When adding an operation, update its row and test the success and failure
+paths. If a check is unavailable or failing, keep that limitation visible
+and hold refactoring of the affected behavior.
