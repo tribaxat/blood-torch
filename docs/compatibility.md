@@ -63,7 +63,7 @@ CPU: F32, [`operators_tests.blood`](../operators_tests.blood), also through [`ve
 | `max` | Refused: `CudaError.Unsupported { op: Max }`. | CPU: exact. A NaN in a group gives NaN. | As `sum`, and `Range { axis: 0, start: 0, end: 1, len: 0 }` for an empty reduced axis (V). |
 | `matmul` | Supported for rank 2, FP32, cuBLAS `Sgemm`, on plain or transposed operands, which includes slices. | CPU: FP32, about `(k/8+4+k mod 8)*2^-24*sum(\|a*b\|)` on the 8-lane path and `(k+1)*2^-24*sum(\|a*b\|)` on sequential paths, bit equal on fixtures of multiples of 1/4, 1e-6 on the others (top of `operators_tests.blood`). CUDA: within twice `k*u/(1-k*u)*sum(\|a\|*\|b\|)`, `u = 2^-24`. | `Rank { rank }` for an operand below rank 2 (V), `Length { expected, actual }` for the inner length (V), `Broadcast { axis }` for batch axes (V), `Oversized`. CUDA only: `CudaError.UnsupportedLayout { op: Matmul }` for rank above 2 (the CPU accepts batches) or for an operand that is neither plain nor transposed, such as a stride-0 broadcast. |
 
-All operators allocate one result and nothing else, and refuse before they allocate (`operators_tests.blood`, "an operator allocates its result and nothing else").
+Every operator allocates one result, and `matmul` also a `k` by `n` scratch per batch entry when `b` is not contiguous along `n` and the rows are not contiguous along `k` for both operands. Every operator refuses before it allocates (`operators_tests.blood`, "an operator allocates its result and nothing else", "matmul allocates scratch only for a layout that needs it").
 
 ## Tape operations
 

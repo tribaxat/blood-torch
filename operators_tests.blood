@@ -671,3 +671,32 @@ test "inputs are unchanged by an operator" {
     let _ = a.view().sum([0],true)?
     assert a.edits()+b.edits()+c.edits() == before && a.values() == copy.values()
 }
+
+test "matmul reaches the same result when the inner step is 2" {
+    // Permuting [r,c,2] storage to [2,r,c] and slicing one plane leaves a stride of 2 along the last axis.
+    for plane in [0u64,1] {
+        let sa = ot_fill([6,9,2],20)?.view().permute([2,0,1])?.slice(0,plane,plane+1)?
+        let sb = ot_fill([9,7,2],21)?.view().permute([2,0,1])?.slice(0,plane,plane+1)?
+        ot_same(sa.matmul(sb)?,ot_ref_matmul(sa,sb),0.0)
+        let ct = ot_fill([7,9,2],22)?.view().permute([2,0,1])?.slice(0,plane,plane+1)?.transpose(1,2)?
+        ot_same(sa.matmul(ct)?,ot_ref_matmul(sa,ct),0.0)
+        let at = ot_fill([9,6,2],23)?.view().permute([2,0,1])?.slice(0,plane,plane+1)?.transpose(1,2)?
+        ot_same(at.matmul(sb)?,ot_ref_matmul(at,sb),0.0)
+        ot_same(at.matmul(ct)?,ot_ref_matmul(at,ct),0.0)
+    }
+}
+
+test "matmul allocates scratch only for a layout that needs it" {
+    let a = ot_fill([9,17],0)?
+    let b = ot_fill([17,9],1)?
+    let t = ot_fill([9,17],3)?
+    let before = std.perf.heap_allocs()
+    let r0 = a.view().matmul(b.view())?
+    let one = std.perf.heap_allocs()-before
+    assert one == 1
+    let r1 = a.view().matmul(t.view().transpose(0,1)?)?
+    assert std.perf.heap_allocs() == before+one+1
+    let r2 = a.view().transpose(0,1)?.matmul(ot_fill([11,9],4)?.view().transpose(0,1)?)?
+    assert std.perf.heap_allocs() > before+2*one+1
+    assert r0.layout().len() == 81 && r1.layout().len() == 81 && r2.layout().len() == 187
+}
