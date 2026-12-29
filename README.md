@@ -117,6 +117,7 @@ These results cover one machine and one fixed workload. The [benchmark report](G
 For new runs use [protocol v3](docs/pytorch-comparison.md#version-3) and the matching report script. The v0.5.0 and #85–#86 runs used version 1. The #87–#90 runs used version 2.
 
 The [#91 CPU profile](benchmarks/matmul-91/README.md) compares matrix layouts before and after blocking on the development branch.
+The [#92 allocation profile](benchmarks/elementwise-92/README.md) compares first-write costs and end-to-end parallel addition before and after the change.
 
 This **v0.5.0 baseline** times the tensor operators, a GPT training update and the CUDA tensors against PyTorch 2.16 on the same fixtures. Every case passed its correctness checks before timing. Ratio is BloodTorch time divided by PyTorch time, so above 1 BloodTorch is slower.
 

@@ -159,6 +159,9 @@ supplies the cross-library results.
 
 ### Elementwise profile
 
+The [#92 profile](../benchmarks/elementwise-92/README.md) records the
+allocation and first-write probes, including slower trials.
+
 Run `pwsh -NoProfile -File verify/operator-profile.ps1 -Suite elementwise`
 alone. Time a contiguous FP32 add with eight workers on 256×1024 and
 4096×2048, respectively 50 and five calls per window. Use two warmups
