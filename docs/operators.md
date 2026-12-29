@@ -127,7 +127,7 @@ Each operator has a variant with an explicit worker count, declared `needs { std
 | Result | The same bits as the single-thread operator, for every worker count and every layout. The results are divided over workers: a range of flat positions for elementwise operators, a range of results for reductions, a range of whole rows (counted over all batches) for matmul. Each result is computed by the same code in the same order as on one thread, so nothing is summed in a different order. |
 | Errors | Identical to the single-thread operator, in the same order, before the result is allocated. |
 | `workers` | Requested chunks per dispatch, subject to chunk alignment and the number of results. Large arithmetic results use one dispatch per block. The scheduler limits how many run at once. Values 0 and 1 run on one thread. Every larger value up to the largest `u64` is accepted. |
-| Threshold | Below 65,536 units of work the call runs on one thread, because starting tasks costs more than it saves (about 3 to 5 µs per call). A unit is one result element for `add`, `sub`, `mul` and `div`, one multiply-add (`m·n·k` over all batches) for `matmul`, one input element for `sum`, `mean` and `max`. The measured break-even sits near 32,000 to 65,000 for these on the recorded machine; one constant keeps the rule simple. |
+| Threshold | Arithmetic uses 65,536 output elements. Reductions use 65,536 input elements. Matrix multiplication uses 262,144 multiply-adds across all batches. A smaller call takes the single-thread path. The [release measurements](#dispatch-thresholds) report where the parallel variant was slower. |
 | Limits | A reduction is divided by results, so a reduction to one result (every axis, or a single column) runs on one thread. A matmul is divided by rows, so one row runs on one thread. When needed, all chunks read the same [packed right operand](#copies-and-temporary-memory). |
 | Allocation | The caller reserves large arithmetic results and appends [computed blocks](#copies-and-temporary-memory). Smaller calls still zero the output before starting workers. In the [earlier version 2 runs](../benchmarks/pytorch-comparison-87-90/README.md), even the large result was zero-filled first. |
 | Autograd | `GradTape` still calls the single-thread operators. |
@@ -197,6 +197,14 @@ is faster in the parallel variant both there and at the next size.
 If none qualifies, retain the current floor and report the uncertainty.
 The smaller control exercises the fallback and cannot show whether a
 lower cutoff would win.
+
+In the [Ryzen 7 5700X measurements](../benchmarks/thresholds-100/README.md)
+the first qualifying matrix size was 262,144
+multiply-adds. All measured reductions qualified at 65,536 elements.
+Arithmetic did not qualify at any pair and retains its floor. In
+particular at 65,536 elements the four operations took 1.47 to 1.62
+times the single-thread median. These cutoffs are dispatch choices,
+not guarantees that each call benefits.
 
 ### Correctness tests
 

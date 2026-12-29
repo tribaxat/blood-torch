@@ -825,6 +825,21 @@ test "every parallel operator dispatches multiple chunks with two three and eigh
             let _ = x.mul_parallel(y,1)?
             let _ = y.add_parallel(y,w)?
             assert ot_dispatches(calls) == start+20
+            // Check both sides of the matrix cutoff, with a packed operand above it.
+            let left = m.view().slice(0,0,32)?
+            let short = m.view().slice(0,0,31)?
+            let _ = short.matmul_parallel(n.view(),w)?
+            assert ot_dispatches(calls) == start+20
+            let _ = left.matmul_parallel(n.view(),w)?
+            assert ot_dispatches(calls) == start+21
+            let lhs = n.view().transpose(0,1)?
+            let rhs = m.view().transpose(0,1)?
+            ot_bits(lhs.matmul_parallel(rhs,w)?,lhs.matmul(rhs)?)
+            assert ot_dispatches(calls) == start+22
+            // Non-tiled arithmetic still dispatches at 65,536 elements.
+            let mid = x.slice(0,0,64)?
+            ot_bits_binary(mid,y,w)?
+            assert ot_dispatches(calls) == start+26
         }
     }
 }
@@ -969,9 +984,34 @@ test "parallel matmul packs each strided right matrix once across broadcast batc
         for w in [2u64,3,8] {
             let before = std.perf.heap_allocs()
             let result = a.matmul_parallel(b,w)?
-            // One result and one packed operand on the caller, even for a chunk spanning batches.
+            // One result and one packed operand, including on the small-product fallback.
             assert std.perf.heap_allocs()-before == 2
             ot_same(result,expected,0.0)
+        }
+    }
+}
+
+test "parallel matmul dispatches across packed batches and partial depth panels" {
+    let calls = std.sync.Shared.new_atomic<u64>(0)
+    defer ot_release_dispatch_counter(move calls)
+    provide { std.tasks.PoolTasks, OtObserve(calls.share()) } {
+        let a = ot_fill([4,1,65,17],1)?.view().transpose(2,3)?
+        let b = ot_fill([1,2,33,65],2)?.view().transpose(2,3)?.broadcast([4,2,65,33])?
+        let x = ot_fill_inexact([57,129],3)?.view()
+        let y = ot_fill_inexact([129,39],4)?.view().slice(1,1,38)?
+        let packed = ot_ref_matmul(a,b)
+        let edge = ot_ref_matmul(x,y)
+        for w in [2u64,3,8] {
+            let start = ot_dispatches(calls)
+            let before = std.perf.heap_allocs()
+            let result = a.matmul_parallel(b,w)?
+            assert std.perf.heap_allocs()-before == 2
+            assert ot_dispatches(calls) == start+1
+            ot_same(result,packed,0.0)
+            let product = x.matmul_parallel(y,w)?
+            assert ot_dispatches(calls) == start+2
+            ot_same(product,edge,0.000001)
+            ot_bits(product,x.matmul(y)?)
         }
     }
 }

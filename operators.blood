@@ -725,10 +725,9 @@ fn TensorView.matmul(a: TensorView, b: TensorView) -> Tensor fails { TensorError
 
 // Multithreaded variants. Each result element is computed by the same code in the same order as on one
 // thread, and only the split of the results over workers differs, so every worker count gives the same bits.
-// Below OP_PARALLEL_MIN units of work, or with fewer than 2 workers, the call runs on one thread.
-// The unit is one result element for add, sub, mul and div, one multiply-add for matmul and one input
-// element for sum, mean and max.
+// Count output elements for arithmetic, input elements for reductions and multiply-adds for matmul.
 priv const OP_PARALLEL_MIN: u64 = 65536
+priv const OP_MATMUL_MIN: u64 = 262144
 
 // Length of each chunk of `total` results over `workers`, a multiple of `unit`.
 priv fn op_chunk(total: u64, workers: u64, unit: u64) -> u64 {
@@ -813,7 +812,7 @@ fn TensorView.max_parallel(v: TensorView, axes: [u64], keep: bool, workers: u64)
 
 priv fn op_product_parallel(mut o: [f32], a: TensorView, b: TensorView, l: Layout, workers: u64) needs { std.tasks.Tasks } {
     let k = a.layout.dims[a.layout.rank-1]
-    if workers < 2 || l.len()*k < OP_PARALLEL_MIN {
+    if workers < 2 || l.len() == l.dims[l.rank-1] || l.len()*k < OP_MATMUL_MIN {
         op_product_rows(mut o,0,a,b,l)
     } else {
         let n = l.dims[l.rank-1]
