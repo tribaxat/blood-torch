@@ -1,0 +1,148 @@
+namespace bloodtorch
+
+// The _into operators must give the bits of the allocating ones, write every element of
+// a result that held other values, and change nothing when they refuse.
+
+priv fn oi_junk(shape: [u64]) -> Tensor fails { TensorError } {
+    let t = Tensor.zeros(shape)?
+    let o = t.values_mut()
+    for i in 0..o.len() { o[i] = if i % 3 == 0 { std.f32.NAN } else { 7.5 } }
+    t
+}
+
+priv fn oi_bits(a: Tensor, b: Tensor) {
+    assert a.layout().shape() == b.layout().shape()
+    for i in 0..a.values().len() { assert a.values()[i].to_bits() == b.values()[i].to_bits() }
+}
+
+priv fn oi_binary(a: TensorView, b: TensorView, shape: [u64]) fails { TensorError } {
+    let o = oi_junk(shape)?
+    o.add_into(a,b)?
+    oi_bits(o,a.add(b)?)
+    o.sub_into(a,b)?
+    oi_bits(o,a.sub(b)?)
+    o.mul_into(a,b)?
+    oi_bits(o,a.mul(b)?)
+    o.div_into(a,b)?
+    oi_bits(o,a.div(b)?)
+}
+
+test "elementwise _into operators give the bits of the allocating ones" {
+    for n in [1u64,7,8,9,17,33] {
+        let a = ot_fill([3,n],0)?
+        let b = ot_fill([n],1)?
+        let c = ot_fill([3,1],2)?
+        oi_binary(a.view(),a.view(),[3,n])?
+        oi_binary(a.view(),b.view(),[3,n])?
+        oi_binary(c.view(),b.view(),[3,n])?
+        // A transposed operand takes the scalar path.
+        let t = ot_fill([n,3],3)?
+        oi_binary(a.view(),t.view().transpose(0,1)?,[3,n])?
+    }
+    let s = ot_fill([],0)?
+    oi_binary(s.view(),s.view(),[])?
+    oi_binary(ot_fill([0,4],0)?.view(),ot_fill([4],1)?.view(),[0,4])?
+}
+
+test "reduction _into operators give the bits of the allocating ones" {
+    let a = ot_fill([2,3,4,5],0)?
+    let base = ot_fill([5,2,4,3],1)?
+    let w = base.view().permute([1,3,2,0])?.slice(2,1,4)?.slice(0,0,1)?
+    for pass in 0..2 {
+        let v = if pass == 0 { a.view() } else { w }
+        let rank = v.layout().rank()
+        for mask in 0..(1 << rank) {
+            let axes = ot_axes(mask,rank)
+            for keep in [false,true] {
+                let s = v.sum(axes.view_of(),keep)?
+                let o = oi_junk(s.layout().shape())?
+                o.sum_into(v,axes.view_of(),keep)?
+                oi_bits(o,s)
+                o.mean_into(v,axes.view_of(),keep)?
+                oi_bits(o,v.mean(axes.view_of(),keep)?)
+                o.max_into(v,axes.view_of(),keep)?
+                oi_bits(o,v.max(axes.view_of(),keep)?)
+            }
+        }
+    }
+}
+
+test "a reduction over an empty axis overwrites the result with 0 or NaN" {
+    let e = ot_fill([3,0,2],0)?
+    let o = oi_junk([3,2])?
+    o.sum_into(e.view(),[1],false)?
+    assert o.values() == [0.0,0.0,0.0,0.0,0.0,0.0]
+    o.mean_into(e.view(),[1],false)?
+    for x in o.values() { assert std.f32.is_nan(x) }
+}
+
+test "reusing one result allocates nothing, so memory does not grow" {
+    let a = ot_fill([64,512],0)?
+    let b = ot_fill([64,512],1)?
+    let o = Tensor.zeros([64,512])?
+    let r = Tensor.zeros([64])?
+    // One call first: the first use may grow a runtime table, which is not what is counted.
+    o.add_into(a.view(),b.view())?
+    r.sum_into(a.view(),[1],false)?
+    let allocs = std.perf.heap_allocs()
+    let bytes = std.perf.heap_bytes()
+    for i in 0..50 {
+        o.add_into(a.view(),b.view())?
+        o.mul_into(a.view(),b.view())?
+        r.sum_into(a.view(),[1],false)?
+        r.max_into(o.view(),[1],false)?
+    }
+    assert std.perf.heap_allocs() == allocs && std.perf.heap_bytes() == bytes
+    // The allocating form pays one result per call: the control for the counters above.
+    let c = a.view().add(b.view())?
+    assert std.perf.heap_allocs() > allocs && c.layout().len() == 64*512
+}
+
+priv fn oi_refuse(mut o: Tensor, a: TensorView, b: TensorView) -> Option<TensorError> {
+    try { o.add_into(a,b)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn oi_refuse_sum(mut o: Tensor, v: TensorView, axes: [u64], keep: bool) -> Option<TensorError> {
+    try { o.sum_into(v,axes,keep)?; Option.None } catch { e => .Some(e) }
+}
+priv fn oi_refuse_max(mut o: Tensor, v: TensorView, axes: [u64]) -> Option<TensorError> {
+    try { o.max_into(v,axes,false)?; Option.None } catch { e => .Some(e) }
+}
+
+test "an _into operator refuses a wrong result shape and changes nothing" {
+    let a = ot_fill([2,3],0)?
+    let b = ot_fill([3],1)?
+    let before = std.perf.heap_allocs()
+    let wrong = oi_junk([3,2])?
+    let edits = wrong.edits()
+    let ok = oi_junk([2,3])?
+    let r = oi_junk([3])?
+    let okedits = ok.edits()
+    let redits = r.edits()
+    // Same element count, other shape.
+    assert oi_refuse(mut wrong,a.view(),b.view()) == Option.Some(TensorError.OutputShape { axis: 0 })
+    let longer = oi_junk([2,4])?
+    assert oi_refuse(mut longer,a.view(),b.view()) == Option.Some(TensorError.OutputShape { axis: 1 })
+    let flat = oi_junk([6])?
+    assert oi_refuse(mut flat,a.view(),b.view()) == Option.Some(TensorError.OutputShape { axis: 0 })
+    let deep = oi_junk([1,2,3])?
+    assert oi_refuse(mut deep,a.view(),b.view()) == Option.Some(TensorError.OutputShape { axis: 0 })
+    let low = oi_junk([2])?
+    assert oi_refuse(mut low,a.view(),b.view()) == Option.Some(TensorError.OutputShape { axis: 1 })
+    // An input error comes first.
+    assert oi_refuse(mut ok,a.view(),ot_fill([4],0)?.view()) == Option.Some(TensorError.Broadcast { axis: 1 })
+    // Nothing was written, counted as a write, or allocated by a refusal.
+    assert wrong.edits() == edits && ok.edits() == okedits
+    for i in 0..wrong.values().len() { assert wrong.values()[i] == 7.5 || std.f32.is_nan(wrong.values()[i]) }
+    for i in 0..ok.values().len() { assert ok.values()[i] == 7.5 || std.f32.is_nan(ok.values()[i]) }
+    let t0 = std.perf.heap_allocs()
+    assert oi_refuse(mut wrong,a.view(),b.view()) == Option.Some(TensorError.OutputShape { axis: 0 })
+    assert std.perf.heap_allocs() == t0 && t0 > before
+    // The same for a reduction: wrong result shape, a bad axis and a max of nothing.
+    assert oi_refuse_sum(mut r,a.view(),[1],true) == Option.Some(TensorError.OutputShape { axis: 0 })
+    assert oi_refuse_sum(mut r,a.view(),[2],false) == Option.Some(TensorError.Axis { axis: 2, rank: 2 })
+    let e = ot_fill([3,0],0)?
+    assert oi_refuse_max(mut r,e.view(),[1]) == Option.Some(TensorError.Range { axis: 1, start: 0, end: 1, len: 0 })
+    for i in 0..r.values().len() { assert r.values()[i] == 7.5 || std.f32.is_nan(r.values()[i]) }
+    assert r.edits() == redits
+}

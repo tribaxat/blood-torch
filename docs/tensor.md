@@ -35,6 +35,8 @@ bloodtorch.Tensor.release(move a)
 - `t.view()` and `t.values()` borrow the storage for reading. `t.values_mut()` borrows it for writing.
 - While a view is still used, the compiler rejects writes to its owner and its release. After the last use of the view the owner is writable again. There is no reference counting and no copy on write.
 
+Blood frees a tensor's storage when its owner leaves scope and has no hook that runs code at that moment, so storage cannot be recycled behind the API. Timings suggest that a large block comes back as new pages, so the next one of that size pays a first-touch cost (the allocator source was not read). To reuse storage, keep one `Tensor` and write into it with the [`_into` operators](operators.md#writing-into-a-result-you-own). Their reuse is bounded by the one tensor you keep: they allocate nothing themselves.
+
 ## Views, slicing and broadcasting
 
 Operations on a `TensorView` return another view of the same storage. They allocate nothing and copy nothing, and the owner is blocked for writing until the last use of the last view. Only `to_tensor` copies.
@@ -79,6 +81,7 @@ For an operator, `v.layout()` gives `shape()`, `strides()`, `offset()`, `len()`,
 | `Axis`, `Permutation`, `Range` | A view operation with a bad axis, permutation or slice range |
 | `Reshape`, `NotContiguous` | A reshape with another element count, or of a noncontiguous view |
 | `Broadcast`, `Overlap` | Incompatible broadcast shapes, or a writable view that would overlap itself |
+| `OutputShape` | The result tensor given to an [`_into` operator](operators.md#writing-into-a-result-you-own) has another shape than the operator returns |
 
 A valid request can still exceed the free memory of the machine. That is not a `TensorError`, and the behavior of the Blood allocator in that case has not been tested. Later versions can add error cases, so end a `catch` with a general arm.
 

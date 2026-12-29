@@ -34,7 +34,8 @@ enum TensorError {
     Reshape { from: u64, to: u64 },
     NotContiguous,
     Broadcast { axis: u64 },
-    Overlap
+    Overlap,
+    OutputShape { axis: u64 }
 }
 
 // Strides and offsets count elements. A fixed array keeps validation free

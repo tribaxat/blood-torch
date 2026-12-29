@@ -107,14 +107,14 @@ priv fn op_row(mut o: [f32], at: u64, a: [f32], i: u64, sa: u64, b: [f32], j: u6
     }
 }
 
-// Both operands stretched to the result shape, and the zeroed result.
-priv fn op_operands(a: TensorView, b: TensorView) -> (TensorView, TensorView, Tensor) fails { TensorError } {
+// Both operands stretched to the result shape, which is the shape of either view.
+priv fn op_operands(a: TensorView, b: TensorView) -> (TensorView, TensorView) fails { TensorError } {
     let rank = if a.layout.rank > b.layout.rank { a.layout.rank } else { b.layout.rank }
     let dims = op_shape(a.layout.shape(),b.layout.shape())?
     // Both calls check the size of the result, which is also the size of each stretched view.
     let x = a.broadcast(dims[0..rank])?
     let y = b.broadcast(dims[0..rank])?
-    (x,y,Tensor.zeros(dims[0..rank])?)
+    (x,y)
 }
 
 // Fills the results from flat position `lo` on, as many as `o` holds. Every element is one operation
@@ -140,20 +140,47 @@ priv fn op_fill(mut o: [f32], lo: u64, x: TensorView, y: TensorView, dims: [u64;
     }
 }
 
+// Writes every element of `out`, which has the shape of the operands.
+priv fn op_apply(mut out: Tensor, x: TensorView, y: TensorView, op: Arith) {
+    let l = out.layout()
+    if l.len() == 0 { return }
+    let o = out.values_mut()
+    op_fill(mut o,0,x,y,l.dims,op)
+}
+
 priv fn op_binary(a: TensorView, b: TensorView, op: Arith) -> Tensor fails { TensorError } {
     let p = op_operands(a,b)?
-    let out = p.2
-    if out.layout().len() == 0 { return out }
-    let l = out.layout()
-    let o = out.values_mut()
-    op_fill(mut o,0,p.0,p.1,l.dims,op)
+    let out = Tensor.zeros(p.0.layout.shape())?
+    op_apply(mut out,p.0,p.1,op)
     out
+}
+
+// The first axis where the shapes differ, or the length of the shorter one when only the rank differs.
+priv fn op_check_out(l: Layout, shape: [u64]) fails { TensorError } {
+    for i in 0..shape.len() {
+        if i >= l.rank || l.dims[i] != shape[i] { fail TensorError.OutputShape { axis: i } }
+    }
+    if l.rank != shape.len() { fail TensorError.OutputShape { axis: shape.len() } }
+}
+
+// Same walk as op_binary into a caller-owned result. Everything is checked before the first write.
+priv fn op_binary_into(mut out: Tensor, a: TensorView, b: TensorView, op: Arith) fails { TensorError } {
+    let p = op_operands(a,b)?
+    op_check_out(out.layout(),p.0.layout.shape())?
+    op_apply(mut out,p.0,p.1,op)
 }
 
 fn TensorView.add(a: TensorView, b: TensorView) -> Tensor fails { TensorError } { op_binary(a,b,.Add)? }
 fn TensorView.sub(a: TensorView, b: TensorView) -> Tensor fails { TensorError } { op_binary(a,b,.Sub)? }
 fn TensorView.mul(a: TensorView, b: TensorView) -> Tensor fails { TensorError } { op_binary(a,b,.Mul)? }
 fn TensorView.div(a: TensorView, b: TensorView) -> Tensor fails { TensorError } { op_binary(a,b,.Div)? }
+
+// The _into forms write into a tensor the caller owns, so a loop can reuse one result and skip the page faults of a
+// fresh large allocation. `out` is a `mut` owner: the compiler rejects a view of it as an operand, so no operand can alias it.
+fn Tensor.add_into(mut out: Tensor, a: TensorView, b: TensorView) fails { TensorError } { op_binary_into(mut out,a,b,.Add)? }
+fn Tensor.sub_into(mut out: Tensor, a: TensorView, b: TensorView) fails { TensorError } { op_binary_into(mut out,a,b,.Sub)? }
+fn Tensor.mul_into(mut out: Tensor, a: TensorView, b: TensorView) fails { TensorError } { op_binary_into(mut out,a,b,.Mul)? }
+fn Tensor.div_into(mut out: Tensor, a: TensorView, b: TensorView) fails { TensorError } { op_binary_into(mut out,a,b,.Div)? }
 
 // Largest value of one run and `from`, skipping NaN, and whether a NaN was
 // seen. When 0.0 and -0.0 tie, either may be returned.
@@ -264,9 +291,10 @@ priv fn op_sums4(src: [f32], b0: u64, b1: u64, b2: u64, b3: u64, n: u64) -> [f64
     [c0,c1,c2,c3]
 }
 
-// A reduction decided and allocated: the result, and what the walk needs. `work` is false when the
-// result is already complete (empty, or a group with no elements).
-priv struct OpPlan { out: Tensor, pl: Layout, kept: u64, group: u64, work: bool }
+// A reduction decided, not allocated: the result shape and what the walk needs. `work` is false when no
+// group has an element, and every result is then `fill` (0 for a sum, NaN for a mean; a max of nothing is refused).
+@derive(Copy)
+priv struct OpPlan { dims: [u64; 8], r: u64, pl: Layout, kept: u64, group: u64, work: bool, fill: f32 }
 
 priv fn op_plan(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> OpPlan fails { TensorError } {
     let l = v.layout
@@ -302,17 +330,17 @@ priv fn op_plan(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> OpPlan fa
     let ol = Layout.new(dims[0..r],.F32)?
     // A maximum of nothing does not exist. With no result element there is nothing to refuse.
     if hole < l.rank && fold is .Max && ol.len() > 0 { fail TensorError.Range { axis: hole, start: 0, end: 1, len: 0 } }
-    let w = v.permute(order[0..l.rank])?
-    let out = Tensor.zeros(dims[0..r])?
-    if ol.len() == 0 { return OpPlan { out, pl: l, kept: 0, group, work: false } }
+    let pl = v.permute(order[0..l.rank])?.layout
+    // A sum of nothing is 0 and a mean of nothing is 0/0. A caller's tensor may hold anything, so both are written.
+    let fill: f32 = if fold is .Mean { std.f32.NAN } else { 0.0 }
+    OpPlan { dims, r, pl, kept: l.rank-axes.len(), group, work: ol.len() > 0 && hole == l.rank, fill }
+}
+
+// Writes every element of `out`, which has the result shape. Each element is assigned, never added to.
+priv fn op_reduce_fill(mut out: Tensor, v: TensorView, p: OpPlan, fold: Fold) {
+    if out.layout().len() == 0 { return }
     let o = out.values_mut()
-    // A sum of nothing is 0, which the new tensor already holds. A mean of nothing is 0/0.
-    if hole < l.rank {
-        if fold is .Mean { for i in 0..o.len() { o[i] = std.f32.NAN } }
-        return OpPlan { out, pl: l, kept: 0, group, work: false }
-    }
-    let pl = w.layout
-    OpPlan { out, pl, kept: l.rank-axes.len(), group, work: true }
+    if p.work { op_fill_reduced(mut o,0,v.data,p.pl,p.kept,p.group,fold) } else { for i in 0..o.len() { o[i] = p.fill } }
 }
 
 // Whether the walk goes over blocks of neighbouring results, as op_columns does.
@@ -383,15 +411,23 @@ priv fn op_fill_reduced(mut o: [f32], lo: u64, src: [f32], pl: Layout, kept: u64
 
 priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor fails { TensorError } {
     let p = op_plan(v,axes,keep,fold)?
-    let out = p.out
-    if !p.work { return out }
-    let o = out.values_mut()
-    op_fill_reduced(mut o,0,v.data,p.pl,p.kept,p.group,fold)
+    let out = Tensor.zeros(p.dims[0..p.r])?
+    op_reduce_fill(mut out,v,p,fold)
     out
+}
+
+// Same walk as op_reduce into a caller-owned result. Everything is checked before the first write.
+priv fn op_reduce_into(mut out: Tensor, v: TensorView, axes: [u64], keep: bool, fold: Fold) fails { TensorError } {
+    let p = op_plan(v,axes,keep,fold)?
+    op_check_out(out.layout(),p.dims[0..p.r])?
+    op_reduce_fill(mut out,v,p,fold)
 }
 fn TensorView.sum(v: TensorView, axes: [u64], keep: bool) -> Tensor fails { TensorError } { op_reduce(v,axes,keep,.Sum)? }
 fn TensorView.mean(v: TensorView, axes: [u64], keep: bool) -> Tensor fails { TensorError } { op_reduce(v,axes,keep,.Mean)? }
 fn TensorView.max(v: TensorView, axes: [u64], keep: bool) -> Tensor fails { TensorError } { op_reduce(v,axes,keep,.Max)? }
+fn Tensor.sum_into(mut out: Tensor, v: TensorView, axes: [u64], keep: bool) fails { TensorError } { op_reduce_into(mut out,v,axes,keep,.Sum)? }
+fn Tensor.mean_into(mut out: Tensor, v: TensorView, axes: [u64], keep: bool) fails { TensorError } { op_reduce_into(mut out,v,axes,keep,.Mean)? }
+fn Tensor.max_into(mut out: Tensor, v: TensorView, axes: [u64], keep: bool) fails { TensorError } { op_reduce_into(mut out,v,axes,keep,.Max)? }
 
 // Four rows of b scaled and added to one row of o. Per element the adds still go in order of p, so the
 // result equals four add_scaled calls bit for bit, but o is loaded and stored once instead of four times.
@@ -564,7 +600,7 @@ priv fn op_chunk(total: u64, workers: u64, unit: u64) -> u64 {
 priv fn op_binary_parallel(a: TensorView, b: TensorView, op: Arith, workers: u64) -> Tensor
     needs { std.tasks.Tasks } fails { TensorError } {
     let p = op_operands(a,b)?
-    let out = p.2
+    let out = Tensor.zeros(p.0.layout.shape())?
     let l = out.layout()
     if l.len() == 0 { return out }
     let x = p.0
@@ -588,8 +624,11 @@ fn TensorView.div_parallel(a: TensorView, b: TensorView, workers: u64) -> Tensor
 priv fn op_reduce_parallel(v: TensorView, axes: [u64], keep: bool, fold: Fold, workers: u64) -> Tensor
     needs { std.tasks.Tasks } fails { TensorError } {
     let p = op_plan(v,axes,keep,fold)?
-    let out = p.out
-    if !p.work { return out }
+    let out = Tensor.zeros(p.dims[0..p.r])?
+    if !p.work {
+        op_reduce_fill(mut out,v,p,fold)
+        return out
+    }
     let o = out.values_mut()
     let src = v.data
     let pl = p.pl

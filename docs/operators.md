@@ -18,6 +18,28 @@ Every operator takes `TensorView` operands, reads them through their strides and
 | `v.sum(axes, keep)`, `v.mean(axes, keep)`, `v.max(axes, keep)` | Reduction over `axes`. With `keep` the reduced axes stay with length 1, otherwise they are removed. |
 | `a.matmul(b)` | Matrix product of the last two axes. Batch axes (all earlier ones) broadcast. |
 
+## Writing into a result you own
+
+| Operator | Result |
+| --- | --- |
+| `out.add_into(a, b)`, `out.sub_into(a, b)`, `out.mul_into(a, b)`, `out.div_into(a, b)` | The values of `a.add(b)` and so on, written into `out`. |
+| `out.sum_into(v, axes, keep)`, `out.mean_into(v, axes, keep)`, `out.max_into(v, axes, keep)` | The values of `v.sum(axes, keep)` and so on, written into `out`. |
+
+```blood
+let out = bloodtorch.Tensor.zeros([4096,2048])?
+for step in 0..100 { out.add_into(a.view(),b.view())? }   // no allocation after the first line
+```
+
+Each result is the bits of its allocating twin, and every element of `out` is overwritten, so its old contents do not matter. Timings suggest that a result above about 1 MiB lands on pages that are new to the process, so its first write takes about 0.6 microseconds per 4 KiB page, which was most of the time of `add` on 256 x 1024. A loop that calls an `_into` operator allocates nothing, so memory stays at `out` plus the operands, which is the bound. The allocating operators keep their signatures and results. `matmul` has no `_into` form.
+
+| Topic | Contract |
+| --- | --- |
+| Result shape | `out` must have exactly the shape the allocating operator would return, with `keep` applied. Otherwise `OutputShape { axis }`, where `axis` is the first axis whose length differs, or the smaller rank when only the rank differs. The same element count is not enough: `[3,2]` does not take a `[2,3]` result. |
+| Order of errors | The errors of the allocating operator come first (`Broadcast`, `Oversized`, `Axis`, `Permutation`, `Range`), then `OutputShape`. Every error is returned before the first write, so a refusal leaves `out` unchanged, does not count as a write in `out.edits()` and allocates nothing. |
+| Aliasing | An operand cannot be a view of `out`. `out` is passed as a `mut` owner, and the compiler rejects a call where a view of it is also an argument (`call mutably borrows out while another argument also uses it`), also through a `let` or a clone of the view. No runtime error exists for it. An operand that is a separate copy of `out` is a different tensor and is accepted. |
+| Empty result | A result with no elements is accepted and nothing is written. A sum or mean over an empty axis overwrites `out` with 0 or NaN, as the allocating form returns. |
+| Reductions | A reduction result holds one element per group. It is small, so a fresh one costs no page faults. `sum_into`, `mean_into` and `max_into` exist so a loop allocates nothing, but they were not faster than the allocating forms on 256 x 1024 and 4096 x 2048. |
+
 ## Semantics
 
 | Topic | Contract |
@@ -43,6 +65,7 @@ Every shape error is a `TensorError` returned before the result is allocated, so
 | --- | --- |
 | `add`, `sub`, `mul`, `div` | `Broadcast`, `Oversized` |
 | `sum`, `mean`, `max` | `Axis`, `Permutation`, `Range` (`max` over an empty axis) |
+| The `_into` forms | The errors of the operator, then `OutputShape` |
 | `matmul` | `Rank`, `Length`, `Broadcast`, `Oversized` |
 
 A request that is valid but larger than the free memory is not a `TensorError`, as for `Tensor.zeros`.
