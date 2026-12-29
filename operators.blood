@@ -210,7 +210,7 @@ priv fn op_peak(src: [f32], base: u64, step: u64, n: u64, from: f32) -> (f32, bo
     (peak,nan)
 }
 // Reduction when the last kept axis steps less than the last reduced one, such
-// as [N,D] over axis 0. Up to 32 neighbouring results accumulate together, so
+// as [N,D] over axis 0. Up to 64 neighbouring results accumulate together, so
 // each stretch of storage is read once, not once per result. Each result still
 // adds the same elements in the same order as the walk in op_reduce. The first
 // `kept` axes of `l` are kept. Fills the results from flat position `lo` on, as many as `o` holds.
@@ -563,18 +563,43 @@ priv fn op_gather(mut s: [f32], b: [f32], pb: u64, bk: u64, bj: u64, n: u64, k: 
     }
 }
 
-// Keep the dot kernel for two unit inner strides. A single column has no neighbours to gather.
-// Packing such a column would also change its inner stride and hence its accumulation order.
-priv fn op_pack_needed(a: Layout, b: Layout) -> bool {
-    b.dims[b.rank-1] > 1 && b.steps[b.rank-1] != 1 && !(a.steps[a.rank-1] == 1 && b.steps[b.rank-2] == 1)
+// For a repeated column all eight lanes read the same value. Compute one vector
+// and copy it across the row. Keep the scalar tail separate: its multiply and
+// add can round differently from a vector FMA.
+priv fn op_repeated_column(mut o: [f32], at: u64, a: [f32], pa: u64, ai: u64, ak: u64, b: [f32], pb: u64, bk: u64, m: u64, n: u64, k: u64) {
+    let h = n/8*8
+    for i in 0..m {
+        let r = at+i*n
+        let x = pa+i*ai
+        if h > 0 {
+            let sum = std.simd.f32x8.splat(0.0)
+            for p in 0..k {
+                let lhs = std.simd.f32x8.splat(a[x+p*ak])
+                let rhs = std.simd.f32x8.splat(b[pb+p*bk])
+                sum = std.simd.f32x8.fma(lhs,rhs,sum)
+            }
+            for j in 0..(h/8) { std.simd.f32x8.store_slice(sum,mut o,r+j*8) }
+        }
+        if h < n {
+            op_rows_edge(mut o,r+h,n,a,x,ai,ak,b,pb,bk,1,1,k)
+            for j in (h+1)..n { o[r+j] = o[r+h] }
+        }
+    }
 }
 
-// Pack once before splitting rows. Omit repeated batch axes so a broadcast still shares its matrix.
+// Keep the dot kernel for two unit inner strides. A single column has no neighbours to gather.
+// A zero column stride can be read directly even without the dot kernel.
+priv fn op_pack_needed(a: Layout, b: Layout) -> bool {
+    b.dims[b.rank-1] > 1 && b.steps[b.rank-1] > 1 && !(a.steps[a.rank-1] == 1 && b.steps[b.rank-2] == 1)
+}
+
+// Pack once before splitting rows. Collapse repeated batch and inner axes,
+// then restore those zero strides by broadcasting the packed view.
 priv fn op_pack_b(b: TensorView) -> Tensor fails { TensorError } {
     let l = b.layout
     let r = l.rank-2
     let dims = l.dims
-    for i in 0..r { if l.steps[i] == 0 { dims[i] = 1 } }
+    for i in 0..(r+1) { if l.steps[i] == 0 { dims[i] = 1 } }
     let out = Tensor.zeros(dims[0..l.rank])?
     let k = dims[r]
     let n = dims[r+1]
@@ -629,7 +654,9 @@ priv fn op_dot_tile(mut o: [f32], r: u64, n: u64, a: [f32], x: u64, ai: u64, b: 
 
 priv fn op_block(mut o: [f32], at: u64, a: [f32], pa: u64, ai: u64, ak: u64, b: [f32], pb: u64, bk: u64, bj: u64, m: u64, n: u64, k: u64) {
     if ak != 1 || bk != 1 {
-        op_rows(mut o,at,a,pa,ai,ak,b,pb,bk,m,n,k)
+        if bj == 0 && n > 1 {
+            op_repeated_column(mut o,at,a,pa,ai,ak,b,pb,bk,m,n,k)
+        } else { op_rows(mut o,at,a,pa,ai,ak,b,pb,bk,m,n,k) }
         return
     }
     let h = k/8*8
@@ -718,7 +745,7 @@ fn TensorView.matmul(a: TensorView, b: TensorView) -> Tensor fails { TensorError
     let o = out.values_mut()
     if op_pack_needed(a.layout,b.layout) {
         let packed = op_pack_b(b)?
-        op_product_rows(mut o,0,a,packed.view(),l)
+        op_product_rows(mut o,0,a,packed.view().broadcast(b.layout.shape())?,l)
     } else { op_product_rows(mut o,0,a,b,l) }
     out
 }
@@ -828,7 +855,7 @@ fn TensorView.matmul_parallel(a: TensorView, b: TensorView, workers: u64) -> Ten
     let o = out.values_mut()
     if op_pack_needed(a.layout,b.layout) {
         let packed = op_pack_b(b)?
-        op_product_parallel(mut o,a,packed.view(),l,workers)
+        op_product_parallel(mut o,a,packed.view().broadcast(b.layout.shape())?,l,workers)
     } else { op_product_parallel(mut o,a,b,l,workers) }
     out
 }

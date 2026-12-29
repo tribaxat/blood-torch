@@ -53,7 +53,7 @@ Each result is the bits of its allocating twin, and every element of `out` is ov
 | Max | NaN wins: a group that holds a NaN gives NaN, wherever the NaN sits. `-inf` and `inf` order normally. When 0.0 and -0.0 tie for the largest value, the sign of the result is not specified. |
 | Empty reduced axes | The group has no elements. `sum` is 0, `mean` is NaN (0/0, as NumPy). `max` is refused with `Range { axis, start: 0, end: 1, len: 0 }`, the first empty reduced axis, because it has no identity. When the result has no elements either (another kept axis is 0), no group exists and nothing is refused. |
 | Matmul operands | Both need rank 2 or more, else `Rank { rank }` with the offending rank. Vectors are not promoted. Use `reshape` or `broadcast` to give them a matrix shape. The inner lengths must match: `Length { expected: k of a, actual: k of b }`. Batch axes broadcast like any shape, with the axis index counted in the batch part. |
-| Matmul accumulation | FP32, in the order each path adds (below). The 8-lane path keeps 8 partial sums, then adds the tail one element at a time. The bound is about `(k/8+4+k mod 8)·2^-24 · Σ|a·b|` to first order: 8 lanes, 3 levels of horizontal adds, and each of the 0 to 7 tail elements rounds the running sum once more (a test builds a case that costs about 7·2^-24 at k=15). The sequential paths have `(k+1)·2^-24 · Σ|a·b|`. FP32 is chosen because it is what the specialized trainer kernels (`dot`, `add_scaled`) do, and because an FP64 inner loop would give up the vector lanes. The result therefore depends on the operand layout in the last bits: the same product through two layouts can differ by up to twice the bound, never more. |
+| Matmul accumulation | FP32, in the order each path adds (below). The 8-lane path keeps 8 partial sums, then adds the tail one element at a time. Its first-order error estimate is `(k/8+4+k mod 8)·2^-24 · Σ\|a·b\|` for 8 lanes, 3 levels of horizontal adds and 0 to 7 tail elements. The sequential paths have `(k+1)·2^-24 · Σ\|a·b\|`. These estimates assume no overflow or underflow. Different layouts can produce different results, including nonfinite values when intermediate sums overflow. |
 | Empty matmul | A zero in a batch, row or column axis gives an empty result. An inner length of 0 is a sum of nothing: a result of zeros with the full shape `[batch…, m, n]`. |
 | Size | The result is checked like any tensor: more than 4 GiB is `Oversized`, also when both operands are small, and more than 8 axes cannot occur because operands have at most 8. |
 
@@ -73,9 +73,11 @@ A request that is valid but larger than the free memory is not a `TensorError`, 
 ## Copies and temporary memory
 
 Matrix products share one packed copy of the right operand when needed.
-For each distinct batch matrix it contains `k·n` floats. Batch axes with
-stride zero take one slot along that axis. The bound is the logical size
-of `b` (at most 4 GiB of FP32 values), independent of worker count.
+For each distinct batch matrix it contains `k·n` floats, or just `n`
+when the inner stride is zero. Repeated batch axes also take one slot
+along that axis. A broadcast column needs no packed copy. For example,
+an `[8,1,1]` tensor broadcast to `[8,128,256]` can be multiplied directly.
+The packed copy is bounded by the source storage size, independent of worker count.
 Packing several distinct matrices together can require more temporary
 space than processing a batch one matrix at a time. An ordinary row-major
 right operand needs no copy. The caller-supplied forms reuse the supplied tensor.
@@ -101,9 +103,11 @@ The vector kernels use eight FP32 lanes and unaligned loads. `kernels.dot` and `
 | Matmul | A 4×16 tile holds eight vectors of output across up to 128 inner positions. Rows and columns left over use the four-term loop and `add_scaled`. When both inputs have unit inner stride, a 2×4 tile computes eight dots at once. Each dot uses the original eight lanes, horizontal sum and tail. | Up to seven trailing columns on the row path or seven inner terms on the dot path. |
 
 Slicing a contiguous row keeps unit column stride. The right operand
-needs packing only if it has multiple columns, its column stride differs
-from one and the two inputs lack a common unit stride along the inner
-axis. Dot products still read broadcast columns directly. A single
+needs packing only if it has multiple columns, its column stride is
+greater than one and the two inputs lack a common unit stride along the
+inner axis. Dot products read repeated columns directly. On the row path,
+a repeated column is computed once for the complete vectors and separately
+for the scalar tail to preserve their different rounding. A single
 strided column stays on its original path even if packing would change
 its stride. The [tests](../operators_tests.blood) check the 1e-6
 absolute-term bound on deterministic fractional inputs with inner lengths
@@ -128,7 +132,7 @@ Each operator has a variant with an explicit worker count, declared `needs { std
 | Errors | Identical to the single-thread operator, in the same order, before the result is allocated. |
 | `workers` | Requested chunks per dispatch, subject to chunk alignment and the number of results. Large arithmetic results use one dispatch per block. The scheduler limits how many run at once. Values 0 and 1 run on one thread. Every larger value up to the largest `u64` is accepted. |
 | Threshold | Arithmetic uses 65,536 output elements. Reductions use 65,536 input elements. Matrix multiplication uses 262,144 multiply-adds across all batches. A smaller call takes the single-thread path. The [release measurements](#dispatch-thresholds) report where the parallel variant was slower. |
-| Limits | A reduction is divided by results, so a reduction to one result (every axis, or a single column) runs on one thread. A matmul is divided by rows, so one row runs on one thread. When needed, all chunks read the same [packed right operand](#copies-and-temporary-memory). |
+| Limits | Even above the cutoff, a reduction stays on one thread if the outputs fit in one aligned chunk. The column path aligns chunks to 64 outputs and the other path to four. For example, reducing a contiguous `[4096,32]` over axis 0 has just one chunk, while `[4096,65]` can split. A matmul is divided by rows, so one row runs on one thread. When needed, all chunks read the same [packed right operand](#copies-and-temporary-memory). |
 | Allocation | The caller reserves large arithmetic results and appends [computed blocks](#copies-and-temporary-memory). Smaller calls still zero the output before starting workers. In the [earlier version 2 runs](../benchmarks/pytorch-comparison-87-90/README.md), even the large result was zero-filled first. |
 | Autograd | `GradTape` still calls the single-thread operators. |
 

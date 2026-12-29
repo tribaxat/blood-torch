@@ -844,6 +844,26 @@ test "every parallel operator dispatches multiple chunks with two three and eigh
     }
 }
 
+test "reductions with one aligned output chunk stay local even above the work cutoff" {
+    let calls = std.sync.Shared.new_atomic<u64>(0)
+    defer ot_release_dispatch_counter(move calls)
+    provide { std.tasks.PoolTasks, OtObserve(calls.share()) } {
+        let columns = ot_fill([4096,65],3)?
+        let rows = ot_fill([5,16384],4)?
+        for w in [2u64,3,8] {
+            let start = ot_dispatches(calls)
+            ot_bits_reduce(columns.view().slice(1,0,32)?,[0],w)?
+            ot_bits_reduce(columns.view().slice(1,0,64)?,[0],w)?
+            ot_bits_reduce(rows.view().slice(0,0,4)?,[1],w)?
+            assert ot_dispatches(calls) == start
+            ot_bits_reduce(columns.view(),[0],w)?
+            assert ot_dispatches(calls) == start+3
+            ot_bits_reduce(rows.view(),[1],w)?
+            assert ot_dispatches(calls) == start+6
+        }
+    }
+}
+
 test "parallel elementwise operators give the single-thread bits for every worker count" {
     provide { std.tasks.PoolTasks } {
         for w in [0u64,1,2,3,8,64,18446744073709551615] {
@@ -987,6 +1007,62 @@ test "parallel matmul packs each strided right matrix once across broadcast batc
             // One result and one packed operand, including on the small-product fallback.
             assert std.perf.heap_allocs()-before == 2
             ot_same(result,expected,0.0)
+        }
+    }
+}
+
+test "matmul avoids scratch for broadcast columns including repeated inner rows" {
+    provide { std.tasks.PoolTasks } {
+        let a = ot_fill_inexact([1,128],3)?.view()
+        let b = ot_fill_inexact([8,1,1],4)?.view().broadcast([8,128,256])?
+        let dense = b.to_tensor()?
+        let expected = a.matmul(dense.view())?
+        let before = std.perf.heap_allocs()
+        let actual = a.matmul(b)?
+        assert std.perf.heap_allocs() == before+1
+        ot_bits(actual,expected)
+        for w in [2u64,3,8] {
+            let start = std.perf.heap_allocs()
+            let result = a.matmul_parallel(b,w)?
+            assert std.perf.heap_allocs() == start+1
+            ot_bits(result,expected)
+        }
+    }
+}
+
+test "matmul packs one strided row per distinct batch with a broadcast inner axis" {
+    provide { std.tasks.PoolTasks } {
+        let a = ot_fill_inexact([3,1,1,128],3)?.view()
+        // Strides [0,256,0,2] and offset 1. Only eight distinct rows need packing.
+        let raw = ot_fill_inexact([8,128,1,2],4)?
+        let b = raw.view().permute([3,0,2,1])?.slice(0,1,2)?.broadcast([3,8,128,128])?
+        let packed = op_pack_b(b)?
+        assert packed.layout().shape() == [1,8,1,128]
+        let dense = b.to_tensor()?
+        let expected = a.matmul(dense.view())?
+        ot_bits(a.matmul(b)?,expected)
+        for w in [2u64,3,8] { ot_bits(a.matmul_parallel(b,w)?,expected) }
+    }
+}
+
+test "matmul broadcast columns preserve the vector and scalar tail rounding paths" {
+    provide { std.tasks.PoolTasks } {
+        // A fused final multiply-add keeps the small residual of (1+eps)*(1-eps)-1.
+        let a = Tensor.zeros([4,131])?
+        for i in 0..4 {
+            a.set([i,128],-1.0)
+            a.set([i,129],std.f32.from_bits(0x3f800001))
+        }
+        let raw = Tensor.zeros([131,3])?
+        raw.set([128,1],1.0)
+        raw.set([129,1],std.f32.from_bits(0x3f7ffffe))
+        let col = raw.view().slice(1,1,2)?
+        for n in [7u64,8,15,16,23,24,517] {
+            let b = col.broadcast([131,n])?
+            let dense = b.to_tensor()?
+            let expected = a.view().matmul(dense.view())?
+            ot_bits(a.view().matmul(b)?,expected)
+            for w in [2u64,3,8] { ot_bits(a.view().matmul_parallel(b,w)?,expected) }
         }
     }
 }
