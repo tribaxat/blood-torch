@@ -27,6 +27,7 @@ if (!$Smoke -and (git -C $root status --porcelain)) { Write-Warning 'The checkou
 $scale = if ($Smoke) { 'smoke' } else { 'full' }
 $python = (Resolve-Path -LiteralPath $ReferencePython -ErrorAction Stop).Path
 . "$root/scripts/windows.ps1"
+. "$PSScriptRoot/pytorch-comparison-plan.ps1"
 
 # ---------------------------------------------------------------- guards
 $names = 'bloodtorch-cpu','bloodtorch-cuda','bloodtorch-gpu','bloodtorch','check','torch_gpu'
@@ -36,13 +37,26 @@ function Assert-Alone {
 # Busy means CPU load of 25% or more in any of four samples 250 ms apart, or GPU utilization of 40% or more.
 # The process this run started last can leave a few seconds of load behind (a compiled PyTorch case most of
 # all), so a busy set of samples is taken again every 2 s for up to 30 s. The run stops only if none is quiet.
-function Get-CpuLoad { @(1..4 | ForEach-Object { Start-Sleep -Milliseconds 250; [int](Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average }) }
-function Get-GpuLoad { @(1..4 | ForEach-Object { Start-Sleep -Milliseconds 250; [int](& nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits) }) }
+function Get-CpuLoad {
+    1..4 | ForEach-Object {
+        Start-Sleep -Milliseconds 250
+        $value = try { (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average } catch { $null }
+        if ($null -eq $value) { 'missing' } else { [int]$value }
+    }
+}
+function Get-GpuLoad {
+    1..4 | ForEach-Object {
+        Start-Sleep -Milliseconds 250
+        $value = & nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits
+        if ($LASTEXITCODE -or $null -eq $value) { 'missing' } else { "$value".Trim() }
+    }
+}
 $script:idleRetries = 0
 function Wait-Quiet([scriptblock]$Sample, [int]$Limit) {
     $deadline = [datetime]::UtcNow.AddSeconds(30)
     $load = & $Sample
-    while (($load | Measure-Object -Maximum).Maximum -ge $Limit -and [datetime]::UtcNow -lt $deadline) {
+    while (!(Test-ComparisonLoad $load $Limit) -and [datetime]::UtcNow -lt $deadline) {
+        Write-Host "Retrying load guard (limit $Limit, readings $($load -join ','))"
         $script:idleRetries++
         Start-Sleep -Seconds 2
         $load = & $Sample
@@ -52,12 +66,12 @@ function Wait-Quiet([scriptblock]$Sample, [int]$Limit) {
 function Assert-Idle([bool]$Gpu) {
     Assert-Alone
     $cpu = Wait-Quiet { Get-CpuLoad } 25
-    if (($cpu | Measure-Object -Maximum).Maximum -ge 25) {
-        if ($Smoke) { Write-Warning "The CPU is busy (load $($cpu -join ',')%). A smoke run goes on; a measured run would stop." } else { throw "The CPU is busy (load $($cpu -join ',')%) for 30 s. Run this benchmark alone." }
+    if (!(Test-ComparisonLoad $cpu 25)) {
+        if ($Smoke) { Write-Warning "CPU idle check failed ($($cpu -join ',')%). A smoke run goes on. A measured run would stop." } else { throw "CPU idle check failed ($($cpu -join ',')%) for 30 s. Run this benchmark alone." }
     }
     if ($Gpu) {
         $load = Wait-Quiet { Get-GpuLoad } 40
-        if (($load | Measure-Object -Maximum).Maximum -ge 40) { throw "The GPU is busy (utilization $($load -join ',')%) for 30 s. Run this benchmark alone." }
+        if (!(Test-ComparisonLoad $load 40)) { throw "GPU idle check failed (utilization $($load -join ',')%) for 30 s. Run this benchmark alone." }
     }
 }
 $haveCuda = !$NoCuda
@@ -120,7 +134,6 @@ $fixtures = Get-ChildItem "$dir/fixtures" -File | Sort-Object Name | ForEach-Obj
 $fixtures | Export-Csv "$dir/fixtures.csv" -NoTypeInformation
 
 # ---------------------------------------------------------------- cases
-. "$PSScriptRoot/pytorch-comparison-plan.ps1"
 $jobs = @(Get-ComparisonPlan $haveCuda $Smoke)
 
 # ---------------------------------------------------------------- running one side

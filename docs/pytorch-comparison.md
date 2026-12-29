@@ -202,7 +202,8 @@ The [two version 2 runs](../benchmarks/pytorch-comparison-87-90/README.md)
 showed large differences between rounds of some CUDA cases. Version 3 keeps
 the workloads, fixtures, call counts, timing boundaries, tolerances and
 verdict rules above. Both sides use the same additional monitoring on CUDA.
-Keep the existing idle guard and retry policy. Preserve refused attempts.
+Keep the existing idle guard and retry policy. Incomplete readings use the
+same 30-second retry budget. Preserve refused attempts and retry logs.
 
 ### Plan and validation
 

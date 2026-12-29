@@ -4,6 +4,12 @@ param([Parameter(Mandatory)][string]$Run)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 . "$PSScriptRoot/pytorch-comparison-plan.ps1"
+foreach ($limit in 25,40) {
+    if (!(Test-ComparisonLoad @(0,1,2,($limit-1)) $limit) -or
+        (Test-ComparisonLoad @(0,1,2,$limit) $limit) -or
+        (Test-ComparisonLoad @(0,1,2,'missing') $limit) -or
+        (Test-ComparisonLoad @(0,1,2) $limit)) { throw "Incorrect guard at $limit" }
+}
 $root = Split-Path $PSScriptRoot
 $dir = (Resolve-Path -LiteralPath $Run).Path
 $meta = (Get-Content "$dir/environment.json" -Raw | ConvertFrom-Json).meta

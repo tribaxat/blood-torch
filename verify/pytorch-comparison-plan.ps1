@@ -1,4 +1,13 @@
 #Requires -Version 7.4
+
+# A missing reading cannot establish that the device is idle. The driver owns retries.
+function Test-ComparisonLoad($Readings, [int]$Limit) {
+    if (@($Readings).Count -ne 4) { return $false }
+    foreach ($reading in $Readings) {
+        if ("$reading" -notmatch '^(100|[1-9]?[0-9])$' -or [int]$reading -ge $Limit) { return $false }
+    }
+    $true
+}
 # The driver and reporter both reconstruct this plan before inspecting program output.
 function Get-ComparisonPlan([bool]$HaveCuda, [bool]$Smoke) {
     $cases = @()
