@@ -51,6 +51,11 @@ The attention node visits only the pairs of a token and the tokens up to it. Per
 
 ## Parameter names and the flat vector
 
+`GptTape.flat` rechecks the model configuration before computing lengths
+or offsets, including when public fields were edited after construction.
+An unsupported configuration returns `GptTapeError.Config`. Value and
+gradient export reserve the part list once and copy each entry in bulk.
+
 `GptTape.new(g, flat)` registers these entries, in this order, which is the order of `ps.ids()` and of `Optimizer.save`:
 
 | Entry | Shape | Flat vector (`GPT.init` layout, `w` = width, `base` = `g.start(i)`) |

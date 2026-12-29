@@ -88,11 +88,12 @@ function Get-ComparisonTree([string]$Root, [switch]$Smoke, [string]$ExpectedRevi
     [pscustomobject]@{ revision = $revision; dirty = $dirty }
 }
 
-function Assert-ComparisonPlan($Meta, $Checks, $Unavailable, $Windows, $Activity, $Info, [switch]$BeforeTiming) {
+function Assert-ComparisonMetadata($Meta, [switch]$BeforeTiming) {
     if ($Meta.protocol_version -ne 3) { throw 'Expected protocol version 3 with a verifiable plan' }
     if ($Meta.dirty -isnot [bool] -or $Meta.revision -isnot [string] -or $Meta.revision -cnotmatch '^[a-f0-9]{40}$') {
         throw 'Invalid comparison revision or checkout status'
     }
+    if (!$Meta.smoke -and $Meta.dirty) { throw 'Measured run has uncommitted changes' }
     if (!$BeforeTiming -and (!$Meta.started_utc -or !$Meta.finished_utc -or
         [datetimeoffset]$Meta.finished_utc -le [datetimeoffset]$Meta.started_utc -or
         ![double]::IsFinite([double]$Meta.run_seconds) -or [double]$Meta.run_seconds -le 0 -or
@@ -105,6 +106,10 @@ function Assert-ComparisonPlan($Meta, $Checks, $Unavailable, $Windows, $Activity
         "$($Meta.parallel_workers)" -notmatch '^[1-9]\d*$' -or $Meta.parallel_workers -ne $Meta.physical_cores) {
         throw 'Invalid protocol counts or worker configuration'
     }
+}
+
+function Assert-ComparisonPlan($Meta, $Checks, $Unavailable, $Windows, $Activity, $Info, [switch]$BeforeTiming) {
+    Assert-ComparisonMetadata $Meta -BeforeTiming:$BeforeTiming
     $plan = @(Get-ComparisonPlan $Meta.cuda $Meta.smoke)
     if ((ConvertTo-Json $plan -Compress -Depth 6) -cne (ConvertTo-Json $Meta.plan -Compress -Depth 6)) {
         throw 'Recorded plan differs from protocol version 3'

@@ -72,7 +72,7 @@ CPU: F32, [`operators_tests.blood`](../operators_tests.blood), also through [`ve
 | `sum` | Supported over any axes and layout. | CPU: each element added to a 64-bit float, rounded once. 16,777,218 ones sum exactly (V). CUDA: FP64 per thread and a fixed tree, within `2*n*2^-53*sum(\|x\|) + 2^-23*\|cpu\|`, not bit equal to the CPU. | `Axis { axis, rank }` (V), `Permutation` for a repeated axis (V). A sum of an empty axis is +0.0 in every element (V, the value and its sign are asserted). |
 | `mean` | Refused: `CudaError.Unsupported { op: Mean }`. | CPU: the 64-bit sum divided by the count in 64 bits, rounded once. An empty group gives NaN. | As `sum`. |
 | `max` | Refused: `CudaError.Unsupported { op: Max }`. | CPU: exact. A NaN in a group gives NaN. | As `sum`, and `Range { axis: 0, start: 0, end: 1, len: 0 }` for an empty reduced axis (V). |
-| `matmul` | Supported for rank 2, FP32, cuBLAS `Sgemm`, on plain or transposed operands, which includes slices. | CPU: FP32, about `(k/8+4+k mod 8)*2^-24*sum(\|a*b\|)` on the 8-lane path and `(k+1)*2^-24*sum(\|a*b\|)` on sequential paths, bit equal on fixtures of multiples of 1/4, 1e-6 on `ot_fill_inexact` fixtures (top of `operators_tests.blood`). CUDA: within twice `k*u/(1-k*u)*sum(\|a\|*\|b\|)`, `u = 2^-24`. | `Rank { rank }` for an operand below rank 2 (V), `Length { expected, actual }` for the inner length (V), `Broadcast { axis }` for batch axes (V), `Oversized`. CUDA only: `CudaError.UnsupportedLayout { op: Matmul }` for rank above 2 (the CPU accepts batches) or for an operand that is neither plain nor transposed, such as a stride-0 broadcast. |
+| `matmul` | Supported for rank 2, FP32, cuBLAS `Sgemm`, on plain or transposed operands, which includes slices. | CPU: FP32 with finite intermediate values, about `(k/8+4+k mod 8)*2^-24*sum(\|a*b\|)` on the 8-lane path and `(k+1)*2^-24*sum(\|a*b\|)` on sequential paths, bit equal on fixtures of multiples of 1/4, 1e-6 on `ot_fill_inexact` fixtures (top of `operators_tests.blood`). CUDA: within twice `k*u/(1-k*u)*sum(\|a\|*\|b\|)`, `u = 2^-24`. | `Rank { rank }` for an operand below rank 2 (V), `Length { expected, actual }` for the inner length (V), `Broadcast { axis }` for batch axes (V), `Oversized`. CUDA only: `CudaError.UnsupportedLayout { op: Matmul }` for rank above 2 (the CPU accepts batches) or for an operand that is neither plain nor transposed, such as a stride-0 broadcast. |
 
 The allocating operators each allocate one result. Large parallel arithmetic calls also reuse one [1 MiB scratch block](operators.md#copies-and-temporary-memory) per call. For some layouts `matmul` also [packs the right operand](operators.md#copies-and-temporary-memory) once, shared by all row chunks. Blocked `nt` products retain the eight-lane accumulation order. Shape errors precede allocation (`operators_tests.blood`, "an operator allocates its result and nothing else", "matmul allocates scratch only for a layout that needs it").
 
@@ -155,6 +155,11 @@ Median of 5 sample windows after 2 warm-up windows, from [benchmarks/composable-
 | Context 128 | 45.1 / 151.0 MB | 35.9 / 80.4 |
 | Context 512 | 57.9 / 278.2 MB | 48.5 / 150.6 |
 
+The [later one-thread measurement](../benchmarks/composable-gpt-88/README.md)
+compares these values with the combined branch at `4e80dcb`. The
+composed update took 0.65 to 0.72 times the specialized time there.
+Both profiles predate the subsequent forward validation changes.
+
 ### CUDA tensors against the CPU operators and tape
 
 Median of 5 windows, microseconds per call, from [benchmarks/cuda-tensors](../benchmarks/cuda-tensors/README.md) ([`windows.csv`](../benchmarks/cuda-tensors/windows.csv)), revision `ce7c18a`, RTX 3090. Small is B 64, K 128, N 128 and large is B 512, K 1024, N 512. The model is `z = x*w + b`, `loss = sum(z*z)`. Device forward includes copying parameters and batch, device backward includes reading the gradients back.
@@ -168,7 +173,11 @@ Median of 5 windows, microseconds per call, from [benchmarks/cuda-tensors](../be
 | Forward of the tape | 139.1 | 157.8 | 28789 | 2075.6 | 13.9 |
 | Backward of the tape | 146.0 | 458.2 | 30456 | 3750.3 | 8.1 |
 
-The device tape is about 3 times as slow as the CPU tape for backward at the small size and 8.1 times as fast at the large size. The report names the cause as one wait per device call.
+These times are from the earlier CUDA implementation. The subsequent
+[scalar sum profile](../benchmarks/cuda-loss-98/README.md) records a
+different revision and includes a noisy repeat. Each device call still
+waits for its kernel. Later safeguards replay sums on the device when
+the addition order could affect an exact zero or overflow boundary.
 
 ### CPU operators against a plain scalar loop
 
@@ -199,7 +208,7 @@ Contiguous `add` and `mul` are slower than the plain loop, and `matmul` with bot
 - The composed GPT beyond the three cases above: other widths and depths, more than 512 positions, several threads, and the loss over many updates (the report says quality is the same by construction and does not measure it).
 - The composed GPT on the CUDA trainer, and the CUDA trainer against the CUDA tape.
 - The classifier and the custom layer: the checks time nothing and no report records a time for them.
-- The tensor API against PyTorch, NumPy or any other library. The v0.4 matched PyTorch comparison covers the specialized worker only ([matched](matched.md)).
+- The final development branch against PyTorch. See the [earlier v2 comparison](../benchmarks/pytorch-comparison-87-90/README.md) for its own revision and the [v3 protocol](pytorch-comparison.md#version-3) for new measurements.
 - Other hardware than one Ryzen 7 5700X and one RTX 3090, and any run of the three reports on this revision.
 
 ## Limits of this page

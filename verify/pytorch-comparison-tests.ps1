@@ -59,6 +59,15 @@ foreach ($field in 'revision','dirty','finished_utc') {
     $expected = if ($field -eq 'finished_utc') { 'Incomplete comparison run' } else { 'Invalid comparison revision' }
     Test-PlanRefusal $field $expected $checks $windows $activity -BadMeta $bad
 }
+$measured = (Get-Content "$work/environment.json" -Raw | ConvertFrom-Json).meta
+$measured.smoke = $false
+$measured.dirty = $false
+$measured.rounds = 3
+$measured.warmup_windows = 2
+$measured.sample_windows = 5
+Assert-ComparisonMetadata $measured
+$measured.dirty = $true
+Test-PlanRefusal dirty-measurement 'Measured run has uncommitted changes' $checks $windows $activity -BadMeta $measured
 $bad = @(Import-Csv "$work/info.csv")
 $change = $bad | Where-Object { $_.side -eq 'pytorch' -and $_.config -eq 'all' -and $_.name -eq 'threads' } | Select-Object -First 1
 $change.value = [int]$change.value+1

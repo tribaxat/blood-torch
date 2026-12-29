@@ -106,6 +106,7 @@ priv fn gpt_tape_put_linear(mut out: Vec<f32>, parts: Vec<Vec<f32>>, k: u64, d: 
 // weights are transposed back. The number of entries and each length must fit, else Length.
 fn GptTape.flat(m: GptTape, parts: Vec<Vec<f32>>) -> Vec<f32> fails { GptTapeError } {
     let g = m.config
+    if g.memory || !g.shape_error().is_empty() { fail GptTapeError.Config }
     let w = g.width
     if parts.len() != 12*g.layers+3 { fail GptTapeError.Length { expected: 12*g.layers+3, actual: parts.len() } }
     let out = zeros(g.count())
@@ -128,10 +129,9 @@ fn GptTape.flat(m: GptTape, parts: Vec<Vec<f32>>) -> Vec<f32> fails { GptTapeErr
 }
 
 priv fn gpt_tape_parts(ps: ParamSet, grads: bool) -> Vec<Vec<f32>> {
-    let parts = Vec.new<Vec<f32>>()
-    for id in ps.ids() {
-        let p = Vec.new<f32>()
-        for x in if grads { ps.grad(id).values() } else { ps.value(id).values() } { p.push(x) }
+    let parts = Vec.with_capacity<Vec<f32>>(ps.values.len())
+    for i in 0..ps.values.len() {
+        let p = if grads { ps.grads[i].values().to_vec() } else { ps.values[i].values().to_vec() }
         parts.push(move p)
     }
     parts
@@ -142,7 +142,7 @@ fn GptTape.values_flat(m: GptTape, ps: ParamSet) -> Vec<f32> fails { GptTapeErro
 fn GptTape.grads_flat(m: GptTape, ps: ParamSet) -> Vec<f32> fails { GptTapeError } { m.flat(gpt_tape_parts(ps,true))? }
 
 // Causal attention of one layer and the GELU of the MLP as one tape node each, with their own backward rules,
-// recorded with GradTape.custom (public, like everything in this file). The composition they replace
+// recorded with the public GradTape.custom method. The composition they replace
 // (slice, permute, rotary, matmul, mul, add, softmax, matmul, permute, reshape) made a node and a copy for every
 // step and covered the whole time*time square of scores four times over, where a token sees only the earlier ones.
 

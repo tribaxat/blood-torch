@@ -530,6 +530,21 @@ test "bad configurations, lengths and inputs are typed errors before any work" {
     assert e == Option.Some(TapeError.BadIndex { at: 5, value: g.vocab }) && t.len() == before
 }
 
+test "flat export rejects an edited GPT configuration before size arithmetic" {
+    let g = GPT { layers: 1, width: 32 }
+    let p = gt_init(g,13)
+    let built = GptTape.new(g,p)?
+    let m = built.0
+    let parts = gpt_tape_parts(built.1,false)
+    assert m.flat(parts)? == p
+    m.config.layers = std.u64.MAX
+    assert gt_flat_error(m,parts) == .Some(GptTapeError.Config)
+    m.config = GPT { width: std.u64.MAX, ..g }
+    assert gt_flat_error(m,parts) == .Some(GptTapeError.Config)
+    m.config = GPT { memory: true, ..g }
+    assert gt_flat_error(m,parts) == .Some(GptTapeError.Config)
+}
+
 priv fn gt_new_error(g: GPT, p: [f32]) -> Option<GptTapeError> {
     try { let _ = GptTape.new(g,p)?; Option.None } catch { e => .Some(e) }
 }

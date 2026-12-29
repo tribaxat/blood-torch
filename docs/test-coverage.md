@@ -157,6 +157,17 @@ A missing reply or failed process in a successful session fails the check.
 
 ## Verification record
 
+### Regression cases added after the operator profiles
+
+| Area | Counterexample and check |
+| --- | --- |
+| CPU products | `operators_tests` compares compact packing and repeated columns to ordinary storage. A zero stride need not expand to a full matrix. |
+| CPU tape and layers | `tape_tests` and `tape_custom_tests` check replaced sets during forward. `tape_ops_tests` and `layers_tests` cover extreme finite quotient gradients and losses. |
+| Composed GPT | `gpt_tape_tests` rejects incompatible QKV projections and invalid configurations, checks loss rounding and restores the original tape after a refused call. |
+| Worker replay | `decode.ps1` preserves prefill on rejected restore. `batches.ps1` switches a materialized teacher. `worker-boundaries.ps1` covers teacher shapes and exhausted steps. |
+| Streaming and checkpoints | `stream.ps1` rejects invalid reply types and missing losses. `training_tests` exercises the resume ceiling and unchanged sampler on an invalid sampled token. |
+| Comparison | `pytorch-comparison-tests.ps1` uses the optional reference environment and a local smoke folder. It covers nonfinite gradients, thread counts, run identity and completion, including a dirty measured record. |
+
 The combined tree at `1fa3927` passed 206 Blood tests, 73 compatibility rows,
 188 CUDA tensor cases on one RTX 3090 and all 30 legacy checkpoint comparisons.
 The integrated inspection check covers averaged ablation, folded projection

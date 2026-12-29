@@ -20,6 +20,12 @@ See [project responsibilities and dependencies](docs/ecosystem.md) or start with
 
 ## Try the tensor API
 
+See the [unreleased fixes](CHANGELOG.md#unreleased) and their
+[regression cases](docs/test-coverage.md#regression-cases-added-after-the-operator-profiles)
+for changes to parameter validation, gradient arithmetic, CUDA ownership
+and worker replay. The performance profiles below identify their measured
+revisions and predate the latest correctness fixes.
+
 [Unreleased](CHANGELOG.md#unreleased) builds report a failed [CUDA tape](docs/cuda-tensors.md#gradients) cache eviction before writing gradients.
 
 Three example packages use only public functions, each from its own project. The [classifier](docs/classifier.md) trains a multilayer model on generated rings, saves it and reloads it bit for bit in a second process. The [GPT example](docs/composable-gpt.md#running-it-from-your-own-project) builds the byte GPT from layers and matches the specialized trainer. The [custom layer](docs/extending.md) adds its own operator and backward rule and passes a numerical gradient check. Check what each operation supports in the [compatibility matrix](docs/compatibility.md).
