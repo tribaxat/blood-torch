@@ -39,7 +39,7 @@ foreach ($g in $groups) {
     $blood = @($g.Group | Where-Object side -eq 'bloodtorch' | ForEach-Object variant | Sort-Object -Unique)
     $torch = @($g.Group | Where-Object side -eq 'pytorch' | ForEach-Object variant | Sort-Object -Unique)
     $missing = @($unavailable | Where-Object { $_.case -eq $case -and $_.config -eq $config } | ForEach-Object variant | Sort-Object -Unique)
-    $wanted = if ($case -like 'gpt_*') { 'eager','compiled' } else { 'library' }
+    $wanted = if ($case -like 'gpt_*') { 'eager','compiled' } elseif ($case -match '^cuda_.*_(forward|backward)$') { 'library','compiled' } else { 'library' }
     foreach ($bv in $blood) {
         foreach ($tv in $wanted) {
             $row = [ordered]@{ case = $case; threads = $config; bloodtorch = $bv; pytorch = $tv; bloodtorch_median_ns = ''; pytorch_median_ns = ''

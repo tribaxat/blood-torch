@@ -115,14 +115,17 @@ def run_op(mode, directory, out, name, smoke):
     # Every operator case is exact: the fixtures are multiples of 1/4 and no partial sum leaves 2**24 ulps.
     compare(name, "result_vs_bloodtorch", fn(), raw, 0.0, False)
     if mode == "time" and not failed:
-        timed(name, "library", fn, reps, smoke, lambda: None)
+        timed(name, {"library": fn}, reps, smoke, lambda: None)
 
 
-def timed(case, variant, fn, reps, smoke, sync):
+def timed(case, fns, reps, smoke, sync):
+    """Warmup and sample windows of each variant, alternating which variant goes first, as the GPT does."""
     warm, wins = (1, 2) if smoke else (2, 5)
     reps = 1 if smoke else reps
+    names = list(fns)
     for i in range(warm + wins):
-        window(case, variant, "warmup" if i < warm else "sample", i, fn, reps, sync)
+        for variant in (names if i % 2 == 0 else names[::-1]):
+            window(case, variant, "warmup" if i < warm else "sample", i, fns[variant], reps, sync)
 
 
 def window(case, variant, phase, index, fn, reps, sync):
@@ -276,6 +279,7 @@ def run_cuda(mode, directory, out, case, smoke):
         # range of FP32, so it gets a bound of 1e-6 of the largest value.
         bound = 1e-6 if name == "sum_axis0" else 0.0
         compare(case, "result_vs_bloodtorch", fn(), raw, bound, name == "sum_axis0")
+        fns = {"library": fn}
         if name == "matmul":
             # The lattice makes any matmul exact, so it cannot show TF32. Full-mantissa operands can:
             # both sides must be within 1e-5 of the largest value of a float64 product of the same files.
@@ -285,36 +289,52 @@ def run_cuda(mode, directory, out, case, smoke):
             compare(case, "random_pytorch_vs_float64", (rx.cuda() @ rw.cuda()), exact, 1e-5, True)
             compare(case, "random_bloodtorch_vs_float64", load_flat(f"{out}/{tag}.random.f32").double(), exact, 1e-5, True)
     else:
-        w = wh.cuda().requires_grad_()
-        b = bh.cuda().requires_grad_()
-        z = dx @ w + b
-        loss = (z * z).sum()  # the same graph as the BloodTorch side: Mul(z, z)
-        ref = load(f"{out}/{tag}.loss.f32", (1,))
-        compare(case, "loss_vs_bloodtorch", loss.detach().reshape(1), ref, 1e-5, True)
-        if name == "backward":
-            loss.backward(retain_graph=True)
-            for label, grad in (("grad_w", w.grad), ("grad_b", b.grad)):
-                raw = load_flat(f"{out}/{tag}.{label}.f32")
-                compare(case, f"{label}_vs_bloodtorch", grad, raw, 1e-4, True)
-            w.grad = None
-            b.grad = None
+        # One function for both variants: "library" runs it eagerly, "compiled" through torch.compile
+        # (Inductor with Triton kernels on CUDA). Both are checked against BloodTorch before any timing.
+        def model(x, w, b):
+            z = x @ w + b
+            return (z * z).sum()  # the same graph as the BloodTorch side: Mul(z, z)
 
-            def fn():
-                loss.backward(retain_graph=True)
-                w.grad.cpu(), b.grad.cpu()
-                w.grad = None
-                b.grad = None
-            reps = 3 if large else 50
-        else:
-            def fn():
-                w2 = wh.cuda().requires_grad_()
-                b2 = bh.cuda().requires_grad_()
-                z2 = xh.cuda() @ w2 + b2
-                (z2 * z2).sum()
-            reps = 3 if large else 100
+        ref = load(f"{out}/{tag}.loss.f32", (1,))
+        grads = {label: load_flat(f"{out}/{tag}.{label}.f32") for label in ("grad_w", "grad_b")} if name == "backward" else {}
+        fns = {}
+        for variant in ("library", "compiled"):
+            try:
+                started = time.perf_counter()
+                run = torch.compile(model) if variant == "compiled" else model
+                prefix = "" if variant == "library" else "compiled."
+                w = wh.cuda().requires_grad_()
+                b = bh.cuda().requires_grad_()
+                loss = run(dx, w, b)
+                compare(case, f"{prefix}loss_vs_bloodtorch", loss.detach().reshape(1), ref, 1e-5, True)
+                if name == "backward":
+                    loss.backward(retain_graph=True)
+                    for label, grad in (("grad_w", w.grad), ("grad_b", b.grad)):
+                        compare(case, f"{prefix}{label}_vs_bloodtorch", grad, grads[label], 1e-4, True)
+                    w.grad = None
+                    b.grad = None
+
+                    def fn(loss=loss, w=w, b=b):
+                        loss.backward(retain_graph=True)
+                        w.grad.cpu(), b.grad.cpu()
+                        w.grad = None
+                        b.grad = None
+                else:
+                    def fn(run=run):
+                        run(xh.cuda(), wh.cuda().requires_grad_(), bh.cuda().requires_grad_())
+                fn()  # a second call, so a recompile or a refused replay shows here and not in a window
+                sync()
+                if variant == "compiled":
+                    emit("info", case, "compile_and_check_seconds", f"{time.perf_counter() - started:.1f}")
+                fns[variant] = fn
+            except Exception as error:  # compiling on CUDA needs Triton and a C++ compiler
+                if variant == "library":
+                    raise
+                emit("unavailable", case, variant, f"{type(error).__name__}: {clean(error)}")
+        reps = (3 if large else 50) if name == "backward" else (3 if large else 100)
     emit("info", case, "device", torch.cuda.get_device_name(0))
     if mode == "time" and not failed:
-        timed(case, "library", fn, reps, smoke, sync)
+        timed(case, fns, reps, smoke, sync)
 
 
 def versions():

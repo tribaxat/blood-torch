@@ -9,7 +9,7 @@ PyTorch is a comparison tool here, never a dependency. Nothing in this protocol 
 | Side | What runs |
 | --- | --- |
 | BloodTorch | The v0.5 CPU [operators](operators.md), the composed GPT of [`gpt_tape.blood`](composable-gpt.md) and the specialized trainer of `gpt.blood`, and the [CUDA tensors](cuda-tensors.md) |
-| PyTorch | Eager tensors and autograd. For the GPT also `torch.compile` of the model. For CUDA, PyTorch CUDA tensors and autograd |
+| PyTorch | Eager tensors and autograd. For the GPT also `torch.compile` of the model. For CUDA, PyTorch CUDA tensors and autograd, and `torch.compile` of the CUDA forward and backward |
 
 The versions of every component are recorded with each run (see [Record](#record)). Only the combination named in a result applies to it.
 
@@ -60,6 +60,8 @@ The model of [CUDA tensors](cuda-tensors.md): `z = x*w + b`, `loss = sum(z*z)` (
 
 Cases are `cuda_<geometry>_<name>`: `add_bcast` (`z + b` on resident tensors), `mul` (`z*z`), `sum_axis0` (`z.sum(0)`), `matmul` (`x*w`), `forward` and `backward`. Operators work on tensors already on the device, and the result is released inside the window. `forward` copies `w`, `b` and `x` from the host, records the loss and releases the tape. `backward` replays backward on a loss recorded once and copies the gradients of `w` and `b` back to the host. That is 12 cases, in calls per window: small 200 for the operators, 100 for forward and 50 for backward. Large 10, 3 and 3.
 
+For `forward` and `backward` PyTorch has two variants. `library` runs the model eagerly. `compiled` runs the same function through `torch.compile` with default settings, which on CUDA means Inductor with Triton kernels. Compilation, the correctness checks and one more call finish before the first window. The two variants alternate which goes first in each window, as in the GPT. If compiling fails, for example without Triton, the variant is reported unavailable with the reason. The operator cases have only `library`: a single operator gives a compiler nothing to fuse.
+
 The CUDA programs of this protocol have no BloodTorch GPT case: the CUDA tape of v0.5 has no GPT. The specialized CUDA trainer is the subject of the [matched comparison](matched.md).
 
 ## Fixtures
@@ -80,9 +82,9 @@ A case is not timed unless its check passes, and no case is timed until every ch
 | Operators on the CPU | Whole result, element by element | Equal, so `max |a - b| = 0` (`-0.0` equals `0.0`) |
 | CUDA `add_bcast`, `mul`, `matmul` | Whole result | Equal. Add and multiply are single correctly rounded operations, and every product and partial sum of the matrix product fits in FP32 exactly |
 | CUDA `sum_axis0` | Whole result | `max |a - b| <= 1e-6 * max |b|`. The large geometry can leave the exact range of FP32 in a column sum, so the order of additions may matter |
-| CUDA `forward`, `backward` | The loss | `|a - b| <= 1e-5 * |b|`, about 100 times the rounding of a sum in a different order |
+| CUDA `forward`, `backward` | The loss, of each PyTorch variant | `|a - b| <= 1e-5 * |b|`, about 100 times the rounding of a sum in a different order |
 | CUDA `matmul` | The product of full-mantissa fixtures (`cu_rx_`, `cu_rw_`, not on the lattice), each side against a float64 product of the same files | `max |a - b| <= 1e-5 * max |b|` for each side. The lattice fixtures make every product exact, so they cannot show TF32 or another reduced precision. A TF32 product is off by about 1e-3 of the largest value and fails |
-| CUDA `backward` | Gradients of `w` and `b` | `max |a - b| <= 1e-4 * max |b|`, as in `verify/cuda-tensors-benchmark.ps1` |
+| CUDA `backward` | Gradients of `w` and `b`, of each PyTorch variant | `max |a - b| <= 1e-4 * max |b|`, as in `verify/cuda-tensors-benchmark.ps1` |
 | GPT | Loss of update 0 | `|a - b| <= 1e-4` |
 | GPT | Global gradient norm of update 0, before clipping | `|a - b| <= 1e-4 * |b|` |
 | GPT | Gradient of every parameter, before the update | `max |a - b| <= 1e-4 * max |b|` of the same parameter |
