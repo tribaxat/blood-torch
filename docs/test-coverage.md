@@ -146,6 +146,9 @@ A missing reply or failed process in a successful session fails the check.
   by stage](composable-gpt.md#measuring) alongside the unchanged update windows.
   `tape_custom_tests` observes positive zero and one edit in the receiving
   rule. `optimizers_tests` checks that a late overflow preserves the whole set.
+- The optional [specialized trainer diagnostic](pytorch-comparison.md#specialized-trainer-diagnostic)
+  rotates three release builds across one-thread and default-thread cases.
+  It compares gradient and scalar file hashes within each setting.
 
 ## Verification record
 

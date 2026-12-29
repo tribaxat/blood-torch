@@ -270,3 +270,29 @@ a duplicate window, contradictory results and a widened GPT loss bound.
 One worker passed and zero returned `std.Malformed`. Synthetic spreads
 of 1.6 and 1.600001 left only the latter flagged. A separate test with
 a sampler that exited early confirmed the revised driver rejects it.
+
+## Specialized trainer diagnostic
+
+For #95 run `pwsh -NoProfile -File verify/specialized-comparison.ps1` alone
+on a clean checkout. This separate CPU experiment compares three unmodified
+Blood programs built in release mode from Git archives. Use `1c0a091` as the
+baseline, `a488aa8` for the original version 2 measurements, and the current
+commit. Verify identical specialized trainer sources and match all 38
+generated fixtures to the version 2 manifest before timing.
+
+Use the four GPT cases above on one thread and with the default group
+count. For each case and setting run all three revisions consecutively
+as separate processes in three rounds, rotating the first revision with
+case and round. Apply the CPU idle guard before setup and each group of
+three processes and check competing programs before each process. Keep
+the programs' original alternation of composed and specialized updates.
+Require the same specialized gradient and four loss and norm pairs
+bit for bit across revisions and rounds for each setting.
+
+Keep all windows. Compare the median of the 15 specialized samples per
+revision, case and setting, and inspect all three round medians. Divide
+the historical and current times by the baseline time. Check whether
+the earlier 0.74–0.80 ratio recurs across the four default-thread cases.
+Report partial reproduction and outliers individually. A changed
+machine or software environment can prevent identifying a historical
+cause. This diagnostic supplies no PyTorch verdict.
