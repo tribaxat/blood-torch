@@ -3,7 +3,7 @@ namespace bloodtorch
 // Elementwise arithmetic, reductions and batched matrix products over
 // TensorView inputs. See docs/operators.md. Every shape error is decided
 // before the output is allocated, so a refusal allocates and writes nothing.
-// The only allocation of any operator is its result: no operand is copied.
+// Products may also pack a strided right operand once before dividing the output rows.
 
 @derive(Copy, Eq)
 priv enum Arith { Add, Sub, Mul, Div }
@@ -447,13 +447,63 @@ priv fn op_axpy4(mut o: [f32], j: u64, b: [f32], i: u64, bk: u64, n: u64, s0: f3
     }
 }
 
+// 4 rows by 16 columns of o stay in registers over kc steps of p. Per element this is the fma chain of
+// op_axpy4 and add_scaled in order of p, so the bits do not change, but o and the rows of a are touched once
+// per tile instead of once per four values of p.
+@inline
+priv fn op_tile(mut o: [f32], r: u64, ld: u64, a: [f32], x: u64, ai: u64, ak: u64, b: [f32], y: u64, bk: u64, kc: u64) {
+    let c00 = std.simd.f32x8.load_slice(o, r)
+    let c01 = std.simd.f32x8.load_slice(o, r+8)
+    let c10 = std.simd.f32x8.load_slice(o, r+ld)
+    let c11 = std.simd.f32x8.load_slice(o, r+ld+8)
+    let c20 = std.simd.f32x8.load_slice(o, r+2*ld)
+    let c21 = std.simd.f32x8.load_slice(o, r+2*ld+8)
+    let c30 = std.simd.f32x8.load_slice(o, r+3*ld)
+    let c31 = std.simd.f32x8.load_slice(o, r+3*ld+8)
+    // Running offsets: fewer checked multiplications in the loop that sets the speed.
+    let yb = y
+    let x0 = x
+    let x1 = x+ai
+    let x2 = x+2*ai
+    let x3 = x+3*ai
+    for p in 0..kc {
+        let b0 = std.simd.f32x8.load_slice(b, yb)
+        let b1 = std.simd.f32x8.load_slice(b, yb+8)
+        let s0 = std.simd.f32x8.splat(a[x0])
+        c00 = std.simd.f32x8.fma(s0,b0,c00)
+        c01 = std.simd.f32x8.fma(s0,b1,c01)
+        let s1 = std.simd.f32x8.splat(a[x1])
+        c10 = std.simd.f32x8.fma(s1,b0,c10)
+        c11 = std.simd.f32x8.fma(s1,b1,c11)
+        let s2 = std.simd.f32x8.splat(a[x2])
+        c20 = std.simd.f32x8.fma(s2,b0,c20)
+        c21 = std.simd.f32x8.fma(s2,b1,c21)
+        let s3 = std.simd.f32x8.splat(a[x3])
+        c30 = std.simd.f32x8.fma(s3,b0,c30)
+        c31 = std.simd.f32x8.fma(s3,b1,c31)
+        yb = yb+bk
+        x0 = x0+ak
+        x1 = x1+ak
+        x2 = x2+ak
+        x3 = x3+ak
+    }
+    std.simd.f32x8.store_slice(c00, mut o, r)
+    std.simd.f32x8.store_slice(c01, mut o, r+8)
+    std.simd.f32x8.store_slice(c10, mut o, r+ld)
+    std.simd.f32x8.store_slice(c11, mut o, r+ld+8)
+    std.simd.f32x8.store_slice(c20, mut o, r+2*ld)
+    std.simd.f32x8.store_slice(c21, mut o, r+2*ld+8)
+    std.simd.f32x8.store_slice(c30, mut o, r+3*ld)
+    std.simd.f32x8.store_slice(c31, mut o, r+3*ld+8)
+}
+
 // Rows of b contiguous along n: add_scaled into the result row, p in order for every element of o.
-// The helpers take multiples of 8, so the tail of 0 to 7 is added here.
-priv fn op_rows(mut o: [f32], at: u64, a: [f32], pa: u64, ai: u64, ak: u64, b: [f32], pb: u64, bk: u64, m: u64, n: u64, k: u64) {
-    let h = n/8*8
+// The helpers take multiples of 8, so the tail of 0 to 7 is added here. o rows are `ld` apart, w wide.
+priv fn op_rows_edge(mut o: [f32], at: u64, ld: u64, a: [f32], pa: u64, ai: u64, ak: u64, b: [f32], pb: u64, bk: u64, m: u64, w: u64, k: u64) {
+    let h = w/8*8
     let g = k/4*4
     for i in 0..m {
-        let r = at+i*n
+        let r = at+i*ld
         let x = pa+i*ai
         for p in 0..(g/4) {
             let q = p*4
@@ -462,7 +512,7 @@ priv fn op_rows(mut o: [f32], at: u64, a: [f32], pa: u64, ai: u64, ak: u64, b: [
             let s2 = a[x+(q+2)*ak]
             let s3 = a[x+(q+3)*ak]
             op_axpy4(mut o,r,b,pb+q*bk,bk,h,s0,s1,s2,s3)
-            for j in h..n {
+            for j in h..w {
                 let c = o[r+j]+s0*b[pb+q*bk+j]
                 c = c+s1*b[pb+(q+1)*bk+j]
                 c = c+s2*b[pb+(q+2)*bk+j]
@@ -472,9 +522,31 @@ priv fn op_rows(mut o: [f32], at: u64, a: [f32], pa: u64, ai: u64, ak: u64, b: [
         for p in g..k {
             let s = a[x+p*ak]
             add_scaled(mut o,r,b,pb+p*bk,h,s)
-            for j in h..n { o[r+j] = o[r+j]+s*b[pb+p*bk+j] }
+            for j in h..w { o[r+j] = o[r+j]+s*b[pb+p*bk+j] }
         }
     }
+}
+
+// Limit the active depth of the panel of b. All tiles and edges accumulate in p order.
+priv fn op_rows(mut o: [f32], at: u64, a: [f32], pa: u64, ai: u64, ak: u64, b: [f32], pb: u64, bk: u64, m: u64, n: u64, k: u64) {
+    if m < 4 || n < 16 {
+        op_rows_edge(mut o,at,n,a,pa,ai,ak,b,pb,bk,m,n,k)
+        return
+    }
+    let mr = m/4*4
+    let nf = n/16*16
+    let depth: u64 = 128
+    for panel in 0..(k+depth-1)/depth {
+        let p = panel*depth
+        let kc = if k-p < depth { k-p } else { depth }
+        for j in 0..(nf/16) {
+            for i in 0..(mr/4) {
+                op_tile(mut o,at+i*4*n+j*16,n,a,pa+i*4*ai+p*ak,ai,ak,b,pb+p*bk+j*16,bk,kc)
+            }
+        }
+    }
+    if nf < n { op_rows_edge(mut o,at+nf,n,a,pa,ai,ak,b,pb+nf,bk,m,n-nf,k) }
+    if mr < m { op_rows_edge(mut o,at+mr*n,n,a,pa+mr*ai,ai,ak,b,pb,bk,m-mr,nf,k) }
 }
 
 // Copy b into row-major k by n scratch. Tiles keep the strided side in cache.
@@ -491,30 +563,96 @@ priv fn op_gather(mut s: [f32], b: [f32], pb: u64, bk: u64, bj: u64, n: u64, k: 
     }
 }
 
-// One m by k times k by n product. Both rows contiguous along k: dot (multiples of 8, scalar tail here).
-// Every other layout goes through op_rows, after copying b into contiguous scratch when its rows are not
-// contiguous along n (cost k*n against m*n*k). a is read one element at a time there, so any stride of a works.
+// Keep the dot kernel for two unit inner strides. A single column has no neighbours to gather.
+// Packing such a column would also change its inner stride and hence its accumulation order.
+priv fn op_pack_needed(a: Layout, b: Layout) -> bool {
+    b.dims[b.rank-1] > 1 && b.steps[b.rank-1] != 1 && !(a.steps[a.rank-1] == 1 && b.steps[b.rank-2] == 1)
+}
+
+// Pack once before splitting rows. Omit repeated batch axes so a broadcast still shares its matrix.
+priv fn op_pack_b(b: TensorView) -> Tensor fails { TensorError } {
+    let l = b.layout
+    let r = l.rank-2
+    let dims = l.dims
+    for i in 0..r { if l.steps[i] == 0 { dims[i] = 1 } }
+    let out = Tensor.zeros(dims[0..l.rank])?
+    let k = dims[r]
+    let n = dims[r+1]
+    let data = out.values_mut()
+    let index: [u64; 8] = [0,0,0,0,0,0,0,0]
+    for batch in 0..data.len()/(k*n) {
+        let pb = l.offset
+        for i in 0..r { pb = pb+index[i]*l.steps[i] }
+        op_gather(mut data[batch*k*n..(batch+1)*k*n],b.data,pb,l.steps[r],l.steps[r+1],n,k)
+        let _ = op_bump(mut index,dims,r)
+    }
+    out
+}
+
+// Eight independent dots share input vectors. Match dot's lanes, horizontal sum and scalar tail.
+@inline
+priv fn op_dot_tile(mut o: [f32], r: u64, n: u64, a: [f32], x: u64, ai: u64, b: [f32], y: u64, bj: u64, h: u64) {
+    let zero = std.simd.f32x8.splat(0.0)
+    let c00 = zero
+    let c01 = zero
+    let c02 = zero
+    let c03 = zero
+    let c10 = zero
+    let c11 = zero
+    let c12 = zero
+    let c13 = zero
+    for p in 0..(h/8) {
+        let u = std.simd.f32x8.load_slice(a,x+p*8)
+        let v = std.simd.f32x8.load_slice(a,x+ai+p*8)
+        let w0 = std.simd.f32x8.load_slice(b,y+p*8)
+        let w1 = std.simd.f32x8.load_slice(b,y+bj+p*8)
+        let w2 = std.simd.f32x8.load_slice(b,y+2*bj+p*8)
+        let w3 = std.simd.f32x8.load_slice(b,y+3*bj+p*8)
+        c00 = std.simd.f32x8.fma(u,w0,c00)
+        c01 = std.simd.f32x8.fma(u,w1,c01)
+        c02 = std.simd.f32x8.fma(u,w2,c02)
+        c03 = std.simd.f32x8.fma(u,w3,c03)
+        c10 = std.simd.f32x8.fma(v,w0,c10)
+        c11 = std.simd.f32x8.fma(v,w1,c11)
+        c12 = std.simd.f32x8.fma(v,w2,c12)
+        c13 = std.simd.f32x8.fma(v,w3,c13)
+    }
+    o[r] = std.simd.f32x8.reduce_add(c00)
+    o[r+1] = std.simd.f32x8.reduce_add(c01)
+    o[r+2] = std.simd.f32x8.reduce_add(c02)
+    o[r+3] = std.simd.f32x8.reduce_add(c03)
+    o[r+n] = std.simd.f32x8.reduce_add(c10)
+    o[r+n+1] = std.simd.f32x8.reduce_add(c11)
+    o[r+n+2] = std.simd.f32x8.reduce_add(c12)
+    o[r+n+3] = std.simd.f32x8.reduce_add(c13)
+}
+
 priv fn op_block(mut o: [f32], at: u64, a: [f32], pa: u64, ai: u64, ak: u64, b: [f32], pb: u64, bk: u64, bj: u64, m: u64, n: u64, k: u64) {
-    if ak == 1 && bk == 1 {
-        let h = k/8*8
-        for i in 0..m {
+    if ak != 1 || bk != 1 {
+        op_rows(mut o,at,a,pa,ai,ak,b,pb,bk,m,n,k)
+        return
+    }
+    let h = k/8*8
+    let mr = m/2*2
+    let nf = n/4*4
+    for i in 0..(mr/2) {
+        for j in 0..(nf/4) {
+            op_dot_tile(mut o,at+i*2*n+j*4,n,a,pa+i*2*ai,ai,b,pb+j*4*bj,bj,h)
+        }
+    }
+    for i in 0..m {
+        let x = pa+i*ai
+        let width: u64 = if i < mr { nf } else { 0 }
+        for j in width..n { o[at+i*n+j] = dot(a,x,b,pb+j*bj,h) }
+        if h < k {
             for j in 0..n {
-                let x = pa+i*ai
                 let y = pb+j*bj
-                let s = dot(a,x,b,y,h)
+                let s = o[at+i*n+j]
                 for p in h..k { s = s+a[x+p]*b[y+p] }
                 o[at+i*n+j] = s
             }
         }
-        return
     }
-    if bj == 1 {
-        op_rows(mut o,at,a,pa,ai,ak,b,pb,bk,m,n,k)
-        return
-    }
-    let s = zeros(k*n)
-    op_gather(mut s,b,pb,bk,bj,n,k)
-    op_rows(mut o,at,a,pa,ai,ak,s.view_of(),0,n,m,n,k)
 }
 
 // Batch axes broadcast like any other shape, strides included, so a batch of
@@ -578,7 +716,10 @@ fn TensorView.matmul(a: TensorView, b: TensorView) -> Tensor fails { TensorError
     if out.layout().len() == 0 || a.layout.dims[a.layout.rank-1] == 0 { return out }
     let l = out.layout()
     let o = out.values_mut()
-    op_product_rows(mut o,0,a,b,l)
+    if op_pack_needed(a.layout,b.layout) {
+        let packed = op_pack_b(b)?
+        op_product_rows(mut o,0,a,packed.view(),l)
+    } else { op_product_rows(mut o,0,a,b,l) }
     out
 }
 
@@ -647,12 +788,8 @@ fn TensorView.sum_parallel(v: TensorView, axes: [u64], keep: bool, workers: u64)
 fn TensorView.mean_parallel(v: TensorView, axes: [u64], keep: bool, workers: u64) -> Tensor needs { std.tasks.Tasks } fails { TensorError } { op_reduce_parallel(v,axes,keep,.Mean,workers)? }
 fn TensorView.max_parallel(v: TensorView, axes: [u64], keep: bool, workers: u64) -> Tensor needs { std.tasks.Tasks } fails { TensorError } { op_reduce_parallel(v,axes,keep,.Max,workers)? }
 
-fn TensorView.matmul_parallel(a: TensorView, b: TensorView, workers: u64) -> Tensor needs { std.tasks.Tasks } fails { TensorError } {
-    let out = op_product(a,b)?
-    let l = out.layout()
+priv fn op_product_parallel(mut o: [f32], a: TensorView, b: TensorView, l: Layout, workers: u64) needs { std.tasks.Tasks } {
     let k = a.layout.dims[a.layout.rank-1]
-    if l.len() == 0 || k == 0 { return out }
-    let o = out.values_mut()
     if workers < 2 || l.len()*k < OP_PARALLEL_MIN {
         op_product_rows(mut o,0,a,b,l)
     } else {
@@ -660,5 +797,16 @@ fn TensorView.matmul_parallel(a: TensorView, b: TensorView, workers: u64) -> Ten
         let each = op_chunk(l.len()/n,workers,1)
         std.tasks.par_for_chunks_mut(mut o,each*n) { i, mut part => op_product_rows(mut part,i*each,a,b,l) }
     }
+}
+
+fn TensorView.matmul_parallel(a: TensorView, b: TensorView, workers: u64) -> Tensor needs { std.tasks.Tasks } fails { TensorError } {
+    let out = op_product(a,b)?
+    let l = out.layout()
+    if l.len() == 0 || a.layout.dims[a.layout.rank-1] == 0 { return out }
+    let o = out.values_mut()
+    if op_pack_needed(a.layout,b.layout) {
+        let packed = op_pack_b(b)?
+        op_product_parallel(mut o,a,packed.view(),l,workers)
+    } else { op_product_parallel(mut o,a,b,l,workers) }
     out
 }

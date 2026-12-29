@@ -72,7 +72,14 @@ A request that is valid but larger than the free memory is not a `TensorError`, 
 
 ## Copies and temporary memory
 
-Only one operator allocates a temporary: `matmul` copies `b` into `k` by `n` scratch when its rows are not contiguous (see below). Otherwise the only allocation is the result: one `Tensor` of the result shape, 4 bytes per element, zero filled. A test checks that the other operators, also on transposed and sliced inputs, make exactly one allocation. Broadcast operands are read with stride 0, so a stretched operand costs no memory.
+Matrix products share one packed copy of the right operand when needed.
+For each distinct batch matrix it contains `k·n` floats. Batch axes with
+stride zero take one slot along that axis. The bound is the logical size
+of `b` (at most 4 GiB of FP32 values), independent of worker count.
+Packing several distinct matrices together can require more temporary
+space than processing a batch one matrix at a time. An ordinary row-major
+right operand needs no copy. Other allocating operators need only their
+result. The caller-supplied forms reuse the supplied tensor.
 
 ## Which layout takes which path
 
@@ -82,9 +89,19 @@ The vector kernels use eight FP32 lanes and unaligned loads. `kernels.dot` and `
 | --- | --- | --- |
 | Elementwise | Each operand has stride 1 or 0 on the last axis, after broadcasting. That includes contiguous tensors, row slices, a repeated row such as `[m,n] + [n]` and a repeated column such as `[m,n] - [m,1]`. Blocks of 8, then the scalar tail. | Any other last-axis stride, such as a transposed operand. Each element is read at `start + k·stride`. The start of a row is computed once per row, not per element. |
 | Reductions | `max` along a last reduced axis with stride 1. For `sum` and `mean` no lane is written by hand: the 64-bit adds of one result form a chain, so independent results are added side by side. When the last kept axis steps less than the last reduced one, as in `[N,D].sum([0])`, up to 64 neighbouring results accumulate together in a fixed stack buffer, so storage is read in order. When one result is one run along a contiguous last axis, as in `[N,D].sum([1])`, four runs are added side by side. | A loop over every element. Both walks of `sum` and `mean` add the elements of a group in the same order and give the same bits. |
-| Matmul | `dot` when the rows of `a` and the columns of `b` are both contiguous along the inner axis. This is `a` contiguous with `b` stored transposed (`nt`). Otherwise `add_scaled`, four values of the inner axis at a time, with any strides for `a`. This covers `nn`, `tn` and, after `b` is copied into contiguous `k` by `n` scratch (cost `k·n` against `m·n·k`, once per batch entry), `tt` and every other stride of `b`, including stride 0 and sliced views. | None. |
+| Matmul | A 4×16 tile holds eight vectors of output across up to 128 inner positions. Rows and columns left over use the four-term loop and `add_scaled`. When both inputs have unit inner stride, a 2×4 tile computes eight dots at once. Each dot uses the original eight lanes, horizontal sum and tail. | Up to seven trailing columns on the row path or seven inner terms on the dot path. |
 
-Slicing keeps stride 1, so a column slice with an offset still takes a vector path.
+Slicing a contiguous row keeps unit column stride. The right operand
+needs packing only if it has multiple columns, its column stride differs
+from one and the two inputs lack a common unit stride along the inner
+axis. Dot products still read broadcast columns directly. A single
+strided column stays on its original path even if packing would change
+its stride. The [tests](../operators_tests.blood) check the 1e-6
+absolute-term bound on deterministic fractional inputs with inner lengths
+64, 127, 128, 129 and 257. Another check adds a leading one and 63 terms
+of 2^-24. It distinguishes dot accumulation from one sequential sum.
+The multiple-of-1/4 fixtures remain exact. A worker split never selects
+a different accumulation order.
 
 ## Multithreaded variants
 
@@ -102,7 +119,7 @@ Each operator has a variant with an explicit worker count, declared `needs { std
 | Errors | Identical to the single-thread operator, in the same order, before the result is allocated. |
 | `workers` | The number of chunks the results are divided into; the scheduler width limits how many run at once. 0 and 1 run on one thread and are not an error. Any larger value up to the largest `u64` is allowed: more than the width of the scheduler or the number of results just runs as many as it can. |
 | Threshold | Below 65,536 units of work the call runs on one thread, because starting tasks costs more than it saves (about 3 to 5 µs per call). A unit is one result element for `add`, `sub`, `mul` and `div`, one multiply-add (`m·n·k` over all batches) for `matmul`, one input element for `sum`, `mean` and `max`. The measured break-even sits near 32,000 to 65,000 for these on the recorded machine; one constant keeps the rule simple. |
-| Limits | A reduction is divided by results, so a reduction to one result (every axis, or a single column) runs on one thread. A matmul is divided by rows, so one row runs on one thread. A `matmul` whose `b` rows are not contiguous copies `b` into scratch once per chunk and batch entry, so each running chunk holds up to `k·n` extra elements. |
+| Limits | A reduction is divided by results, so a reduction to one result (every axis, or a single column) runs on one thread. A matmul is divided by rows, so one row runs on one thread. When needed, all chunks read the same [packed right operand](#copies-and-temporary-memory). |
 | Allocation | The result is allocated, and zero filled, by the calling thread before the workers start. For `add`, `sub`, `mul` and `div` that fill and the first write to new pages is more than half of the time of a large call, so these gain little: a 4096 by 2048 `add` takes about the same with 8 workers. Reusing result storage would remove that cost; these functions do not. |
 | Autograd | `GradTape` still calls the single-thread operators. |
 
@@ -113,11 +130,11 @@ Each operator has a variant with an explicit worker count, declared `needs { std
 Run `pwsh -NoProfile -File verify/operator-profile.ps1 -Suite matmul` alone.
 This release-build diagnostic times 512×1024 by 1024×512 products in all
 four storage layouts. Each input is filled with multiples of 1/4 in
-−2 through 2. Each layout and worker count must match the complete plain
+−2 through 2. Each layout and worker count must match the full
 scalar reference product exactly before timing. Each of seven windows alternates which
 method starts first. Time two single-thread calls or five eight-worker
-calls per window, including result allocation and release. Discard neither
-warmup window from the record. Report the median of the last five windows.
+calls per window, including result allocation and release. Keep both
+warmup windows in the record. Report the median of the last five windows.
 
 Separately time ten calls per window to zero the result or allocate and
 gather one transposed right operand. These are isolated costs and need
@@ -136,6 +153,6 @@ pwsh -NoProfile -File verify/tensor.ps1
 .tools\bin\blood.exe test -k operators      # after the session setup in stack.md
 ```
 
-`operators_tests.blood` compares every operator with a scalar reference written over `TensorView.at`. Tolerances are stated at the top of that file: elementwise results and all results on the exact fixtures (multiples of 1/4) must be bit equal. Fixtures that are not exact use 1e-6 times the sum of the absolute terms, which is above the bound for the sizes tested (at most 14·2^-24 = 8.3e-7), though not by a large margin. The tests of the multithreaded variants compare the bits with the single-thread operator for 0, 1, 2, 3, 8 and 64 workers, on shapes above and below the threshold, odd and rank 3 shapes, broadcast, transposed and sliced views, batched matmul, empty results and every refusal. The tests cover rectangular and odd sizes (1, 7, 8, 9, 15, 17, 33), broadcast, transposed and sliced inputs, rank 0 and rank 8, zero lengths and every refusal.
+`operators_tests.blood` compares every operator with a scalar reference written over `TensorView.at`. Tolerances are stated at the top of that file: elementwise results and all results on the exact fixtures (multiples of 1/4) must be bit equal. The `ot_fill_inexact` fixtures use 1e-6 times the sum of the absolute terms, an empirical test limit on these particular inputs. The general FP32 error bound grows with the inner length. The tests of the multithreaded variants compare the bits with the single-thread operator for 0, 1, 2, 3, 8 and 64 workers, on shapes above and below the threshold, odd and rank 3 shapes, broadcast, transposed and sliced views, batched matmul, empty results and every refusal. The tests cover rectangular and odd sizes (1, 7, 8, 9, 15, 17, 33), broadcast, transposed and sliced inputs, rank 0 and rank 8, zero lengths and every refusal.
 
 `verify/operators-benchmark.ps1` times each operator against a plain scalar loop on the same fixture and writes raw windows to a new folder in `runs/`. It refuses to run beside another `bloodtorch` process. `std.perf.heap_bytes` only counts up, so the allocation figures are bytes requested by one call, not a live peak. It is not part of CI. [Recorded results](../benchmarks/operators/README.md) state what is faster and what is not.

@@ -7,9 +7,8 @@ namespace bloodtorch
 // - Elementwise results are one IEEE operation on the same two FP32 values, so they must match bit for bit.
 // - ot_fill holds multiples of 1/4 in -2..2. Every product and partial sum of those is exact in FP32 and
 //   FP64, so any summation order, lane split or tail must give the reference bit for bit (tolerance 0).
-// - ot_fill_inexact has no such luck. Matmul accumulates in FP32 with 8 lanes and a scalar tail: the bound is
-//   (k/8+4+k%8)*2^-24 times the sum of |a*b| to first order, at most 14*2^-24 = 8.3e-7 for k up to 33, and 1e-6 lies
-//   above it. The margin is small, so a fixture with cancellation could still exceed 1e-6 for k%8 near 7.
+// - ot_fill_inexact uses the empirical fixture limit 1e-6 times the sum of |a*b|, including k up to 257.
+//   The general first-order factors are (k/8+4+k%8)*2^-24 for dot and (k+1)*2^-24 for sequential paths.
 //   Sum and mean add in FP64 and round once, so 2^-24 times the sum of |x| holds, and 1e-6 is the same margin.
 // - Max is exact.
 
@@ -696,8 +695,10 @@ test "matmul allocates scratch only for a layout that needs it" {
     assert one == 1
     let r1 = a.view().matmul(t.view().transpose(0,1)?)?
     assert std.perf.heap_allocs() == before+one+1
-    let r2 = a.view().transpose(0,1)?.matmul(ot_fill([11,9],4)?.view().transpose(0,1)?)?
-    assert std.perf.heap_allocs() > before+2*one+1
+    let rhs = ot_fill([11,9],4)?
+    let start = std.perf.heap_allocs()
+    let r2 = a.view().transpose(0,1)?.matmul(rhs.view().transpose(0,1)?)?
+    assert std.perf.heap_allocs() == start+2
     assert r0.layout().len() == 81 && r1.layout().len() == 81 && r2.layout().len() == 187
 }
 
@@ -838,16 +839,73 @@ test "parallel reductions give the single-thread bits for every worker count" {
     }
 }
 
+test "blocked dot products preserve small terms after a leading one" {
+    // Each small term alone rounds away when added to one. The original eight lanes keep seven runs.
+    let a = Tensor.from_vec(Vec.filled<f32>(16*64,1.0),[16,64])?
+    let b = Tensor.from_vec(Vec.filled<f32>(32*64,0.000000059604644775390625),[32,64])?
+    for j in 0..32 { b.set([j,0],1.0) }
+    let right = b.view().transpose(0,1)?
+    let result = a.view().matmul(right)?
+    ot_same(result,ot_ref_matmul(a.view(),right),0.000001)
+    for x in result.values() { assert x.to_bits() == dot(a.values(),0,b.values(),0,64).to_bits() }
+    // A broadcast dot shares each column. Its logical width must not cause a packed allocation.
+    let repeated = b.view().slice(0,0,1)?.broadcast([32,64])?.transpose(0,1)?
+    let before = std.perf.heap_allocs()
+    let shared = a.view().matmul(repeated)?
+    assert std.perf.heap_allocs() == before+1
+    ot_bits(shared,result)
+    // A single non-unit-stride column keeps its original sequential order, even though packing it
+    // would produce a contiguous column. Here the small terms round away one by one.
+    let strided = Tensor.from_vec(Vec.filled<f32>(128,0.000000059604644775390625),[64,1,2])?
+    strided.set([0,0,1],1.0)
+    let col = strided.view().permute([2,0,1])?.slice(0,1,2)?
+    let sequential = a.view().matmul(col)?
+    for x in sequential.values() { assert x == 1.0 }
+}
+
+test "blocked matmul handles partial tiles, depth panels and the dot layout" {
+    provide { std.tasks.PoolTasks } {
+        for k in [64u64,127,128,129,257] {
+            let a = ot_fill_inexact([19,k+2],3)?.view().slice(1,1,k+1)?
+            let b = ot_fill_inexact([37,k+2],4)?.view().slice(1,1,k+1)?.transpose(0,1)?
+            let y = a.matmul(b)?
+            ot_same(y,ot_ref_matmul(a,b),0.000001)
+            for w in [2u64,3,8] { ot_bits(a.matmul_parallel(b,w)?,y) }
+            let rows = ot_fill_inexact([k,39],5)?.view().slice(1,1,38)?
+            let z = a.matmul(rows)?
+            ot_same(z,ot_ref_matmul(a,rows),0.000001)
+            for w in [2u64,3,8] { ot_bits(a.matmul_parallel(rows,w)?,z) }
+        }
+    }
+}
+
+test "parallel matmul packs each strided right matrix once across broadcast batches" {
+    provide { std.tasks.PoolTasks } {
+        let a = ot_fill([3,1,65,17],1)?.view().transpose(2,3)?
+        let b = ot_fill([1,2,33,65],2)?.view().transpose(2,3)?.broadcast([3,2,65,33])?
+        let packed = op_pack_b(b)?
+        assert packed.layout().shape() == [1,2,65,33]
+        let expected = ot_ref_matmul(a,b)
+        for w in [2u64,3,8] {
+            let before = std.perf.heap_allocs()
+            let result = a.matmul_parallel(b,w)?
+            // One result and one packed operand on the caller, even for a chunk spanning batches.
+            assert std.perf.heap_allocs()-before == 2
+            ot_same(result,expected,0.0)
+        }
+    }
+}
+
 test "parallel matmul gives the single-thread bits for every worker count and layout" {
     provide { std.tasks.PoolTasks } {
         for w in [0u64,1,2,3,8,64,18446744073709551615] {
-            // Contiguous, above the threshold: the dot path and the scratch free axpy path.
+            // Contiguous, above the threshold: blocked dots and row tiles.
             let a = ot_fill_inexact([67,129],0)?
             let b = ot_fill_inexact([129,61],1)?
             ot_bits(a.view().matmul_parallel(b.view(),w)?,a.view().matmul(b.view())?)
             let bt = ot_fill_inexact([61,129],2)?
             ot_bits(a.view().matmul_parallel(bt.view().transpose(0,1)?,w)?,a.view().matmul(bt.view().transpose(0,1)?)?)
-            // Every layout of a, and a b that is gathered into scratch in each chunk.
+            // Every layout of a, and a b with an offset and extra row padding.
             let at = ot_fill_inexact([129,67],3)?.view().transpose(0,1)?
             ot_bits(at.matmul_parallel(b.view(),w)?,at.matmul(b.view())?)
             let bs = ot_fill_inexact([129,122],4)?.view().slice(1,0,122)?

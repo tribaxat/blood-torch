@@ -126,6 +126,8 @@ A missing reply or failed process in a successful session fails the check.
   establish script functionality only.
 - The local [matrix profile](operators.md#large-matrix-profile) checks
   lattice equality across layouts and thread counts before measuring.
+  `operators_tests` checks partial panels against FP64, paired rows of dots
+  against the original lane order and strided batch packing with broadcast.
 
 ## Verification record
 
