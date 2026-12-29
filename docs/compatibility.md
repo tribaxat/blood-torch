@@ -80,7 +80,7 @@ The allocating operators each allocate one result. Large parallel arithmetic cal
 
 CPU: the tape holds F32 tensors. A parameter is a leaf that reads the `ParamSet`. Gradients are checked against central differences with the `GradCheck` defaults (step 0.01, `abs_tol` 0.001, `rel_tol` 0.005, [autograd](autograd.md#checking-a-gradient)) and against hand values. Backward rules are covered by [`tape_ops_tests.blood`](../tape_ops_tests.blood) (arithmetic, reductions, matmul), [`tape_views_tests.blood`](../tape_views_tests.blood) (views and the checker), [`layers_tests.blood`](../layers_tests.blood) (layer nodes) and [`gpt_tape_tests.blood`](../gpt_tape_tests.blood) (softmax, rotary). Every refusal of a forward call happens before anything is pushed. Every refusal of `backward` happens before a gradient buffer exists and leaves every gradient as it was.
 
-CUDA: `CudaTape` has calls for `param`, `input`, `binary` (Add, Mul), `reduce` (Sum), `matmul` (rank 2), `backward`, `backward_with`, `download`, `clear`. A row below with "no call" has none of these, on any device. The CUDA check compares 21 graphs with the CPU tape. Its tolerance is `2*gamma*A + 2^-23*|cpu|` per element, `gamma = L*u/(1-L*u)`, `u = 2^-24`, `A` the sum of the absolute terms, and a second backward must give exactly twice the first gradient.
+CUDA: `CudaTape` has calls for `param`, `input`, `binary` (Add, Mul), `reduce` (Sum), `matmul` (rank 2), `backward`, `backward_with`, `download`, `clear`. A row below with "no call" has none of these, on any device. The CUDA check compares 25 graphs with the CPU tape. Its tolerance is `2*gamma*A + 2^-23*|cpu|` per element, `gamma = L*u/(1-L*u)`, `u = 2^-24`, `A` the sum of the absolute terms, and a second backward must give exactly twice the first gradient.
 
 | Operation | CUDA | Limit | Refused |
 | --- | --- | --- | --- |
@@ -124,7 +124,11 @@ CPU only, F32. CUDA: no layer, no `GptTape` and no optimizer runs on the device.
 
 ## Evidence for this revision
 
-The results below were produced on the tree of base revision `8f945a88d2883de5ac0ae3b104aeabccfdeb24c3` plus the commit that added this page (the last commit that touched this file, `git log -1 -- docs/compatibility.md`). They were run locally, so there is no CI link yet: add it when the branch is pushed. Counts of tests, rows and cases belong to that tree and go stale with later commits; rerun the scripts to refresh them.
+The table below is the historical record from [the original matrix](https://github.com/tribaxat/blood-torch/commit/830dad275c3c72d57bdd66022dd455140eb65cb5)
+based on `8f945a8`. The [current CUDA check](cuda-tensors.md#check)
+covers 228 cases including four additional graph variants with leading
+singleton dimensions. The [coverage map](test-coverage.md) describes the
+later regression tests.
 
 | Check | Result |
 | --- | --- |
