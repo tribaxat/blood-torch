@@ -120,6 +120,7 @@ The [#91 CPU profile](benchmarks/matmul-91/README.md) compares matrix layouts be
 The [#92 allocation profile](benchmarks/elementwise-92/README.md) compares first-write costs and end-to-end parallel addition before and after the change.
 The [#98 CUDA profile](benchmarks/cuda-loss-98/README.md) measures scalar sums and complete forward passes on one RTX 3090.
 The [#99 composed GPT profile](benchmarks/gpt-allocations-99/README.md) separates forward, backward and optimizer allocations.
+The [#94 GPT rerun](benchmarks/composable-gpt-88/README.md) compares update times, heap traffic and resident peaks with the original measurements.
 The [#100 threshold measurements](benchmarks/thresholds-100/README.md) cover the eight multithreaded CPU operators.
 The [#95 alternating rebuilds](benchmarks/specialized-95/README.md) did not reproduce the earlier specialized trainer speedup.
 

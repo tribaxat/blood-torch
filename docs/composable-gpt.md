@@ -135,6 +135,12 @@ pwsh -NoProfile -File verify/tensor.ps1
 
 ## Measuring
 
+The [combined branch at 4e80dcb](../benchmarks/composable-gpt-88/README.md)
+took 0.65–0.72 times the specialized update time across the three
+single-thread cases. The composed model still had more heap traffic
+and a larger resident peak. The report pairs both trainers' time and
+memory with the original run.
+
 The [#99 allocation profile](../benchmarks/gpt-allocations-99/README.md)
 reports the results by stage and the warm update totals.
 

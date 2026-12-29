@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [#94](https://github.com/tribaxat/blood-torch/issues/94) records the [combined composed GPT benchmark](benchmarks/composable-gpt-88/README.md). At context 128 the composed update measured 86.20 ms and 57.94 MB peak resident memory, compared with 189.20 ms and 80.42 MB before fusion and subsequent CPU changes.
 - [#100](https://github.com/tribaxat/blood-torch/issues/100) raises the parallel matrix cutoff to 262,144 multiply-adds. The [release measurements](benchmarks/thresholds-100/README.md) show eight-worker costs by operator family, including arithmetic slowdowns.
 - [#99](https://github.com/tribaxat/blood-torch/issues/99) reduces heap traffic in tape construction, custom backward rules and the optimizer. The [two-layer composed GPT](benchmarks/gpt-allocations-99/README.md) requested 286 allocations per warm update, down from 702. Parameter updates remain transactional.
 - [#98](https://github.com/tribaxat/blood-torch/issues/98) splits large contiguous scalar sums over 16 CUDA blocks with the original FP64 addition order. The [RTX 3090 profile](benchmarks/cuda-loss-98/README.md) measured 193.71 µs before and 63.98 µs after for 262,144 elements. Each call still waits for its kernel.
