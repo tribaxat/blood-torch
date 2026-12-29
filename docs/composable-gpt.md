@@ -135,6 +135,13 @@ pwsh -NoProfile -File verify/tensor.ps1
 
 ## Measuring
 
+For #99 the script adds `stages.csv` to the existing protocol. On the
+untimed first-update control, record node count and heap calls and bytes
+for the composed forward including tape creation and loss, backward, and
+optimizer step. Exclude the reference comparisons between those stages.
+Compare these diagnostics separately from the existing warm update
+counters and time windows. The timing and correctness rules stay the same.
+
 [`verify/gpt-benchmark.ps1`](../verify/gpt-benchmark.ps1) times one update of both trainers on one thread, the same weights, ids and targets, with two warm-up windows and five sample windows per case, the order within a window pair alternating. Before any timing it compares the first update and stops if the loss differs by more than 1e-5, any gradient by more than 1e-4 of the largest gradient of the same named parameter (the bound of the tests), or the weights differ by as much as the largest weight (a coarse sanity check only; the tests hold the weight bound). It records input hashes, source hashes, raw windows, bytes and calls requested from the heap by one warm update, and the peak resident size of one process per trainer. It is not run in CI. One run on a quiet machine is recorded in [benchmarks/composable-gpt](../benchmarks/composable-gpt/README.md): the composed update took 1.40 to 1.60 times as long as the specialized one, more at longer contexts. That run is of the model before the fused nodes above and has not been repeated with this protocol.
 
 ## Where the composed update is still slower or larger

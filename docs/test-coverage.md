@@ -136,6 +136,8 @@ A missing reply or failed process in a successful session fails the check.
   parallel add with ordinary add and separates storage costs from computation.
   The large elementwise test checks allocations on both sides of the
   block threshold, partial rows, broadcast, transposes and signed zero.
+- [gpt-benchmark.ps1](../verify/gpt-benchmark.ps1) records [heap counters
+  by stage](composable-gpt.md#measuring) alongside the unchanged update windows.
 
 ## Verification record
 

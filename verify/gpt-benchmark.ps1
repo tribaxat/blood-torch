@@ -84,7 +84,7 @@ try {
 }
 $lines | Set-Content "$dir/raw.txt"
 $peakLines | Set-Content "$dir/raw-peak.txt"
-$windows = @(); $allocs = @(); $peaks = @(); $hashes = @(); $checks = @()
+$windows = @(); $allocs = @(); $peaks = @(); $hashes = @(); $checks = @(); $stages = @()
 foreach ($line in $lines) {
     $f = $line -split ','
     if ($f[0] -eq 'window' -and $f.Count -eq 7) {
@@ -92,6 +92,8 @@ foreach ($line in $lines) {
             ns_per_update=[math]::Round([long]$f[6]/[long]$f[5]) }
     } elseif ($f[0] -eq 'alloc' -and $f.Count -eq 5) {
         $allocs += [pscustomobject]@{ case=$f[1]; variant=$f[2]; allocs=[long]$f[3]; bytes=[long]$f[4] }
+    } elseif ($f[0] -eq 'stage' -and $f.Count -eq 6) {
+        $stages += [pscustomobject]@{ case=$f[1]; stage=$f[2]; nodes=[long]$f[3]; allocs=[long]$f[4]; bytes=[long]$f[5] }
     } elseif ($f[0] -eq 'hash' -and $f.Count -eq 3) {
         $hashes += [pscustomobject]@{ name=$f[1]; fnv1a64=$f[2] }
     } elseif ($f[0] -eq 'check' -and $f.Count -eq 4) {
@@ -108,6 +110,12 @@ foreach ($line in $peakLines) {
 $cases = $windows.case | Sort-Object -Unique
 if (@($cases).Count -ne 3) { throw "Expected 3 cases, got $(@($cases).Count)" }
 foreach ($c in $cases) {
+    foreach ($stage in 'forward','backward','optimizer') {
+        $rows = @($stages | Where-Object { $_.case -eq $c -and $_.stage -eq $stage })
+        if ($rows.Count -ne 1 -or $rows[0].nodes -le 0 -or $rows[0].allocs -le 0 -or $rows[0].bytes -le 0) {
+            throw "Invalid stage counters for $c $stage"
+        }
+    }
     foreach ($v in 'spec','comp') {
         $n = @($windows | Where-Object { $_.case -eq $c -and $_.variant -eq $v }).Count
         if ($n -ne 7) { throw "Missing windows for $c $v ($n)" }
@@ -117,6 +125,7 @@ foreach ($c in $cases) {
     if (@($checks | Where-Object { $_.case -eq $c }).Count -ne 3) { throw "Missing equality check for $c" }
 }
 $windows | Export-Csv "$dir/windows.csv" -NoTypeInformation
+$stages | Export-Csv "$dir/stages.csv" -NoTypeInformation
 $allocs | Export-Csv "$dir/allocations.csv" -NoTypeInformation
 $peaks | Export-Csv "$dir/peaks.csv" -NoTypeInformation
 $hashes | Export-Csv "$dir/hashes.csv" -NoTypeInformation

@@ -7,6 +7,7 @@ namespace gpt_bench
 //   check,<case>,<what>,<value>
 //   window,<case>,<variant>,<phase>,<index>,<updates>,<ns>
 //   alloc,<case>,<variant>,<allocs>,<bytes>
+//   stage,<case>,<phase>,<nodes>,<allocs>,<bytes>
 //   peak,<case>,<variant>,<rss_bytes_after_setup>,<peak_rss_bytes_after_updates>
 // Modes by argument: none times both variants in one process, windows alternating which goes first;
 // "peak spec" or "peak comp" runs only that variant, so the process peak belongs to it alone.
@@ -96,16 +97,28 @@ fn check(c: Case, g: bloodtorch.GPT, p0: Vec<f32>, x: [u64], y: [u64]) needs { s
     let s = start_spec(g,p0)
     let k = start_comp(g,p0)?
     let want = bloodtorch.gradient(g,s.p,x,y,c.time)
+    let a0 = std.perf.heap_allocs()
+    let b0 = std.perf.heap_bytes()
     let t = bloodtorch.GradTape.new(true)
     let loss = k.m.loss(mut t,k.ps,x,y,c.time)?
     let lv = t.value(k.ps,loss).values()[0]
+    let a1 = std.perf.heap_allocs()
+    let b1 = std.perf.heap_bytes()
     t.backward(mut k.ps,loss)?
+    let a2 = std.perf.heap_allocs()
+    let b2 = std.perf.heap_bytes()
     // The specialized gradient as a parameter set gives the same names, so each parameter is compared on its own scale.
     let named = bloodtorch.GptTape.new(g,want.values)?
     let grad: f64 = 0.0
     for id in k.ps.ids() { grad = std.f64.max(grad,max_ratio(k.ps.grad(id).values(),named.1.value(id).values())) }
     let _ = s.opt.update(mut s.p,want.values,RATE)
+    let a3 = std.perf.heap_allocs()
+    let b3 = std.perf.heap_bytes()
     let _ = k.opt.step(mut k.ps)?
+    let a4 = std.perf.heap_allocs()
+    let b4 = std.perf.heap_bytes()
+    let nodes = t.ops()
+    std.sys.Stdio.write_out("stage,${c.name},forward,$nodes,${a1-a0},${b1-b0}\nstage,${c.name},backward,$nodes,${a2-a1},${b2-b1}\nstage,${c.name},optimizer,$nodes,${a4-a3},${b4-b3}\n")?
     let weights = max_ratio(k.m.values_flat(k.ps)?,s.p)
     let loss_diff = std.f32.abs(lv-want.loss)
     std.sys.Stdio.write_out("check,${c.name},loss_difference,$loss_diff\n")?
