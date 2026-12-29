@@ -548,14 +548,16 @@ fn TensorView.matmul(a: TensorView, b: TensorView) -> Tensor fails { TensorError
 
 // Multithreaded variants. Each result element is computed by the same code in the same order as on one
 // thread, and only the split of the results over workers differs, so every worker count gives the same bits.
-// Below PARALLEL_MIN units of work, or with fewer than 2 workers, the call runs on one thread.
+// Below OP_PARALLEL_MIN units of work, or with fewer than 2 workers, the call runs on one thread.
 // The unit is one result element for add, sub, mul and div, one multiply-add for matmul and one input
 // element for sum, mean and max.
-const PARALLEL_MIN: u64 = 65536
+priv const OP_PARALLEL_MIN: u64 = 65536
 
 // Length of each chunk of `total` results over `workers`, a multiple of `unit`.
 priv fn op_chunk(total: u64, workers: u64, unit: u64) -> u64 {
-    let each = (total+workers-1)/workers
+    // More workers than results make no chunk smaller, and total+workers could overflow.
+    let w = if workers > total { total } else { workers }
+    let each = (total+w-1)/w
     (each+unit-1)/unit*unit
 }
 
@@ -568,7 +570,7 @@ priv fn op_binary_parallel(a: TensorView, b: TensorView, op: Arith, workers: u64
     let x = p.0
     let y = p.1
     let o = out.values_mut()
-    if workers < 2 || l.len() < PARALLEL_MIN {
+    if workers < 2 || l.len() < OP_PARALLEL_MIN {
         op_fill(mut o,0,x,y,l.dims,op)
     } else {
         let chunk = op_chunk(l.len(),workers,64)
@@ -593,7 +595,7 @@ priv fn op_reduce_parallel(v: TensorView, axes: [u64], keep: bool, fold: Fold, w
     let pl = p.pl
     let kept = p.kept
     let group = p.group
-    if workers < 2 || o.len() < 2 || o.len()*group < PARALLEL_MIN {
+    if workers < 2 || o.len() < 2 || o.len()*group < OP_PARALLEL_MIN {
         op_fill_reduced(mut o,0,src,pl,kept,group,fold)
     } else {
         let chunk = op_chunk(o.len(),workers,if op_leading(pl,kept) { 64 } else { 4 })
@@ -612,7 +614,7 @@ fn TensorView.matmul_parallel(a: TensorView, b: TensorView, workers: u64) -> Ten
     let k = a.layout.dims[a.layout.rank-1]
     if l.len() == 0 || k == 0 { return out }
     let o = out.values_mut()
-    if workers < 2 || l.len()*k < PARALLEL_MIN {
+    if workers < 2 || l.len()*k < OP_PARALLEL_MIN {
         op_product_rows(mut o,0,a,b,l)
     } else {
         let n = l.dims[l.rank-1]

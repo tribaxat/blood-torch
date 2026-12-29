@@ -754,7 +754,7 @@ test "sums over a contiguous last axis add each run in order, however many runs 
 }
 
 // Multithreaded variants. The bits must equal those of the single-thread operator for every worker count,
-// with shapes on both sides of PARALLEL_MIN, odd chunk boundaries and every operand layout.
+// with shapes on both sides of OP_PARALLEL_MIN, odd chunk boundaries and every operand layout.
 priv fn ot_bits(a: Tensor, b: Tensor) {
     assert a.layout().shape() == b.layout().shape()
     let x = a.values()
@@ -777,7 +777,7 @@ priv fn ot_bits_reduce(v: TensorView, axes: [u64], w: u64) needs { std.tasks.Tas
 
 test "parallel elementwise operators give the single-thread bits for every worker count" {
     provide { std.tasks.PoolTasks } {
-        for w in [0u64,1,2,3,8,64] {
+        for w in [0u64,1,2,3,8,64,18446744073709551615] {
             // Above the threshold, with a row of 300 so chunks start and end inside a row.
             let a = ot_fill_inexact([301,300],0)?
             let b = ot_fill([301,300],1)?
@@ -804,7 +804,7 @@ test "parallel elementwise operators give the single-thread bits for every worke
 
 test "parallel reductions give the single-thread bits for every worker count" {
     provide { std.tasks.PoolTasks } {
-        for w in [0u64,1,2,3,8,64] {
+        for w in [0u64,1,2,3,8,64,18446744073709551615] {
             // Each axis subset of a matrix above the threshold: runs along the last axis, and blocks of 64 columns.
             let a = ot_cancel(301,300)?
             ot_bits_reduce(a.view(),[0],w)?
@@ -826,7 +826,7 @@ test "parallel reductions give the single-thread bits for every worker count" {
             ot_bits_reduce(t,[1],w)?
             ot_bits_reduce(t,[2],w)?
             ot_bits_reduce(t,[0,2],w)?
-            ot_bits_reduce(b.view().slice(2,3,800)?.slice(0,1,6)?,[1],w)?
+            ot_bits_reduce(b.view().slice(2,3,800)?,[1],w)?
             ot_bits_reduce(ot_fill_inexact([200,300],3)?.view().broadcast([2,200,300])?,[0,2],w)?
             // Below the threshold, rank 0 and empty results.
             ot_bits_reduce(ot_fill([5,7],1)?.view(),[1],w)?
@@ -840,7 +840,7 @@ test "parallel reductions give the single-thread bits for every worker count" {
 
 test "parallel matmul gives the single-thread bits for every worker count and layout" {
     provide { std.tasks.PoolTasks } {
-        for w in [0u64,1,2,3,8,64] {
+        for w in [0u64,1,2,3,8,64,18446744073709551615] {
             // Contiguous, above the threshold: the dot path and the scratch free axpy path.
             let a = ot_fill_inexact([67,129],0)?
             let b = ot_fill_inexact([129,61],1)?
