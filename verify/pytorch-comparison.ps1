@@ -34,16 +34,30 @@ function Assert-Alone {
     if (Get-Process -Name $names -ErrorAction SilentlyContinue) { throw "Competing bloodtorch process: $((Get-Process -Name $names -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Id)" }) -join ", ")" }
 }
 # Busy means CPU load of 25% or more in any of four samples 250 ms apart, or GPU utilization of 40% or more.
+# The process this run started last can leave a few seconds of load behind (a compiled PyTorch case most of
+# all), so a busy set of samples is taken again every 2 s for up to 30 s. The run stops only if none is quiet.
 function Get-CpuLoad { @(1..4 | ForEach-Object { Start-Sleep -Milliseconds 250; [int](Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average }) }
+function Get-GpuLoad { @(1..4 | ForEach-Object { Start-Sleep -Milliseconds 250; [int](& nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits) }) }
+$script:idleRetries = 0
+function Wait-Quiet([scriptblock]$Sample, [int]$Limit) {
+    $deadline = [datetime]::UtcNow.AddSeconds(30)
+    $load = & $Sample
+    while (($load | Measure-Object -Maximum).Maximum -ge $Limit -and [datetime]::UtcNow -lt $deadline) {
+        $script:idleRetries++
+        Start-Sleep -Seconds 2
+        $load = & $Sample
+    }
+    $load
+}
 function Assert-Idle([bool]$Gpu) {
     Assert-Alone
-    $cpu = Get-CpuLoad
+    $cpu = Wait-Quiet { Get-CpuLoad } 25
     if (($cpu | Measure-Object -Maximum).Maximum -ge 25) {
-        if ($Smoke) { Write-Warning "The CPU is busy (load $($cpu -join ',')%). A smoke run goes on; a measured run would stop." } else { throw "The CPU is busy (load $($cpu -join ',')%). Run this benchmark alone." }
+        if ($Smoke) { Write-Warning "The CPU is busy (load $($cpu -join ',')%). A smoke run goes on; a measured run would stop." } else { throw "The CPU is busy (load $($cpu -join ',')%) for 30 s. Run this benchmark alone." }
     }
     if ($Gpu) {
-        $load = @(1..4 | ForEach-Object { Start-Sleep -Milliseconds 250; [int](& nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits) })
-        if (($load | Measure-Object -Maximum).Maximum -ge 40) { throw "The GPU is busy (utilization $($load -join ',')%). Run this benchmark alone." }
+        $load = Wait-Quiet { Get-GpuLoad } 40
+        if (($load | Measure-Object -Maximum).Maximum -ge 40) { throw "The GPU is busy (utilization $($load -join ',')%) for 30 s. Run this benchmark alone." }
     }
 }
 $haveCuda = !$NoCuda
@@ -293,6 +307,7 @@ $meta.run_seconds = [math]::Round($watch.Elapsed.TotalSeconds,1)
 $meta.cpu_load_percent_after = Get-CpuLoad
 if ($haveCuda) { $meta.gpu_after = ((& nvidia-smi --query-gpu=memory.used,clocks.sm,power.draw,temperature.gpu --format=csv,noheader) -join ';') }
 $meta.finished_utc = [datetime]::UtcNow.ToString('o')
+$meta.idle_guard_retries = $script:idleRetries
 
 # Every job has the planned windows from each side: warmup plus sample windows per variant and round.
 $planned = $meta.warmup_windows + $meta.sample_windows
