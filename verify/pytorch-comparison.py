@@ -1,0 +1,348 @@
+"""Optional PyTorch side of the BloodTorch comparison (docs/pytorch-comparison.md).
+
+Run by verify/pytorch-comparison.ps1, one case per process:
+    python -B pytorch-comparison.py <check|time> <fixture dir> <out dir> <case> <1|all> <full|smoke>
+    python -B pytorch-comparison.py versions
+The cases and the fixtures are those of verify/pytorch-comparison.blood.txt (CPU) and
+verify/pytorch-comparison-cuda.blood.txt (cases named cuda_<small|large>_<name>). "check" reads the
+files the BloodTorch side wrote to <out dir> and compares them before any timing. "time" checks, then
+prints windows. Output lines, one each:
+    info,<case>,<name>,<value>
+    check,<case>,<what>,<value>,<bound>,<pass|fail>
+    unavailable,<case>,<variant>,<reason>
+    window,<case>,<variant>,<phase>,<index>,<reps>,<ns>
+Python and PyTorch are optional tools: no required check depends on this file. NumPy is not needed.
+"""
+import math
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+import torch
+from torch.nn import functional as F
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from python_gpu import GPT  # the byte GPT of matched.py: rotary, tied head, LayerNorm, exact GELU
+
+BATCHES = 4
+RATE = 0.003
+# name -> (layers, width, rows, time, reps), as gcases() in the BloodTorch program.
+GPT_CASES = {
+    "gpt_l2w64_r16_c32": (2, 64, 16, 32, 10),
+    "gpt_l2w64_r16_c128": (2, 64, 16, 128, 3),
+    "gpt_l2w64_r4_c512": (2, 64, 4, 512, 2),
+    "gpt_l4w128_r8_c128": (4, 128, 8, 128, 2),
+}
+failed = False
+
+
+def clean(text):
+    """One line without local paths: the reason an environment cannot do something."""
+    text = re.sub(r"[A-Za-z]:[\\/][^\s'\"]*", "<path>", " ".join(str(text).split()))
+    return text[:300]
+
+
+def emit(*fields):
+    print(",".join(str(f) for f in fields), flush=True)
+
+
+def load(path, shape):
+    t = torch.frombuffer(bytearray(Path(path).read_bytes()), dtype=torch.float32)
+    if t.numel() != math.prod(shape):
+        raise ValueError(f"{path}: {t.numel()} values, expected {math.prod(shape)}")
+    return t.view(shape)
+
+
+def load_flat(path):
+    return torch.frombuffer(bytearray(Path(path).read_bytes()), dtype=torch.float32)
+
+
+def load_u32(path, n):
+    t = torch.frombuffer(bytearray(Path(path).read_bytes()), dtype=torch.int32)
+    if t.numel() != n:
+        raise ValueError(f"{path}: {t.numel()} values, expected {n}")
+    return t.to(torch.int64)
+
+
+def compare(case, what, ours, theirs, bound, relative):
+    """max|a-b| against `bound`, times max|b| when `relative`. A zero bound means bit-equal values."""
+    global failed
+    ours = ours.detach().cpu().flatten()
+    if ours.numel() != theirs.numel():
+        emit("check", case, what, "shape", 0, "fail")
+        failed = True
+        return
+    diff = (ours - theirs).abs().max().item() if ours.numel() else 0.0
+    scale = theirs.abs().max().item() if relative else 1.0
+    ok = bool(diff <= bound * scale) and math.isfinite(diff)
+    emit("check", case, what, f"{diff:.9g}", f"{bound * scale:.9g}", "pass" if ok else "fail")
+    failed = failed or not ok
+
+
+# ---------------------------------------------------------------- operators
+
+def op_setup(directory, name):
+    kind, variant, g = name.split("_")
+    large = g == "l"
+    r, c = (4096, 2048) if large else (256, 1024)
+    reps = 5 if large else 200
+    if kind in ("add", "mul"):
+        x = load(f"{directory}/x_{g}.f32", (r, c))
+        shapes = {"contiguous": ("y", (r, c)), "row": ("row", (1, c)), "column": ("col", (r, 1))}
+        file, shape = shapes[variant]
+        y = load(f"{directory}/{file}_{g}.f32", shape)
+        return (lambda: x + y) if kind == "add" else (lambda: x * y), reps, 0.0
+    if kind == "sum":
+        x = load(f"{directory}/x_{g}.f32", (r, c))
+        axis = {"axis0": 0, "axis1": 1}[variant]
+        return (lambda: x.sum(axis)), reps, 0.0
+    if kind == "matmul":
+        m, k = (512, 1024) if large else (128, 256)
+        n = m
+        ta, tb = variant in ("tn", "tt"), variant in ("nt", "tt")
+        a = load(f"{directory}/mm_{'at' if ta else 'a'}_{g}.f32", (k, m) if ta else (m, k))
+        b = load(f"{directory}/mm_{'bt' if tb else 'b'}_{g}.f32", (n, k) if tb else (k, n))
+        # The transposed views are made inside the call, as the BloodTorch side does.
+        return (lambda: (a.t() if ta else a) @ (b.t() if tb else b)), (2 if large else 100), 0.0
+    raise ValueError(f"unknown case {name}")
+
+
+def run_op(mode, directory, out, name, smoke):
+    fn, reps, _ = op_setup(directory, name)
+    raw = load_flat(f"{out}/{name}.result.f32")
+    # Every operator case is exact: the fixtures are multiples of 1/4 and no partial sum leaves 2**24 ulps.
+    compare(name, "result_vs_bloodtorch", fn(), raw, 0.0, False)
+    if mode == "time" and not failed:
+        timed(name, "library", fn, reps, smoke, lambda: None)
+
+
+def timed(case, variant, fn, reps, smoke, sync):
+    warm, wins = (1, 2) if smoke else (2, 5)
+    reps = 1 if smoke else reps
+    for i in range(warm + wins):
+        window(case, variant, "warmup" if i < warm else "sample", i, fn, reps, sync)
+
+
+def window(case, variant, phase, index, fn, reps, sync):
+    sync()
+    t0 = time.perf_counter_ns()
+    for _ in range(reps):
+        fn()
+    sync()
+    emit("window", case, variant, phase, index, reps, time.perf_counter_ns() - t0)
+
+
+# ---------------------------------------------------------------- GPT
+
+class Trainer:
+    """One AdamW training update of the byte GPT: forward, loss, backward, clipping at 1, AdamW."""
+
+    def __init__(self, shape, flat, compiled):
+        layers, width = shape
+        self.model = GPT(layers, width)
+        self.flat = flat
+        self.run = torch.compile(self.model) if compiled else self.model
+        self.reset()
+
+    def reset(self):
+        offset = 0
+        with torch.no_grad():
+            for p in self.model.parameters():
+                p.copy_(self.flat[offset:offset + p.numel()].view_as(p))
+                offset += p.numel()
+        if offset != self.flat.numel():
+            raise ValueError("weight count mismatch")
+        self.opt = torch.optim.AdamW(self.model.parameters(), lr=RATE, betas=(0.9, 0.95), weight_decay=0.05, eps=1e-8)
+
+    def update(self, x, y):
+        self.opt.zero_grad(set_to_none=True)
+        loss = F.cross_entropy(self.run(x).flatten(0, 1), y.flatten())
+        loss.backward()
+        norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
+        self.opt.step()
+        return loss, norm
+
+    def gradients(self, x, y):
+        """The loss, the global norm before clipping and each parameter's gradient, before any update."""
+        self.opt.zero_grad(set_to_none=True)
+        loss = F.cross_entropy(self.run(x).flatten(0, 1), y.flatten())
+        loss.backward()
+        grads = [p.grad.detach().clone() for p in self.model.parameters()]
+        self.opt.zero_grad(set_to_none=True)
+        return loss.item(), grads
+
+
+def check_gpt(case, variant, tr, out, x, y):
+    """Loss and gradients of update 0, its norm, and the loss of update 1, against both BloodTorch trainers."""
+    global failed
+    loss0, grads = tr.gradients(x[0], y[0])
+    loss, norm = tr.update(x[0], y[0])
+    loss1 = tr.update(x[1], y[1])[0].item()
+    for ours in ("composed", "specialized"):
+        tag = "comp" if ours == "composed" else "specialized"
+        scalars = load(f"{out}/{case}.{tag}.scalars.f32", (3,))
+        flat = load_flat(f"{out}/{case}.{tag}.grad.f32")
+        name = f"{variant}_vs_{ours}"
+        mine = torch.tensor([loss0])
+        compare(case, f"{name}.loss0", mine, scalars[0:1], 1e-4, False)
+        compare(case, f"{name}.norm", norm.reshape(1), scalars[1:2], 1e-4, True)
+        compare(case, f"{name}.loss1", torch.tensor([loss1]), scalars[2:3], 1e-3, False)
+        offset = 0
+        worst = 0.0
+        for g in grads:
+            ref = flat[offset:offset + g.numel()]
+            offset += g.numel()
+            worst = max(worst, (g.flatten() - ref).abs().max().item() / max(ref.abs().max().item(), 1e-30))
+        ok = offset == flat.numel() and worst <= 1e-4
+        emit("check", case, f"{name}.gradient_per_parameter_max_ratio", f"{worst:.9g}", "0.0001", "pass" if ok else "fail")
+        failed = failed or not ok
+    tr.reset()
+
+
+def run_gpt(mode, directory, out, case, threads, smoke):
+    layers, width, rows, t, reps = GPT_CASES[case]
+    n = rows * t
+    g = GPT(layers, width)
+    flat = load_flat(f"{directory}/{case}.weights.f32")
+    if flat.numel() != sum(p.numel() for p in g.parameters()):
+        raise ValueError("weight count mismatch")
+    x = load_u32(f"{directory}/{case}.ids.u32", n * BATCHES).view(BATCHES, rows, t)
+    y = load_u32(f"{directory}/{case}.targets.u32", n * BATCHES).view(BATCHES, rows, t)
+    trainers = {}
+    for variant in ("eager", "compiled"):
+        try:
+            started = time.perf_counter()
+            tr = Trainer((layers, width), flat, variant == "compiled")
+            check_gpt(case, variant, tr, out, x, y)
+            if variant == "compiled":
+                emit("info", case, "compile_and_check_seconds", f"{time.perf_counter() - started:.1f}")
+            trainers[variant] = tr
+        except Exception as error:  # compilation needs a compiler and may be missing here
+            if variant == "eager":
+                raise
+            emit("unavailable", case, variant, f"{type(error).__name__}: {clean(error)}")
+    if mode != "time" or failed:
+        return
+    for tr in trainers.values():
+        tr.reset()
+    warm, wins = (1, 2) if smoke else (2, 5)
+    reps = 1 if smoke else reps
+    names = list(trainers)
+    for i in range(warm + wins):
+        order = names if i % 2 == 0 else names[::-1]
+        for variant in order:
+            tr = trainers[variant]
+            count = [0]
+
+            def step():
+                b = (i * reps + count[0]) % BATCHES
+                count[0] += 1
+                tr.update(x[b], y[b])
+
+            window(case, variant, "warmup" if i < warm else "sample", i, step, reps, lambda: None)
+
+
+# ---------------------------------------------------------------- CUDA
+
+def run_cuda(mode, directory, out, case, smoke):
+    _, geometry, name = case.split("_", 2)
+    b_rows, inner, cols = (64, 128, 128) if geometry == "small" else (512, 1024, 512)
+    large = geometry == "large"
+    xh = load(f"{directory}/cu_x_{geometry}.f32", (b_rows, inner))
+    wh = load(f"{directory}/cu_w_{geometry}.f32", (inner, cols))
+    bh = load(f"{directory}/cu_b_{geometry}.f32", (cols,))
+    dx, dw, db = xh.cuda(), wh.cuda(), bh.cuda()
+    dz = dx @ dw + db
+    tag = f"{geometry}_{name}"
+    sync = torch.cuda.synchronize
+    sync()
+    if name in ("add_bcast", "mul", "sum_axis0", "matmul"):
+        fn = {"add_bcast": lambda: dz + db, "mul": lambda: dz * dz, "sum_axis0": lambda: dz.sum(0), "matmul": lambda: dx @ dw}[name]
+        reps = (10 if large else 200)
+        raw = load_flat(f"{out}/{tag}.result.f32")
+        # Add, multiply and the product are one correctly rounded operation per element or an exact
+        # integer sum, so they are bit-equal. A column sum of the large model may leave the exact
+        # range of FP32, so it gets a bound of 1e-6 of the largest value.
+        bound = 1e-6 if name == "sum_axis0" else 0.0
+        compare(case, "result_vs_bloodtorch", fn(), raw, bound, name == "sum_axis0")
+    else:
+        w = wh.cuda().requires_grad_()
+        b = bh.cuda().requires_grad_()
+        loss = ((dx @ w + b) ** 2).sum()
+        ref = load(f"{out}/{tag}.loss.f32", (1,))
+        compare(case, "loss_vs_bloodtorch", loss.detach().reshape(1), ref, 1e-5, True)
+        if name == "backward":
+            loss.backward(retain_graph=True)
+            for label, grad in (("grad_w", w.grad), ("grad_b", b.grad)):
+                raw = load_flat(f"{out}/{tag}.{label}.f32")
+                compare(case, f"{label}_vs_bloodtorch", grad, raw, 1e-4, True)
+            w.grad = None
+            b.grad = None
+
+            def fn():
+                loss.backward(retain_graph=True)
+                w.grad.cpu(), b.grad.cpu()
+                w.grad = None
+                b.grad = None
+            reps = 3 if large else 50
+        else:
+            def fn():
+                w2 = wh.cuda().requires_grad_()
+                b2 = bh.cuda().requires_grad_()
+                ((xh.cuda() @ w2 + b2) ** 2).sum()
+            reps = 3 if large else 100
+    emit("info", case, "device", torch.cuda.get_device_name(0))
+    if mode == "time" and not failed:
+        timed(case, "library", fn, reps, smoke, sync)
+
+
+def versions():
+    emit("info", "env", "python", sys.version.split()[0])
+    emit("info", "env", "torch", torch.__version__)
+    emit("info", "env", "torch_cuda", torch.version.cuda)
+    emit("info", "env", "cuda_available", torch.cuda.is_available())
+    if torch.cuda.is_available():
+        emit("info", "env", "cudnn", torch.backends.cudnn.version())
+        emit("info", "env", "device", torch.cuda.get_device_name(0))
+    emit("info", "env", "default_threads", torch.get_num_threads())
+    emit("info", "env", "mkl", torch.backends.mkl.is_available())
+    emit("info", "env", "openmp", torch.backends.openmp.is_available())
+    emit("info", "env", "matmul_precision", torch.get_float32_matmul_precision())
+    emit("info", "env", "tf32_matmul", torch.backends.cuda.matmul.allow_tf32)
+    try:
+        import triton
+        emit("info", "env", "triton", triton.__version__)
+    except Exception as error:
+        emit("info", "env", "triton", "unavailable: " + clean(error))
+
+
+def main():
+    if sys.argv[1:] == ["versions"]:
+        versions()
+        return 0
+    if len(sys.argv) != 7 or sys.argv[1] not in ("check", "time") or sys.argv[5] not in ("1", "all") or sys.argv[6] not in ("full", "smoke"):
+        print(__doc__, file=sys.stderr)
+        return 2
+    mode, directory, out, case, threads, scale = sys.argv[1:]
+    smoke = scale == "smoke"
+    torch.set_float32_matmul_precision("highest")
+    if threads == "1" and not case.startswith("cuda_"):
+        torch.set_num_threads(1)
+        try:
+            torch.set_num_interop_threads(1)
+        except RuntimeError:
+            pass
+    emit("info", case, "threads", torch.get_num_threads())
+    if case.startswith("cuda_"):
+        run_cuda(mode, directory, out, case, smoke)
+    elif case in GPT_CASES:
+        run_gpt(mode, directory, out, case, threads, smoke)
+    else:
+        run_op(mode, directory, out, case, smoke)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

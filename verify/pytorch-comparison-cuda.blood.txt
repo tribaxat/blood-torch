@@ -1,0 +1,183 @@
+namespace pytorch_cmp_cuda
+
+// The BloodTorch side of the PyTorch comparison on the CUDA device (docs/pytorch-comparison.md).
+// Run by verify/pytorch-comparison.ps1, which copies this file to app/main.blood next to the
+// library with the gpu/ sources, as verify/cuda-tensors-benchmark.ps1 does. Arguments, all required:
+//   check <dir> <out> <geometry> <case> <full|smoke>   run the case once, write results to <out>
+//   time <dir> <out> <geometry> <case> <full|smoke>    the same, then print timing windows
+// geometry: small (B 64, K 128, N 128) or large (B 512, K 1024, N 512). The fixtures are those of
+// verify/pytorch-comparison.blood.txt: cu_x_<geometry> (B by K), cu_w_<geometry> (K by N) and
+// cu_b_<geometry> (N). Cases, on the model z = x*w + b, loss = sum(z*z):
+//   add_bcast   dz + db on resident tensors, result freed in the window
+//   mul         dz * dz, the same
+//   sum_axis0   sum of dz over the first axis, the same
+//   matmul      dx * dw, the same
+//   forward     copy w, b and x to the device, record the loss, release the tape
+//   backward    backward on an already recorded tape, then read the gradients of w and b back
+// Output lines: info,<name>,<value> and window,<geometry>_<case>,library,<phase>,<index>,<reps>,<ns>.
+// Boundaries as in verify/cuda-tensors-benchmark.blood.txt: Cuda.sync(0) with its status checked
+// before the clock starts and before it stops. Every device call also waits for its own kernel.
+
+fn save(path: str, v: [f32]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(v.len()*4)
+    for x in v { b.push_u32_le(x.to_bits()) }
+    std.sys.Fs.write(path,std.bytes.Bytes.into_vec(move b))?
+}
+
+fn load(dir: str, name: str, shape: [u64]) -> bloodtorch.Tensor needs { std.sys.Fs } fails { bloodtorch.TensorError, std.sys.IoError, std.Malformed } {
+    let n: u64 = 1
+    for s in shape { n = n*s }
+    let bytes = std.sys.Fs.read("$dir/$name.f32")?
+    if bytes.len() != n*4 { fail std.Malformed { at: bytes.len() } }
+    let r = std.bytes.Reader.new(bytes.view_of())
+    let data = Vec.with_capacity<f32>(n)
+    for i in 0..n { data.push(std.f32.from_bits(r.u32_le() ?? 0x7fc00000)) }
+    bloodtorch.Tensor.from_vec(move data,shape)?
+}
+
+struct Rig {
+    x: bloodtorch.Tensor, w: bloodtorch.Tensor, b: bloodtorch.Tensor,
+    dx: bloodtorch.CudaTensor, dw: bloodtorch.CudaTensor, db: bloodtorch.CudaTensor, dz: bloodtorch.CudaTensor,
+    dev: bloodtorch.ParamSet, dids: Vec<bloodtorch.ParamId>, dtape: bloodtorch.CudaTape, droot: bloodtorch.Var, seed: bloodtorch.Tensor
+}
+
+fn dev_forward(mut c: bloodtorch.CudaContext, mut t: bloodtorch.CudaTape, ps: bloodtorch.ParamSet, ids: Vec<bloodtorch.ParamId>, x: bloodtorch.Tensor) -> bloodtorch.Var
+    needs { bloodtorch.Cuda } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError } {
+    let vw = bloodtorch.CudaTape.param(mut c,mut t,ps,ids[0])?
+    let vb = bloodtorch.CudaTape.param(mut c,mut t,ps,ids[1])?
+    let vx = bloodtorch.CudaTape.input(mut c,mut t,x.view())?
+    let y = bloodtorch.CudaTape.matmul(mut c,mut t,vx,vw)?
+    let z = bloodtorch.CudaTape.binary(mut c,mut t,y,vb,.Add)?
+    let q = bloodtorch.CudaTape.binary(mut c,mut t,z,z,.Mul)?
+    bloodtorch.CudaTape.reduce(mut c,mut t,q,[0,1],false,.Sum)?
+}
+
+fn setup(mut c: bloodtorch.CudaContext, dir: str, geometry: str) -> Rig
+    needs { bloodtorch.Cuda, std.sys.Fs } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError, std.sys.IoError, std.Malformed } {
+    let rows: u64 = if geometry == "small" { 64 } else { 512 }
+    let inner: u64 = if geometry == "small" { 128 } else { 1024 }
+    let cols: u64 = if geometry == "small" { 128 } else { 512 }
+    let x = load(dir,"cu_x_$geometry",[rows,inner])?
+    let w = load(dir,"cu_w_$geometry",[inner,cols])?
+    let b = load(dir,"cu_b_$geometry",[cols])?
+    let dev = bloodtorch.ParamSet.new()
+    let dids = Vec.new<bloodtorch.ParamId>()
+    dids.push(dev.add(w.clone())?)
+    dids.push(dev.add(b.clone())?)
+    let dtape = bloodtorch.CudaTape.new()
+    let droot = dev_forward(mut c,mut dtape,dev,dids,x)?
+    let dx = bloodtorch.CudaTensor.upload(mut c,x.view())?
+    let dw = bloodtorch.CudaTensor.upload(mut c,w.view())?
+    let db = bloodtorch.CudaTensor.upload(mut c,b.view())?
+    let dy = bloodtorch.CudaTensor.matmul(mut c,dx,dw)?
+    let dz = bloodtorch.CudaTensor.binary(mut c,dy,db,.Add)?
+    bloodtorch.CudaTensor.release(mut c,move dy)?
+    let seed = bloodtorch.Tensor.zeros([])?
+    seed.set([],1.0)
+    Rig { x, w, b, dx, dw, db, dz, dev, dids, dtape, droot, seed }
+}
+
+fn sync(what: str) needs { bloodtorch.Cuda, std.sys.Stdio } fails { std.Malformed } {
+    let status = bloodtorch.Cuda.sync(0)
+    if status != 0 {
+        std.sys.Stdio.eprintln("sync failed with status $status at $what")
+        fail std.Malformed { at: 0 }
+    }
+}
+
+fn case_id(name: str) -> u64 fails { std.Malformed } {
+    if name == "add_bcast" { return 0 }
+    if name == "mul" { return 1 }
+    if name == "sum_axis0" { return 2 }
+    if name == "matmul" { return 3 }
+    if name == "forward" { return 4 }
+    if name == "backward" { return 5 }
+    fail std.Malformed { at: 0 }
+}
+
+// One call of case `k`. Returns a value that depends on the result, for the sink.
+fn unit(mut c: bloodtorch.CudaContext, mut r: Rig, k: u64) -> f32
+    needs { bloodtorch.Cuda } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError } {
+    if k < 4 {
+        let d = if k == 0 { bloodtorch.CudaTensor.binary(mut c,r.dz,r.db,.Add)? } else if k == 1 { bloodtorch.CudaTensor.binary(mut c,r.dz,r.dz,.Mul)? } else if k == 2 { bloodtorch.CudaTensor.reduce(mut c,r.dz,[0],false,.Sum)? } else { bloodtorch.CudaTensor.matmul(mut c,r.dx,r.dw)? }
+        bloodtorch.CudaTensor.release(mut c,move d)?
+        return 0.0
+    }
+    if k == 4 {
+        let t = bloodtorch.CudaTape.new()
+        let root = dev_forward(mut c,mut t,r.dev,r.dids,r.x)?
+        bloodtorch.CudaTape.clear(mut c,mut t)?
+        return 0.0
+    }
+    bloodtorch.CudaTape.backward_with(mut c,r.dtape,mut r.dev,r.droot,r.seed)?
+    let v = r.dev.grad(r.dids[0]).values()[0]+r.dev.grad(r.dids[1]).values()[0]
+    r.dev.zero_grad()
+    v
+}
+
+// Writes what the case computes, for the PyTorch side to compare before any timing.
+fn check(mut c: bloodtorch.CudaContext, mut r: Rig, out: str, tag: str, k: u64) -> f32
+    needs { bloodtorch.Cuda, std.sys.Fs } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError, std.sys.IoError } {
+    if k < 4 {
+        let d = if k == 0 { bloodtorch.CudaTensor.binary(mut c,r.dz,r.db,.Add)? } else if k == 1 { bloodtorch.CudaTensor.binary(mut c,r.dz,r.dz,.Mul)? } else if k == 2 { bloodtorch.CudaTensor.reduce(mut c,r.dz,[0],false,.Sum)? } else { bloodtorch.CudaTensor.matmul(mut c,r.dx,r.dw)? }
+        let h = bloodtorch.CudaTensor.download(c,d)?
+        save("$out/$tag.result.f32",h.values())?
+        bloodtorch.CudaTensor.release(mut c,move d)?
+        return h.values()[0]
+    }
+    let loss = bloodtorch.CudaTape.download(c,r.dtape,r.droot)?.at([])
+    let one = Vec.new<f32>()
+    one.push(loss)
+    save("$out/$tag.loss.f32",one)?
+    if k == 5 {
+        bloodtorch.CudaTape.backward_with(mut c,r.dtape,mut r.dev,r.droot,r.seed)?
+        save("$out/$tag.grad_w.f32",r.dev.grad(r.dids[0]).values())?
+        save("$out/$tag.grad_b.f32",r.dev.grad(r.dids[1]).values())?
+        r.dev.zero_grad()
+    }
+    loss
+}
+
+fn window(mut c: bloodtorch.CudaContext, mut r: Rig, tag: str, k: u64, phase: str, index: u64, reps: u64) -> f32
+    needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError, std.sys.IoError, std.Malformed } {
+    let sink: f32 = 0.0
+    sync("before window")?
+    let t0 = std.perf.now_ns()
+    for i in 0..reps { sink = sink+unit(mut c,mut r,k)? }
+    sync("end of window")?
+    let ns = std.perf.now_ns()-t0
+    std.sys.Stdio.write_out("window,$tag,library,$phase,$index,$reps,$ns\n")?
+    sink
+}
+
+pub fn main() fails { std.Malformed, std.sys.IoError, bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError } {
+    provide { std.sys.Host, bloodtorch.Cuda } {
+        let args = std.os.args()
+        if args.len() != 6 || (args[0] != "check" && args[0] != "time") || (args[3] != "small" && args[3] != "large") { fail std.Malformed { at: args.len() } }
+        let geometry = args[3]
+        let name = args[4]
+        let k = case_id(name)?
+        let smoke = args[5] == "smoke"
+        let tag = "${geometry}_$name"
+        std.sys.Stdio.write_out("info,device,${bloodtorch.device_name()?}\n")?
+        let c = bloodtorch.CudaContext.open(0)?
+        let r = setup(mut c,args[1],geometry)?
+        let sink = check(mut c,mut r,args[2],tag,k)?
+        if args[0] == "time" {
+            let large = geometry == "large"
+            let reps: u64 = if smoke { 1 } else if k < 4 { if large { 10 } else { 200 } } else if k == 4 { if large { 3 } else { 100 } } else { if large { 3 } else { 50 } }
+            let warm: u64 = if smoke { 1 } else { 2 }
+            let wins: u64 = if smoke { 2 } else { 5 }
+            for i in 0..(warm+wins) { sink = sink+window(mut c,mut r,tag,k,if i < warm { "warmup" } else { "sample" },i,reps)? }
+        }
+        bloodtorch.CudaTensor.release(mut c,move r.dx)?
+        bloodtorch.CudaTensor.release(mut c,move r.dw)?
+        bloodtorch.CudaTensor.release(mut c,move r.db)?
+        bloodtorch.CudaTensor.release(mut c,move r.dz)?
+        bloodtorch.CudaTape.clear(mut c,mut r.dtape)?
+        let live = c.live()
+        bloodtorch.CudaContext.close(move c)?
+        std.sys.Stdio.write_out("sink,$sink,live_bytes_at_close,$live\n")?
+        if live != 0 { fail std.Malformed { at: live } }
+    }
+}
