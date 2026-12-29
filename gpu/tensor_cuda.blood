@@ -23,7 +23,8 @@ enum CudaError {
 
 struct CudaContext {
     priv index: u64, priv blas: u64, priv module: u64, priv params: u64,
-    priv add: u64, priv mul: u64, priv sum: u64, priv live: u64, priv limit: u64,
+    priv add: u64, priv mul: u64, priv sum: u64, priv loss: u64, priv sum_blocks: u64 = 0, priv loss_hits: u64 = 0,
+    priv live: u64, priv limit: u64,
     priv hits: [u64; 4],
     // Freed device blocks kept for reuse: slot i holds pointer cptr[i] of cbytes[i] bytes, 0 when empty.
     priv cptr: Vec<u64>, priv cbytes: Vec<u64>, priv held: u64, priv cursor: u64,
@@ -46,10 +47,14 @@ priv fn cuda_ok(code: i32, call: CudaCall) fails { CudaError } {
     if code != 0 { fail CudaError.Driver { call, status: code } }
 }
 
+// Keep exactly 1024 lane sums and the original tree, independent of the input size.
+priv const CUDA_LOSS_BLOCKS: u64 = 16
+priv const CUDA_LOSS_THREADS: u64 = 1024/CUDA_LOSS_BLOCKS
+
 // Parameter block of the kernels, in bytes: 0 out, 8 a, 16 b (pointers),
 // 24 count, 28 rank, 32 dims, 64 a steps, 96 b steps, 128 a offset,
 // 132 b offset, 136 reduced rank, 140 group, 144 reduced dims, 176 reduced steps,
-// 208 threads per block of the sum.
+// 208 threads per block of the sum, 212 completed blocks (zeroed with the parameter upload).
 priv fn cuda_entry(name: str, k: Kernel) -> str {
     let n = k.regs+1
     ".visible .entry $name() {\n.reg .u32 %r<$n>;\n.reg .u64 %d<$n>;\n.reg .f32 %f<$n>;\n.reg .f64 %e<$n>;\n.reg .pred %p<$n>;\n${k.body}ret;\n}\n"
@@ -110,11 +115,44 @@ priv fn cuda_binary(name: str, op: str) -> str {
     cuda_entry(name,k)
 }
 
-// One block per result, with `nt` threads (a power of two from 32 to 1024, at
-// most the group). Thread t adds the reduced elements t, t+nt, ... in FP64
-// from -0.0, then the nt partial sums are added in a fixed tree and rounded once. The order differs from the CPU walk, so the result is
-// within the FP64 summation bound, not bit-identical. Same answer on every run.
-priv fn cuda_sum(name: str) -> str {
+// Publish one partial per lane. The last block finishes the tree without a grid-wide wait.
+// Each block's stores precede its leader's release. Acquiring the last ticket and sharing
+// it through the barrier makes all 1024 partials visible to the finishing block.
+priv fn cuda_merge_partials(mut k: Kernel, pb: str, i: str, t: str, base: str, acc: str) {
+    let parts = k.emit("d","mov.u64","cuda_parts")
+    let lane = k.emit("r","mad.lo.u32","$i, $CUDA_LOSS_THREADS, $t")
+    let dest = k.emit("d","mad.wide.u32","$lane, 8, $parts")
+    k.line("st.global.cg.f64 [$dest], $acc")
+    k.line("bar.sync 0")
+    let other = k.emit("p","setp.ne.u32","$t, 0")
+    k.line("@$other bra WAIT")
+    let ticket = k.emit("r","atom.acq_rel.gpu.global.add.u32","[$pb+212], 1")
+    // The final block's shared partials use only the first 512 bytes.
+    k.line("st.shared.u32 [$base+8188], $ticket")
+    k.body.push("WAIT:\n")
+    k.line("bar.sync 0")
+    let rank = k.emit("r","ld.shared.u32","[$base+8188]")
+    let early = k.emit("p","setp.ne.u32","$rank, ${CUDA_LOSS_BLOCKS-1}")
+    k.line("@$early ret")
+    // Generate additions at the original offsets 512, 256, 128, 64. The ordinary
+    // shared tree below continues at 32. Reassociation could change an exact zero.
+    let begin = k.emit("d","mad.wide.u32","$t, 8, $parts")
+    let sums = Vec.new<str>()
+    for j in 0..CUDA_LOSS_BLOCKS {
+        sums.push(k.emit("e","ld.global.cg.f64","[$begin+${j*CUDA_LOSS_THREADS*8}]"))
+    }
+    let width = CUDA_LOSS_BLOCKS/2
+    while width > 0 {
+        for j in 0..width { k.line("add.rn.f64 ${sums[j]}, ${sums[j]}, ${sums[j+width]}") }
+        width = width/2
+    }
+    k.line("mov.f64 $acc, ${sums[0]}")
+    k.line("mov.u32 $i, 0")
+}
+
+// The general kernel walks arbitrary strides with one block per output. For one large
+// contiguous group the same lane sums run across 16 blocks and a direct offset replaces the walk.
+priv fn cuda_sum(name: str, multi: bool) -> str {
     let k = Kernel {}
     let pb = k.emit("d","mov.u64","cuda_pb")
     let i = k.emit("r","mov.u32","%ctaid.x")
@@ -124,25 +162,33 @@ priv fn cuda_sum(name: str) -> str {
     let rr = k.emit("r","ld.global.u32","[$pb+136]")
     let group = k.emit("r","ld.global.u32","[$pb+140]")
     let nt = k.emit("r","ld.global.u32","[$pb+208]")
-    let rem = k.emit("r","mov.u32",i)
-    cuda_walk(mut k,pb,rank,32,rem,[64],[oa.clone()],"0")
+    if !multi {
+        let rem = k.emit("r","mov.u32",i)
+        cuda_walk(mut k,pb,rank,32,rem,[64],[oa.clone()],"0")
+    }
     let pa = k.emit("d","ld.global.u64","[$pb+8]")
     let acc = k.emit("e","mov.f64","0d8000000000000000")
-    let q = k.emit("r","mov.u32",t)
+    let q = if multi { k.emit("r","mad.lo.u32","$i, $nt, $t") } else { k.emit("r","mov.u32",t) }
+    let step = if multi { k.emit("r","mul.lo.u32","$nt, $CUDA_LOSS_BLOCKS") } else { nt.clone() }
     k.body.push("Q:\n")
     let fin = k.emit("p","setp.ge.u32","$q, $group")
     k.line("@$fin bra QE")
-    let rem2 = k.emit("r","mov.u32",q)
     let o2 = k.emit("r","mov.u32",oa)
-    cuda_walk(mut k,pb,rr,144,rem2,[176],[o2.clone()],"1")
+    if multi {
+        k.line("add.u32 $o2, $o2, $q")
+    } else {
+        let rem2 = k.emit("r","mov.u32",q)
+        cuda_walk(mut k,pb,rr,144,rem2,[176],[o2.clone()],"1")
+    }
     let a = k.emit("d","mad.wide.u32","$o2, 4, $pa")
     let x = k.emit("f","ld.global.f32","[$a]")
     let xe = k.emit("e","cvt.f64.f32",x)
     k.line("add.rn.f64 $acc, $acc, $xe")
-    k.line("add.u32 $q, $q, $nt")
+    k.line("add.u32 $q, $q, $step")
     k.line("bra Q")
     k.body.push("QE:\n")
     let base = k.emit("r","mov.u32","cuda_sh")
+    if multi { cuda_merge_partials(mut k,pb,i,t,base,acc) }
     let mine = k.emit("r","mad.lo.u32","$t, 8, $base")
     k.line("st.shared.f64 [$mine], $acc")
     k.line("bar.sync 0")
@@ -174,7 +220,7 @@ priv fn cuda_sum(name: str) -> str {
 }
 
 priv fn cuda_ptx() -> str {
-    ".version 7.5\n.target sm_86\n.address_size 64\n.visible .global .align 8 .b8 cuda_pb[256];\n.shared .align 8 .b8 cuda_sh[8192];\n${cuda_binary("add_f32","add")}${cuda_binary("mul_f32","mul")}${cuda_sum("sum_f32")}"
+    ".version 7.5\n.target sm_86\n.address_size 64\n.visible .global .align 8 .b8 cuda_pb[256];\n.global .align 8 .b8 cuda_parts[8192];\n.shared .align 8 .b8 cuda_sh[8192];\n${cuda_binary("add_f32","add")}${cuda_binary("mul_f32","mul")}${cuda_sum("sum_f32",false)}${cuda_sum("loss_f32",true)}"
 }
 
 fn CudaContext.open(index: u64) -> CudaContext needs { Cuda } fails { CudaError } {
@@ -201,7 +247,9 @@ fn CudaContext.open(index: u64) -> CudaContext needs { Cuda } fails { CudaError 
     cuda_ok(Cuda.kernel(mut out,module,zstr("mul_f32")),.Setup)?
     let mul = out[0]
     cuda_ok(Cuda.kernel(mut out,module,zstr("sum_f32")),.Setup)?
-    CudaContext { index, blas, module, params, add, mul, sum: out[0], live: 0, limit: std.u64.MAX, hits: [0,0,0,0], cptr: Vec.filled<u64>(CUDA_SLOTS,0), cbytes: Vec.filled<u64>(CUDA_SLOTS,0), held: 0, cursor: 0, stage: Vec.new<Vec<f32>>() }
+    let sum = out[0]
+    cuda_ok(Cuda.kernel(mut out,module,zstr("loss_f32")),.Setup)?
+    CudaContext { index, blas, module, params, add, mul, sum, loss: out[0], live: 0, limit: std.u64.MAX, hits: [0,0,0,0], cptr: Vec.filled<u64>(CUDA_SLOTS,0), cbytes: Vec.filled<u64>(CUDA_SLOTS,0), held: 0, cursor: 0, stage: Vec.new<Vec<f32>>() }
 }
 
 fn CudaContext.close(move c: CudaContext) needs { Cuda } fails { CudaError } {
@@ -334,11 +382,12 @@ priv fn CudaContext.discard(mut c: CudaContext, ptr: u64, elems: u64) needs { Cu
 // Kernels run on the default stream and are waited for, so a failure is reported by the call that caused it.
 // Returns the first failing status. The caller frees its result in that case.
 // `slot` is 0 for add, 1 for mul, 2 for sum. `blocks` is the grid size.
-priv fn CudaContext.launch(mut c: CudaContext, slot: u64, words: Vec<f32>, blocks: u64, threads: u64) -> i32 needs { Cuda } {
+priv fn CudaContext.launch(mut c: CudaContext, slot: u64, kernel: u64, words: Vec<f32>, blocks: u64, threads: u64) -> i32 needs { Cuda } {
     let up = Cuda.upload(c.params,words.view_of(),256)
     if up != 0 { return up }
-    let go = Cuda.launch(if slot == 0 { c.add } else if slot == 1 { c.mul } else { c.sum },blocks.to_u32(),1,1,threads.to_u32(),1,1,0,0,0,0)
+    let go = Cuda.launch(kernel,blocks.to_u32(),1,1,threads.to_u32(),1,1,0,0,0,0)
     if go != 0 { return go }
+    if slot == 2 { c.sum_blocks = blocks; if kernel == c.loss { c.loss_hits = c.loss_hits+1 } }
     c.hits[slot] = c.hits[slot]+1
     Cuda.sync(0)
 }
@@ -436,7 +485,8 @@ fn CudaTensor.binary(mut c: CudaContext, a: CudaTensor, b: CudaTensor, op: CudaO
     cuda_put_array(mut w,24,y.steps,rank)
     cuda_put(mut w,32,x.offset.to_u32())
     cuda_put(mut w,33,y.offset.to_u32())
-    c.settle(p,out.count,c.launch(if op is .Add { 0 } else { 1 },w,(out.count+127)/128,128),.Launch)?
+    let kernel = if op is .Add { c.add } else { c.mul }
+    c.settle(p,out.count,c.launch(if op is .Add { 0 } else { 1 },kernel,w,(out.count+127)/128,128),.Launch)?
     CudaTensor { ptr: p, layout: out, size: out.count, owner: c.params }
 }
 
@@ -481,6 +531,9 @@ fn CudaTensor.reduce(mut c: CudaContext, a: CudaTensor, axes: [u64], keep: bool,
     if group == 0 { return CudaTensor.zeros(mut c,dims[0..r],.F32)? }
     let nt: u64 = 32
     while nt < group && nt < 1024 { nt = nt*2 }
+    let multi = out.count == 1 && group >= 65536 && l.is_contiguous()
+    if multi { nt = CUDA_LOSS_THREADS }
+    let blocks = if multi { CUDA_LOSS_BLOCKS } else { out.count }
     let p = c.alloc(out.count)?
     let w = Vec.filled<f32>(64,0.0)
     cuda_put_ptr(mut w,0,p)
@@ -495,7 +548,8 @@ fn CudaTensor.reduce(mut c: CudaContext, a: CudaTensor, axes: [u64], keep: bool,
     cuda_put(mut w,52,nt.to_u32())
     cuda_put_array(mut w,36,rd,nr)
     cuda_put_array(mut w,44,rs,nr)
-    c.settle(p,out.count,c.launch(2,w,out.count,nt),.Launch)?
+    let kernel = if multi { c.loss } else { c.sum }
+    c.settle(p,out.count,c.launch(2,kernel,w,blocks,nt),.Launch)?
     CudaTensor { ptr: p, layout: out, size: out.count, owner: c.params }
 }
 

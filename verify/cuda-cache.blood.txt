@@ -20,6 +20,9 @@ fn cache_matches(c: CudaContext, blocks: u64, bytes: u64, allocations: u64, free
 
 fn cache_address(t: CudaTensor) -> u64 { t.ptr }
 
+fn last_sum_blocks(c: CudaContext) -> u64 { c.sum_blocks }
+fn loss_launches(c: CudaContext) -> u64 { c.loss_hits }
+
 fn cache_bounded(c: CudaContext) -> bool {
     c.cptr.len() == 64 && c.held <= 33554432
 }

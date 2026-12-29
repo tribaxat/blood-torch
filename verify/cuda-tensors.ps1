@@ -83,7 +83,7 @@ $lines | Where-Object { "$_" -match "^(device|free_bytes)" } | ForEach-Object { 
 $lines | Where-Object { "$_" -match 'FAIL|summary|error|failed' } | ForEach-Object { Write-Host $_ }
 Write-Host "gpu=$($meta.gpu) cases=$($meta.cases) failed=$($meta.failed) dispatch=$($meta.dispatch -join ',') run_seconds=$($meta.run_seconds)"
 $summary = @($lines -match '^summary ')
-if ($code -ne 0 -or $meta.failed -ne 0 -or $meta.cases -ne 197 -or $summary.Count -ne 1 -or
+if ($code -ne 0 -or $meta.failed -ne 0 -or $meta.cases -ne 208 -or $summary.Count -ne 1 -or
     $summary[0] -ne "summary cases=$($meta.cases) failed=0 live_bytes_at_close=0") {
     throw "CUDA tensor check failed (exit $code)"
 }

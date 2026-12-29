@@ -120,7 +120,10 @@ fn red(mut t: Tally, mut c: bloodtorch.CudaContext, name: str, a: bloodtorch.Ten
     let h = bloodtorch.CudaTensor.download(c,d)?
     // An empty reduced axis gives zeros and launches nothing.
     let launches = if n == 0 { 0 } else { want }
-    note(mut t,"sum $name",near(cpu,h,sa,n) && ran(c,.Sum,before,launches),if launches == 1 { "sum_f32" } else { "none" })?
+    let multi = outs == 1 && n >= 65536 && a.layout().is_contiguous()
+    let grid = launches == 0 || bloodtorch.last_sum_blocks(c) == (if multi { 16 } else { outs })
+    let kernel = if multi { "loss_f32" } else if launches == 1 { "sum_f32" } else { "none" }
+    note(mut t,"sum $name",grid && near(cpu,h,sa,n) && ran(c,.Sum,before,launches),kernel)?
     bloodtorch.CudaTensor.release(mut c,move d)?
     bloodtorch.CudaTensor.release(mut c,move ca)?
 }
@@ -231,6 +234,51 @@ fn reductions(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cu
     red(mut t,mut c,"broadcast input axis 0",data([1,5],33)?.view().broadcast([6,5])?,[0],false)?
     let big = data([1000003],34)?
     red(mut t,mut c,"1000003 elements",big.view(),[0],false)?
+    for n in [65535u64,65536,65537] {
+        let padded = rough([n+3],n)?
+        red(mut t,mut c,"offset scalar $n",padded.view().slice(0,2,n+2)?,[0],true)?
+    }
+    let matrix = rough([512,512],43)?
+    // Regrouping adjacent terms across blocks can turn an exact zero into one or vice versa.
+    let ties = bloodtorch.Tensor.zeros([65536])?
+    let huge = std.f32.from_bits(0x5a800000)
+    ties.set([0],1.0)
+    ties.set([256],huge)
+    ties.set([257],-huge)
+    red(mut t,mut c,"severe cancellation gives zero",ties.view(),[0],false)?
+    ties.set([0],huge)
+    ties.set([256],-huge)
+    ties.set([257],1.0)
+    red(mut t,mut c,"severe cancellation gives one",ties.view(),[0],false)?
+    red(mut t,mut c,"loss shape",matrix.view(),[0,1],false)?
+    red(mut t,mut c,"strided scalar",matrix.view().transpose(0,1)?,[0,1],false)?
+    let negative = bloodtorch.Tensor.from_vec(Vec.filled<f32>(65537,std.f32.from_bits(0x80000000)),[65537])?
+    red(mut t,mut c,"large negative zeros",negative.view(),[0],false)?
+    let exceptional = data([65536],45)?
+    exceptional.set([0],std.f32.from_bits(0x7f800000))
+    exceptional.set([256],std.f32.from_bits(0xff800000))
+    red(mut t,mut c,"opposite infinities in different blocks",exceptional.view(),[0],false)?
+    // In FP32 the middle term disappears. Exercise both a single lane and three distinct blocks.
+    let cancel = bloodtorch.Tensor.zeros([65537])?
+    for shift in [64u64,1024] {
+        cancel.set([0],16777216.0)
+        // Offset 128 is combined before 64. A single lane visits 1024 before 2048.
+        cancel.set([shift],if shift == 64 { -16777216.0 } else { 1.0 })
+        cancel.set([shift*2],if shift == 64 { 1.0 } else { -16777216.0 })
+        let d = bloodtorch.CudaTensor.upload(mut c,cancel.view())?
+        let before = c.launched(.Sum)
+        let ok = true
+        for i in 0..32 {
+            let r = bloodtorch.CudaTensor.reduce(mut c,d,[0],false,.Sum)?
+            let v = bloodtorch.CudaTensor.download(c,r)?
+            ok = ok && v.at([]) == 1.0 && bloodtorch.last_sum_blocks(c) == 16
+            bloodtorch.CudaTensor.release(mut c,move r)?
+        }
+        note(mut t,"FP64 cancellation shift $shift repeats 32 times",ok && ran(c,.Sum,before,32),"loss_f32")?
+        bloodtorch.CudaTensor.release(mut c,move d)?
+        cancel.set([shift],0.0)
+        cancel.set([shift*2],0.0)
+    }
     let wide = data([300,70],35)?
     red(mut t,mut c,"300x70 axis 0",wide.view(),[0],false)?
     red(mut t,mut c,"300x70 axis 1",wide.view(),[1],false)?
@@ -757,6 +805,7 @@ fn gcase(mut t: Tally, mut c: bloodtorch.CudaContext, name: str, g: G, l: u64)
     let a0 = c.launched(.Add)
     let m0 = c.launched(.Mul)
     let s0 = c.launched(.Sum)
+    let losses = bloodtorch.loss_launches(c)
     let x0 = c.launched(.Matmul)
     bloodtorch.CudaTape.backward_with(mut c,tape,mut ps,root,seed)?
     let da = c.launched(.Add) > a0
@@ -793,7 +842,9 @@ fn gcase(mut t: Tally, mut c: bloodtorch.CudaContext, name: str, g: G, l: u64)
     let via = "backward".clone()
     if da { via = "$via+add_f32" }
     if dm { via = "$via+mul_f32" }
-    if ds { via = "$via+sum_f32" }
+    let scalar_sums = bloodtorch.loss_launches(c)-losses
+    if c.launched(.Sum)-s0 > scalar_sums { via = "$via+sum_f32" }
+    if scalar_sums > 0 { via = "$via+loss_f32" }
     if dx { via = "$via+cublasSgemm_v2" }
     // Some device work ran, unless an empty tensor leaves nothing to compute. A first contribution to a gradient is no longer added to zeros, so an add kernel is not always needed.
     note(mut t,"grad $name",ok && (da || dm || ds || dx || empty) && (!wants_add || da || empty) && (!wants_mul || dm) && (!wants_mm || dx),via)?

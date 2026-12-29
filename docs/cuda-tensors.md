@@ -30,10 +30,25 @@ provide { bloodtorch.Cuda } {
 | Operation | Call | Rules |
 | --- | --- | --- |
 | Add, multiply | `binary(mut c, a, b, .Add \| .Mul)` | NumPy broadcasting, any rank up to 8, any strides and offset. One thread per result element. Bit-identical to the CPU. |
-| Sum | `reduce(mut c, a, axes, keep, .Sum)` | Any set of axes, any layout. One block per result: threads add strided parts in FP64, the parts are added in a fixed tree, and the total is rounded once to FP32. The order is fixed, so a run repeats exactly, but it differs from the CPU, so the result is within the bound under Tolerances, not bit-identical. A sum over an empty axis is +0.0. A sum with very few results runs on few blocks. |
+| Sum | `reduce(mut c, a, axes, keep, .Sum)` | Any axes and layout. The [large scalar path](#scalar-sums) uses 16 blocks. Other nonempty reductions use one block per output. Both accumulate in FP64 and round once to FP32 within the [sum tolerance](#tolerances). An empty group gives +0.0. |
 | Matrix product | `matmul(mut c, a, b)` | Rank 2, FP32, cuBLAS `Sgemm`. Each operand must be a plain or a transposed matrix, which includes slices of a larger matrix. |
 
 Only FP32 exists. `zeros` with another dtype is `TensorError.UnsupportedDType`.
+
+## Scalar sums
+
+A contiguous group of at least 65,536 elements reduced to one output uses
+`loss_f32`, including a slice with an offset and a result with kept axes.
+Each of 16 blocks uses 64 threads. Each of the 1,024 lanes starts at
+−0.0, reads every 1,024th input and publishes an FP64 partial to an
+[8 KiB module buffer](memory.md#cuda-tensor-cache). After a block barrier,
+the leader increments a device-wide counter with acquire/release ordering.
+The last block finishes the original tree at offsets 512, 256, 128 and 64
+in registers and offsets 32 down to 1 in shared memory. It rounds once to
+FP32. Scheduling cannot change that order. The parameter upload
+clears the counter before each launch. One `Sum` launch is counted and
+the call still waits for its kernel. Concurrent use of a context remains
+unsupported.
 
 ## Gradients
 
@@ -136,7 +151,13 @@ backward followed by a successful retry. A changing graph checks the 32 MiB
 host staging limit including buffers left by earlier passes. These cases test error handling.
 Physical device failure remains untested.
 
-It needs an NVIDIA GPU and fails with a message without one. It builds a program against the CUDA sources, runs 197 cases including comparisons with the CPU operators and tape, and writes `raw.txt` and `results.json` to a new folder in `runs/`. On the machine below the program runs in 0.5 s and the whole script, with the compile, takes about 9 s. The record has the revision, GPU, driver, compute capability, toolchain, program and library hashes, tolerances and the dispatch per case (`add_f32`, `mul_f32`, `sum_f32`, `cublasSgemm_v2`, or `none`). A backward case lists the kernels it launched, as `backward+add_f32+...`. A case passes only if `launched` counted the launch, so a result computed on the CPU and uploaded fails. Cases that fail before a launch or have an empty result are `none`. The script also refuses to start when the GPU load is 40% or more, and names a missing driver or CUDA toolkit. It measures no timings except the run total and must not be quoted as a benchmark. Run it alone on the GPU.
+It needs an NVIDIA GPU and fails with a message without one. It builds a program against the CUDA sources, runs 208 cases including comparisons with the CPU operators and tape, and writes `raw.txt` and `results.json` to a new folder in `runs/`. On the machine below the program runs in 0.5 s and the whole script, with the compile, takes about 9 s. The record has the revision, GPU, driver, compute capability, toolchain, program and library hashes, tolerances and the dispatch per case (`add_f32`, `mul_f32`, `sum_f32`, `loss_f32`, `cublasSgemm_v2`, or `none`). A backward case lists the kernels it launched, as `backward+add_f32+...`. A case passes only if `launched` counted the launch, so a result computed on the CPU and uploaded fails. Cases that fail before a launch or have an empty result are `none`. The script also refuses to start when the GPU load is 40% or more, and names a missing driver or CUDA toolkit. It measures no timings except the run total and must not be quoted as a benchmark. Run it alone on the GPU.
+
+The scalar tests verify the actual grid size, the 65,535 through 65,537
+boundary, a 512×512 full-mantissa sum, strided fallback, signed zero and
+opposite infinities. Two cancellation cases add 2^24, 1 and −2^24 within
+a lane and across blocks. Both return exactly 1 in 32 successive launches. Two further cases with
+2^54, −2^54 and 1 distinguish zero from one when regrouping terms.
 
 Cases of the operators: full-mantissa sums at every block size from 32 to 1024 threads and a cancelling sum, a tensor of another context, contiguous, transposed, sliced, stride-0 and broadcast inputs, scalars, odd and empty shapes, 129 and 1,000,003 elements, NaN, infinities and signed zeros, the refusals above, 100 repeated round trips, 200 operator cycles with exact accounting, results written into blocks reused from the cache, 100 block sizes passing through the cache, a missing device, and an allocation refused by the limit and by the driver. A tape case checks that a gradient of -0.0 inputs reads +0.0 in the set, as on the CPU, and that two sign flips inside one lane of the parameter digest are still `Stale`.
 
@@ -160,7 +181,7 @@ Not part of CI and not a check. It writes the raw timing windows (`windows.csv`)
 
 ## Evidence
 
-Verified on one RTX 3090 (sm_86), driver 621.14, CUDA 13 toolchain, device index 0. All 197 cases passed with zero live bytes at close. See the folder the script writes. Nine hand mutations of the tape in a scratch copy (swapped operands of the product rule, a matrix product without its transpose, gradients for constants, no edit-count check, no cleanup, no accumulation, no sum rule, no unbroadcast, no seed check) were each caught.
+Verified on one RTX 3090 (sm_86), driver 621.14, CUDA 13 toolchain, device index 0. All 208 cases passed with zero live bytes at close. See the folder the script writes. Nine hand mutations of the tape in a scratch copy (swapped operands of the product rule, a matrix product without its transpose, gradients for constants, no edit-count check, no cleanup, no accumulation, no sum rule, no unbroadcast, no seed check) were each caught.
 
 Unverified:
 

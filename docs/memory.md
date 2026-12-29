@@ -40,6 +40,11 @@ An exact-size request can reuse one. A driver allocation failure with a
 nonempty cache triggers a flush and one retry. Release all live tensors
 and clear all tapes before `close`, which frees the cache.
 
+The [scalar sum kernel](cuda-tensors.md#scalar-sums) has a fixed 8 KiB
+module buffer for 1,024 FP64 partials. It reuses a word in the existing
+256-byte parameter block as the completion counter. Both are module
+storage outside the live tensor count and cache.
+
 Separately, backward can retain up to 32 MiB of gradient data in host
 buffers between passes. This includes buffers from earlier graphs with
 more leaves. A larger pass can temporarily use more while reading gradients.
