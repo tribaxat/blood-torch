@@ -130,6 +130,8 @@ A missing reply or failed process in a successful session fails the check.
   against the original lane order and strided batch packing with broadcast.
   The [elementwise profile](operators.md#elementwise-profile) compares
   parallel add with ordinary add and separates storage costs from computation.
+  The large elementwise test checks allocations on both sides of the
+  block threshold, partial rows, broadcast, transposes and signed zero.
 
 ## Verification record
 

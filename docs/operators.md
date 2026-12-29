@@ -78,8 +78,17 @@ stride zero take one slot along that axis. The bound is the logical size
 of `b` (at most 4 GiB of FP32 values), independent of worker count.
 Packing several distinct matrices together can require more temporary
 space than processing a batch one matrix at a time. An ordinary row-major
-right operand needs no copy. Other allocating operators need only their
-result. The caller-supplied forms reuse the supplied tensor.
+right operand needs no copy. The caller-supplied forms reuse the supplied tensor.
+
+With at least two workers and 524,288 or more output elements, the four
+parallel arithmetic operators reserve the result without zeroing it.
+Workers compute disjoint ranges in a reusable 262,144-element FP32 block
+(1 MiB of scratch per call). After each join the caller appends the
+completed values in order, including a partial last block. This uses two
+allocations. It avoids a full-result zero fill but still copies each
+block and leaves the first write to the final storage on the caller.
+Smaller outputs and calls with zero or one worker retain the original
+allocation path. Shape and size checks precede both allocations.
 
 ## Which layout takes which path
 
@@ -117,10 +126,10 @@ Each operator has a variant with an explicit worker count, declared `needs { std
 | --- | --- |
 | Result | The same bits as the single-thread operator, for every worker count and every layout. The results are divided over workers: a range of flat positions for elementwise operators, a range of results for reductions, a range of whole rows (counted over all batches) for matmul. Each result is computed by the same code in the same order as on one thread, so nothing is summed in a different order. |
 | Errors | Identical to the single-thread operator, in the same order, before the result is allocated. |
-| `workers` | The number of chunks the results are divided into; the scheduler width limits how many run at once. 0 and 1 run on one thread and are not an error. Any larger value up to the largest `u64` is allowed: more than the width of the scheduler or the number of results just runs as many as it can. |
+| `workers` | Requested chunks per dispatch, subject to chunk alignment and the number of results. Large arithmetic results use one dispatch per block. The scheduler limits how many run at once. Values 0 and 1 run on one thread. Every larger value up to the largest `u64` is accepted. |
 | Threshold | Below 65,536 units of work the call runs on one thread, because starting tasks costs more than it saves (about 3 to 5 µs per call). A unit is one result element for `add`, `sub`, `mul` and `div`, one multiply-add (`m·n·k` over all batches) for `matmul`, one input element for `sum`, `mean` and `max`. The measured break-even sits near 32,000 to 65,000 for these on the recorded machine; one constant keeps the rule simple. |
 | Limits | A reduction is divided by results, so a reduction to one result (every axis, or a single column) runs on one thread. A matmul is divided by rows, so one row runs on one thread. When needed, all chunks read the same [packed right operand](#copies-and-temporary-memory). |
-| Allocation | The result is allocated, and zero filled, by the calling thread before the workers start. For `add`, `sub`, `mul` and `div` that fill and the first write to new pages is more than half of the time of a large call, so these gain little: a 4096 by 2048 `add` takes about the same with 8 workers. Reusing result storage would remove that cost; these functions do not. |
+| Allocation | The caller reserves large arithmetic results and appends [computed blocks](#copies-and-temporary-memory). Smaller calls still zero the output before starting workers. In the [earlier version 2 runs](../benchmarks/pytorch-comparison-87-90/README.md), even the large result was zero-filled first. |
 | Autograd | `GradTape` still calls the single-thread operators. |
 
 ## Verification
@@ -162,7 +171,10 @@ storage with the original chunked loop, and the full allocating parallel
 call. Estimate the first-write premium by subtracting the repeat write
 from the first. The separate probes isolate costs but do not partition
 the full call exactly. Reserving capacity uses a different entry point
-from filling a vector. Neither measurement determines OS allocator policy.
+from filling a vector. The `reserve` heap counts cover all three reserve and write phases together.
+The two write rows use zero placeholders for those counters. The repeat
+interval also includes one read and sink addition after the first write.
+Neither measurement determines OS allocator policy.
 
 ### Correctness tests
 

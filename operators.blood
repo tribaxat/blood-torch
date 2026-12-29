@@ -738,9 +738,32 @@ priv fn op_chunk(total: u64, workers: u64, unit: u64) -> u64 {
     (each+unit-1)/unit*unit
 }
 
+priv const OP_APPEND_TILE: u64 = 262144
+
+// Write each output element only once. Reuse one bounded tile across the call and append
+// initialized results in bulk. No slice ever points into uninitialized capacity.
+priv fn op_append_parallel(x: TensorView, y: TensorView, op: Arith, workers: u64) -> Tensor
+    needs { std.tasks.Tasks } fails { TensorError } {
+    let l = Layout.new(x.layout.shape(),.F32)?
+    let data = Vec.with_capacity<f32>(l.count)
+    let tile = zeros(OP_APPEND_TILE)
+    let start: u64 = 0
+    while start < l.count {
+        let n = if l.count-start < OP_APPEND_TILE { l.count-start } else { OP_APPEND_TILE }
+        let chunk = op_chunk(n,workers,64)
+        let lo = start
+        std.tasks.par_for_chunks_mut(mut tile[0..n],chunk) { i, mut part => op_fill(mut part,lo+i*chunk,x,y,l.dims,op) }
+        data.items.copy_from_slice(start,tile[0..n],0,n)
+        start = start+n
+    }
+    Tensor { data: move data, layout: l, edits: 1 }
+}
+
 priv fn op_binary_parallel(a: TensorView, b: TensorView, op: Arith, workers: u64) -> Tensor
     needs { std.tasks.Tasks } fails { TensorError } {
     let p = op_operands(a,b)?
+    // Use the tile only when we can amortize it across at least two full blocks.
+    if workers >= 2 && p.0.layout.len() >= 2*OP_APPEND_TILE { return op_append_parallel(p.0,p.1,op,workers)? }
     let out = Tensor.zeros(p.0.layout.shape())?
     let l = out.layout()
     if l.len() == 0 { return out }
