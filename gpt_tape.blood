@@ -1,7 +1,7 @@
 namespace bloodtorch
 
 // The small byte GPT of gpt.blood built from the tape, the layers and a ParamSet,
-// using only public calls: an external project could write it. See docs/composable-gpt.md.
+// using public layer operations and internal tape capacity and rollback helpers. See docs/composable-gpt.md.
 // Rotary positions, causal masking, residuals, tied embeddings and the MLP, with
 // no bias on the head and no memory. The flat parameter vector of GPT.init maps to
 // named parameters and back (GptTape.new, GptTape.flat).
@@ -250,6 +250,16 @@ priv fn gpt_tape_attention_rule(b: CustomBack) -> Vec<Tensor> {
 priv fn gpt_tape_attention(mut t: GradTape, ps: ParamSet, qkv: Var, rows: u64, time: u64, heads: u64) -> Var fails { TapeError } {
     tape_check(t,ps,qkv)?
     let w = heads*32
+    // Layer fields are public. A replacement projection must match the fused
+    // kernel's exact indexing assumptions before it can copy or save any values.
+    let l = tape_operand(t,ps,qkv).layout()
+    if l.rank != 3 { fail TapeError.Tensor { error: TensorError.Rank { rank: l.rank } } }
+    let expected = [rows,time,3*w]
+    for i in 0..3 {
+        if l.dims[i] != expected[i] {
+            fail TapeError.Tensor { error: TensorError.Length { expected: expected[i], actual: l.dims[i] } }
+        }
+    }
     let rot = tape_zeros([rows,time,3*w])?
     let probs = tape_zeros([rows*heads*(time*(time+1)/2)])?
     let y = tape_zeros([rows,time,w])?
@@ -346,7 +356,7 @@ priv fn gpt_tape_loss(mut t: GradTape, ps: ParamSet, logits: Var, labels: [u64])
             }
             iv[r] = (1.0/sum).to_f32()
             lv[r] = labels[r].to_f32()
-            total = total+std.f64.ln(sum)-(x[at+labels[r]]-peak).to_f64()
+            total = total+std.f64.ln(sum)-layers_target_delta(x[at+labels[r]],peak)
         }
         let ow = out.values_mut()
         ow[0] = (total/shape.0.to_f64()).to_f32()
@@ -358,10 +368,19 @@ priv fn gpt_tape_loss(mut t: GradTape, ps: ParamSet, logits: Var, labels: [u64])
 
 priv fn gpt_tape_wrap(e: TensorError) -> TapeError { TapeError.Tensor { error: e } }
 
+// Keep the caller's existing graph on a failed composed operation, including in value-only mode.
+priv fn gpt_tape_rewind(mut t: GradTape, n: u64) {
+    t.vals.truncate(n)
+    t.slots.truncate(n)
+    if t.recording() { t.ops.truncate(n) }
+}
+
 // Logits [rows, time, vocab] for `ids` of rows*time tokens, rows being sequences of `time`.
 // Position 0 of each sequence starts the rotary angle and no token sees a later one. A bad
 // length is Length and an id of vocab or more BadIndex, both before anything is recorded.
 fn GptTape.forward(m: GptTape, mut t: GradTape, ps: ParamSet, ids: [u64], time: u64) -> Var fails { TapeError } {
+    let n = t.len()
+    errdefer { gpt_tape_rewind(mut t,n) }
     gpt_tape_logits(m,mut t,ps,ids,time,m.wte.table)?
 }
 
@@ -396,6 +415,8 @@ priv fn gpt_tape_logits(m: GptTape, mut t: GradTape, ps: ParamSet, ids: [u64], t
 
 // Mean cross-entropy over all rows*time targets, as GPT's cross_entropy.
 fn GptTape.loss(m: GptTape, mut t: GradTape, ps: ParamSet, ids: [u64], targets: [u64], time: u64) -> Var fails { TapeError } {
+    let n = t.len()
     let logits = m.forward(mut t,ps,ids,time)?
+    errdefer { gpt_tape_rewind(mut t,n) }
     gpt_tape_loss(mut t,ps,logits,targets)?
 }

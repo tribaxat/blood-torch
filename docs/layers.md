@@ -31,7 +31,9 @@ Each is one node with its own backward rule, not a composition of smaller nodes.
 
 **Layer norm.** `eps` is the constant `LAYERS_NORM_EPS = 1e-5` of `normalize` in `kernels.blood`. `x` has rank 1 or more, and `gamma` and `beta` have shape `[width]` exactly. The mean and the sum of squared deviations are two passes in f64, the deviations taken from the mean. A row of 1000 plus a few units in the last place keeps its digits, and a constant row gives `beta` exactly with finite gradients (`dx = inv*(g*gamma - mean(g*gamma))`, `inv = 1/sqrt(eps)`).
 
-**Cross-entropy.** Logits are `[.., classes]`, one label per row. The row loss is `ln(sum exp(x-peak)) - (x[label]-peak)`, with `peak` the largest logit, so every exponent is at most 0: logits of 1e4 do not overflow, and adding a constant to a row changes nothing. The sum is in f64. Non-finite logits are not refused and give a non-finite loss, a `+inf` logit even when it is the label's (`inf - inf`); a `-inf` logit with a finite label is fine. Backward then carries the NaN into the gradients. The gradient needs no stored probabilities: backward recomputes the softmax from the logits.
+**Cross-entropy.** Logits are `[.., classes]`, one label per row. The row loss is `ln(sum exp(x-peak)) - (x[label]-peak)`, with `peak` the largest logit. Every exponent is at most zero. The exponential sum and the mean use FP64. If subtracting the peak from a finite target logit overflows FP32, both the ordinary and fused losses repeat that subtraction in FP64. A row loss above the FP32 range can then contribute to a finite mean. A mean outside that range can still overflow on return.
+
+The operator accepts non-finite inputs. A positive infinite peak leads to `inf - inf` and NaN gradients. A negative infinite logit outside the target contributes zero when the peak and target are finite. The ordinary backward rule recomputes softmax from the logits.
 
 **Refusals.** All before any allocation and before the tape changes. The layer `forward` methods check the width of `x` (and an embedding id against the table) before they call `t.param`, so a refusal there leaves the tape as it was.
 

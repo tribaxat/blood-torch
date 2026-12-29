@@ -118,10 +118,38 @@ priv fn tape_back_div_a(mut d: Tensor, g: Tensor, b: Tensor) fails { TapeError }
     tape_unbroadcast(mut d,q,false)?
 }
 
-// a/b: db = -g*a/b^2, written as -((g/b)*a)/b. Not through the node's value a/b, which
-// can overflow where the gradient does not, and where 0*inf gives NaN for a zero g.
+// Keep the FP32 expression for ordinary values and IEEE exceptional inputs. A
+// subnormal or overflowing intermediate can lose the whole gradient before the
+// last division. FP64 covers every intermediate for finite inputs and nonzero b.
+priv fn tape_div_term(g: f32, a: f32, b: f32) -> f32 {
+    let q = g/b
+    let product = q*a
+    let smallest = std.f32.from_bits(0x00800000)
+    if (!std.f32.is_finite(product) || std.f32.abs(q) < smallest || std.f32.abs(product) < smallest) &&
+        g != 0.0 && b != 0.0 && std.f32.is_finite(g) && std.f32.is_finite(a) && std.f32.is_finite(b) {
+        return ((g.to_f64()/b.to_f64())*a.to_f64()/b.to_f64()).to_f32()
+    }
+    product/b
+}
+
+// a/b: db = -g*a/b^2. Compute one contribution per output before reducing
+// broadcast axes, without materializing the two intermediates.
 priv fn tape_back_div_b(mut d: Tensor, g: Tensor, a: Tensor, b: Tensor) fails { TapeError } {
-    let q = try { g.view().div(b.view())?.view().mul(a.view())?.view().div(b.view())? } catch { e => fail TapeError.Tensor { error: e } }
+    let l = g.layout()
+    let x = try { a.view().broadcast(l.shape())? } catch { e => fail TapeError.Tensor { error: e } }
+    let y = try { b.view().broadcast(l.shape())? } catch { e => fail TapeError.Tensor { error: e } }
+    let q = tape_zeros(l.shape())?
+    let out = q.values_mut()
+    let seed = g.values()
+    if x.layout.is_contiguous() && y.layout.is_contiguous() {
+        for i in 0..out.len() { out[i] = tape_div_term(seed[i],x.data[i],y.data[i]) }
+    } else {
+        let index: [u64; 8] = [0,0,0,0,0,0,0,0]
+        for i in 0..out.len() {
+            out[i] = tape_div_term(seed[i],x.data[op_pos(x.layout,index,l.rank)],y.data[op_pos(y.layout,index,l.rank)])
+            let _ = op_bump(mut index,l.dims,l.rank)
+        }
+    }
     tape_unbroadcast(mut d,q,true)?
 }
 

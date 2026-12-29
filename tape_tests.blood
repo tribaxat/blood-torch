@@ -184,6 +184,49 @@ test "the tape digest detects individual bits, paired signs, swaps and signed ze
     }
 }
 
+test "a recorded forward refuses a replacement before using the wrong parameter" {
+    let ps = ParamSet.new()
+    let w = ps.add(scalar(2.0)?)?
+    let other = ParamSet.new()
+    let _ = other.add(scalar(3.0)?)?
+    let t = GradTape.new(true)
+    let v = t.param(ps,w)?
+    let n = t.len()
+    let wrong: Option<TapeError> = try { let _ = t.mul(other,v,v)?; Option.None } catch { e => .Some(e) }
+    assert wrong == Option.Some(TapeError.Stale { param: w }) && t.len() == n
+    let same = ParamSet.new()
+    let _ = same.add(scalar(2.0)?)?
+    let y = t.mul(same,v,v)?
+    t.backward(mut ps,y)?
+    assert t.value(ps,y).at([]) == 4.0 && grads_are(ps,w,[4.0])
+    // Even writing back the same bits changes the edit count.
+    ps.set(w,[],2.0)
+    let edited: Option<TapeError> = try { let _ = t.sum(ps,v,[],false)?; Option.None } catch { e => .Some(e) }
+    assert edited == Option.Some(TapeError.Stale { param: w }) && t.len() == n+1
+    // An inference tape deliberately reads the supplied set without stamps.
+    let off = GradTape.new(false)
+    let a = off.param(ps,w)?
+    let b = off.mul(other,a,a)?
+    assert off.value(other,b).at([]) == 9.0 && off.ops() == 0
+}
+
+test "a recorded forward refuses another shape before recording an invalid broadcast" {
+    let ps = ParamSet.new()
+    let w = ps.add(flat_tensor([1.0,2.0])?)?
+    let other = ParamSet.new()
+    let _ = other.add(scalar(2.0)?)?
+    let t = GradTape.new(true)
+    let v = t.param(ps,w)?
+    let wrong: Option<TapeError> = try { let _ = t.add(other,v,v)?; Option.None } catch { e => .Some(e) }
+    assert wrong == Option.Some(TapeError.Stale { param: w }) && t.len() == 1
+    // Backward still checks the seed before checking the stamp.
+    let seed = flat_tensor([1.0,1.0])?
+    let bad: Option<TapeError> = try { t.backward_with(mut other,v,seed)?; Option.None } catch { e => .Some(e) }
+    assert bad == Option.Some(TapeError.SeedShape)
+    t.backward_with(mut ps,v,seed)?
+    assert grads_are(ps,w,[1.0,1.0])
+}
+
 test "a replaced or cloned set is caught by its digest" {
     let ps = ParamSet.new()
     let w = ps.add(scalar(3.0)?)?

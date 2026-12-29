@@ -1,6 +1,6 @@
 # A composable GPT beside the specialized trainer
 
-This API is new in 0.5.0. [`gpt_tape.blood`](../gpt_tape.blood) builds the current small byte model (`gpt.blood`) from the [tape](autograd.md), the [layers](layers.md), a [`ParamSet`](parameters.md) and an [`Optimizer`](optimizers.md), using public calls only. An external project could write the same file. The specialized CPU trainer is the reference and is unchanged. The worker, the presets and every file format still use it alone.
+This API is new in 0.5.0. [`gpt_tape.blood`](../gpt_tape.blood) builds the current small byte model (`gpt.blood`) from the [tape](autograd.md), the [layers](layers.md), a [`ParamSet`](parameters.md) and an [`Optimizer`](optimizers.md). The model operations use public calls. Reserving tape storage and rolling back failed calls use private internals. The specialized CPU trainer is the reference and is unchanged. The worker, the presets and every file format still use it alone.
 
 ```blood
 let g = bloodtorch.GPT { layers: 2, width: 64 }
@@ -29,6 +29,13 @@ built.1.zero_grad()
 After the last layer: `LayerNorm` `ln_f`, then `matmul` with the transpose of the embedding table. **The head is the embedding table**: one `ParamId` used by `t.param` twice, so its gradient is the sum of the embedding use and the head use, and the set counts it once. There is no head bias, no learned position table and no memory.
 
 ## The fused nodes
+
+Attention checks the projection's rank and exact `[rows, time, 3*width]`
+shape before accessing the data. A mismatched projection returns
+`TapeError.Tensor` with `Rank` or `Length`. A failed `GptTape.forward` or
+`GptTape.loss` drops nodes added during the call and preserves the
+existing graph. Target errors still follow forward validation. The
+loss uses the same [overflow handling](layers.md) as ordinary cross-entropy.
 
 Three steps are one tape node each, recorded with `GradTape.custom` (a public call, so an external project could write them too; the functions are file-private in `gpt_tape.blood`). Each has its own backward rule that adds into the gradient, and each is covered by `GradCheck` and by a comparison with the composition it replaced (`gpt_tape_tests.blood`). The model matches the specialized trainer under the bounds below as before.
 
@@ -168,5 +175,5 @@ Read from timing each node of a recorded update, on a shared machine, so as orde
 - **Custom nodes.** A rule returns a gradient tensor. The tape can adopt its storage for a first contribution, with a pass to preserve signed zero. It adds subsequent contributions to the parent's buffer.
 - **Attention is not blocked.** The kernel walks the keys of a query one by one over the whole context, as the specialized trainer does, so at long contexts it is bound by reads of k and v that no longer fit in cache.
 - **Layer norm** recomputes its statistics in f64 in the backward pass, as documented in [layers](layers.md).
-- **Parameter digests.** Every `t.param` reads the whole parameter once to record a digest, and `backward` reads it again. The tied table is read four times. This is small against the arithmetic here and grows with the parameter count.
+- **Parameter digests.** A recording tape reads the whole parameter at registration, when a forward operation consumes the leaf and again during backward validation. This cost grows with the parameter count.
 - **Peak size.** A tape keeps every forward value, so the composed update holds the activations of all layers at once. Per layer that is a few copies of `[rows, time, width]` and `[rows, time, 4*width]` and the packed probabilities (`rows*heads*time*(time+1)/2` floats), no longer four full squares.

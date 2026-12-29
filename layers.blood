@@ -189,6 +189,16 @@ priv fn layers_softmax_sum(x: [f32], at: u64, c: u64) -> (f32, f64) {
     (peak, sum)
 }
 
+// A finite row loss may exceed FP32 even when the mean fits. Widen only an
+// overflowing difference, keeping the original rounding on ordinary rows.
+priv fn layers_target_delta(logit: f32, peak: f32) -> f64 {
+    let d = logit-peak
+    if std.f32.is_infinite(d) && std.f32.is_finite(logit) && std.f32.is_finite(peak) {
+        return logit.to_f64()-peak.to_f64()
+    }
+    d.to_f64()
+}
+
 // Mean over rows of -log softmax(logits)[label], as ln(sum exp(x-peak)) - (x[label]-peak).
 // Logits are [.., classes] with one label per row, and the result is a scalar.
 // A label at or above the class count is BadIndex, and a label count other
@@ -207,7 +217,7 @@ fn GradTape.cross_entropy(mut t: GradTape, ps: ParamSet, logits: Var, labels: [u
         for r in 0..shape.0 {
             let at = r*shape.1
             let st = layers_softmax_sum(s,at,shape.1)
-            total = total+std.f64.ln(st.1)-(s[at+labels[r]]-st.0).to_f64()
+            total = total+std.f64.ln(st.1)-layers_target_delta(s[at+labels[r]],st.0)
         }
         let w = o.values_mut()
         w[0] = (total/shape.0.to_f64()).to_f32()

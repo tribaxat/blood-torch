@@ -688,6 +688,66 @@ priv fn gt_nodes_agree(shape: [u64], k: f32, a: u64, b: u64, rows: u64, time: u6
     big > 0.05 && gt_near(va,vb,tol*(1.0+std.f32.abs(vb))) && gt_maxdiff(p.grad(ia).values(),q.grad(ib).values()) <= tol*big
 }
 
+test "fused attention refuses a malformed projection width and leaves the prior graph intact" {
+    let g = GPT { layers: 1, width: 32 }
+    let built = GptTape.new(g,gt_init(g,23))?
+    let m = built.0
+    let ps = built.1
+    let t = GradTape.new(true)
+    let v = t.input(gt_nums([3.0],[])?)
+    let qkv = m.blocks[0].qkv
+    let larger = m.blocks[0].up
+    let smaller = m.blocks[0].out
+    m.blocks[0].qkv = larger
+    assert gt_forward_error(m,mut t,ps,[0],1) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 96, actual: 128 } })
+    m.blocks[0].qkv = smaller
+    assert gt_forward_error(m,mut t,ps,[0],1) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 96, actual: 32 } })
+    assert t.ops() == 1 && t.len() == 1 && t.value(ps,v).at([]) == 3.0
+    m.blocks[0].qkv = qkv
+    let ok = m.forward(mut t,ps,[0],1)?
+    assert t.value(ps,ok).layout().shape() == [1,1,257]
+    let rank2 = t.input(Tensor.zeros([2,96])?)
+    let swapped = t.input(Tensor.zeros([2,1,96])?)
+    let n = t.len()
+    let before = std.perf.heap_allocs()
+    let rank: Option<TapeError> = try { let _ = gpt_tape_attention(mut t,ps,rank2,1,2,1)?; Option.None } catch { e => .Some(e) }
+    let rows: Option<TapeError> = try { let _ = gpt_tape_attention(mut t,ps,swapped,1,2,1)?; Option.None } catch { e => .Some(e) }
+    assert rank == Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 2 } })
+    assert rows == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 1, actual: 2 } })
+    assert t.len() == n && std.perf.heap_allocs() == before
+}
+
+test "a rejected composed loss preserves the tape through a successful retry" {
+    let g = GPT { layers: 1, width: 32 }
+    let built = GptTape.new(g,gt_init(g,29))?
+    let m = built.0
+    let ps = built.1
+    for record in [true,false] {
+        let t = GradTape.new(record)
+        let a = t.input(gt_nums([2.0],[])?)
+        let n = t.ops()
+        let bad: Option<TapeError> = try { let _ = m.loss(mut t,ps,[0,1],[2,257],2)?; Option.None } catch { e => .Some(e) }
+        assert bad == Option.Some(TapeError.BadIndex { at: 1, value: 257 })
+        let short: Option<TapeError> = try { let _ = m.loss(mut t,ps,[0,1],[2],2)?; Option.None } catch { e => .Some(e) }
+        assert short == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 2, actual: 1 } })
+        assert t.len() == 1 && t.ops() == n && t.value(ps,a).at([]) == 2.0
+        let loss = m.loss(mut t,ps,[0,1],[2,3],2)?
+        assert std.f32.is_finite(t.value(ps,loss).at([]))
+        if record { t.backward(mut ps,loss)? }
+    }
+}
+
+test "fused loss preserves a finite mean when one row exceeds the FP32 range" {
+    let ps = ParamSet.new()
+    let w = ps.add(gt_nums([3.0e38,-3.0e38,0.0,0.0],[2,2])?)?
+    let t = GradTape.new(true)
+    let x = t.param(ps,w)?
+    let loss = gpt_tape_loss(mut t,ps,x,[1,0])?
+    assert t.value(ps,loss).at([]) == 3.0e38
+    t.backward(mut ps,loss)?
+    assert ps.grad(w).values() == [0.5,-0.5,-0.25,0.25]
+}
+
 test "the fused attention node equals the composition it replaced, in loss and gradient, and passes GradCheck" {
     // Two rows, five tokens, two heads; one token alone; a context that is not a multiple of anything.
     assert gt_nodes_agree([2,5,192],0.5,0,1,2,5,2,0.000002)?

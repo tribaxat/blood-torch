@@ -169,8 +169,23 @@ priv fn GradTape.push(mut t: GradTape, move value: Tensor, move op: TapeOp, slot
     Var { at: t.vals.len()-1 }
 }
 
-// What operators in other files use: a priv method is visible to its own file only.
-priv fn tape_check(t: GradTape, ps: ParamSet, v: Var) fails { TapeError } { t.check(ps,v)? }
+// A parameter can come from a different set on each call. Check its recorded stamp
+// when a forward operator reads it and again at backward, even if the original set returns.
+priv fn GradTape.check_leaf(t: GradTape, ps: ParamSet, i: u64) fails { TapeError } {
+    if t.ops[i] is .Leaf { slot, shape, edits, digest } {
+        if slot >= ps.values.len() { fail TapeError.UnknownParam }
+        let p = ps.values[slot]
+        if p.layout().shape() != shape.shape() || p.edits() != edits || tape_digest(p.values()) != digest {
+            fail TapeError.Stale { param: ParamId { at: slot } }
+        }
+    }
+}
+
+// Backward uses check separately to preserve root and seed error precedence.
+priv fn tape_check(t: GradTape, ps: ParamSet, v: Var) fails { TapeError } {
+    t.check(ps,v)?
+    if t.record { t.check_leaf(ps,v.at)? }
+}
 priv fn tape_operand(t: GradTape, ps: ParamSet, v: Var) -> view Tensor from { t, ps } { t.operand(ps,v) }
 priv fn tape_push(mut t: GradTape, move value: Tensor, move op: TapeOp) -> Var { t.push(move value,move op,18446744073709551615) }
 
@@ -182,7 +197,7 @@ fn GradTape.input(mut t: GradTape, move x: Tensor) -> Var { t.push(move x,.Input
 // A refusal pushes nothing and consumes `out` and `saved`.
 fn GradTape.custom(mut t: GradTape, ps: ParamSet, inputs: [Var], move out: Tensor, move saved: Vec<Tensor>, devices: Devices, rule: fn(CustomBack) -> Vec<Tensor>) -> Var fails { TapeError } {
     devices.require(.Cpu)?
-    for v in inputs { t.check(ps,v)? }
+    for v in inputs { tape_check(t,ps,v)? }
     t.push(move out,TapeOp.Custom { inputs: inputs.to_vec(), saved: move saved, devices, rule },18446744073709551615)
 }
 
@@ -257,15 +272,7 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
         }
     }
     for i in 0..n {
-        if live[i] {
-            if t.ops[i] is .Leaf { slot, shape, edits, digest } {
-                if slot >= ps.values.len() { fail TapeError.UnknownParam }
-                let p = ps.values[slot]
-                if p.layout().shape() != shape.shape() || p.edits() != edits || tape_digest(p.values()) != digest {
-                    fail TapeError.Stale { param: ParamId { at: slot } }
-                }
-            }
-        }
+        if live[i] { t.check_leaf(ps,i)? }
     }
     // A node needs a gradient when it is a parameter or has a parent that does. A constant
     // and what only constants feed get no buffer and no rule. The matches name every

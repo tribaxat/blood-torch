@@ -42,7 +42,7 @@ Operations take the `ParamSet` because a parameter leaf is read from the set, no
 ## Owned, borrowed or versioned
 
 - **Intermediate values are owned by the tape.** Nothing outside the tape can write them: `value` returns a read view, and the view blocks writes to the tape until its last use. No check is needed.
-- **Parameters are versioned.** A parameter must change between graphs, so a borrow that lasted until `backward` would make `step_sgd` impossible, and a copy per graph would duplicate every weight. The leaf records the slot, shape, edit count and a digest of the values. `backward` compares them with the set it is given. A write between recording and `backward` fails with `Stale { param }` before any gradient is written.
+- **Parameters are versioned.** The leaf records the slot, shape, edit count and a digest of the values. A recording CPU tape checks these when a forward operation takes the leaf as an operand, including a custom input. Using a different set with a mismatched stamp returns `Stale { param }` before the node is recorded. Supplying the original set again at backward cannot hide the substitution. Backward rechecks all reachable leaves before writing any gradient. A value-only tape still reads the supplied set directly.
 - **Not borrowed for the whole graph on purpose.** A tape that held a view of the set would turn the same mistake into a compile error, but also forbid `step_sgd` while any tape is alive. The versioned design keeps the usual loop (build, backward, step, drop) and makes the one wrong order, step before backward, a typed error.
 - **Tape release is move-checked.** Using a released tape does not compile.
 
@@ -70,7 +70,7 @@ at its source's count.
 Both tapes use one private [tape_digest](../tape.blood) on the host. Sharing
 the two-lane implementation keeps CPU and CUDA checks consistent and lets
 CPU tests cover both. It reads the FP32 bits, including the sign of zero,
-once at registration and once at validation. This non-cryptographic digest
+at registration and during validation. This non-cryptographic digest
 cannot prove equality. An ordinary edit still changes the count independently.
 
 The [digest test](../tape_tests.blood) flips each of the 32 bits at every
@@ -162,7 +162,7 @@ Every element is checked, in all parameters, with 2 evaluations of the function 
 | `add` | `a += unbroadcast(g)`, `b += unbroadcast(g)`. |
 | `sub` | `a += unbroadcast(g)`, `b -= unbroadcast(g)`. |
 | `mul` | `a += unbroadcast(g * b)`, `b += unbroadcast(g * a)`. |
-| `div` | `a += unbroadcast(g / b)`, `b -= unbroadcast(((g / b) * a) / b)`, which is `-g*a/b^2` from the two parents without a second saved tensor. It does not go through the node's own `a / b`, which can overflow to infinity where the gradient is finite, and gives NaN for a zero `g`. |
+| `div` | `a += unbroadcast(g / b)`, `b -= unbroadcast(((g / b) * a) / b)`. The denominator rule keeps ordinary FP32 rounding. With finite inputs and nonzero `b`, it can recompute a term in FP64 if the intermediate quotient or product overflows or underflows, then round once to FP32 before reducing broadcast axes. |
 | `sum` | Every element of `x` receives the gradient of its group: `g` stretched over the reduced axes. |
 | `mean` | The same, with `g` divided by the group size (as in the forward value, in FP32). |
 | `max` | The gradient of a group is divided evenly between the elements equal to its maximum. |

@@ -558,6 +558,48 @@ test "the unchecked scatter equals the checked one on every layout" {
     assert tg_same_scatter(big.layout().shape(),big.view().permute([7,6,5,4,3,2,1,0])?.layout())?
 }
 
+test "the denominator gradient survives extreme intermediate products and quotients" {
+    let large = std.f32.from_bits(0x7b800000) // 2^120
+    let small = std.f32.from_bits(0x0d800000) // 2^-100
+    let b0 = std.f32.from_bits(0x5d800000) // 2^60
+    let b1 = std.f32.from_bits(0x21800000) // 2^-60
+    let g1 = std.f32.from_bits(0x67800000) // 2^80
+    let ps = ParamSet.new()
+    let w = ps.add(gv_nums([b0,b1],[2])?)?
+    let t = GradTape.new(true)
+    let q = t.div(ps,t.input(gv_nums([large,small],[1,2])?),t.param(ps,w)?)?
+    t.backward_with(mut ps,q,gv_nums([small,g1],[1,2])?)?
+    let db = ps.grad(w).values()
+    // (g/b) underflows to zero on the first input and overflows on the second.
+    assert db[0] == -small && db[1] == -std.f32.from_bits(0x71800000)
+    // Finite g/b, but the multiply underflows or overflows before the last division.
+    let x = t.input(gv_nums([large,small,large,small],[2,2])?)
+    let r = t.div(ps,x,t.param(ps,w)?)?
+    ps.zero_grad()
+    let tiny = std.f32.from_bits(0x03800000) // 2^-120
+    t.backward_with(mut ps,r,gv_nums([g1,tiny,g1,tiny],[2,2])?)?
+    let grad = ps.grad(w).values()
+    assert grad[0] == -2.0*g1 && grad[1] == -2.0*small
+    // A nonzero subnormal g/b would round up by a third.
+    let seed = std.f32.from_bits(0x12c00000) // 1.5 * 2^-90
+    ps.zero_grad()
+    t.backward_with(mut ps,q,gv_nums([seed,0.0],[1,2])?)?
+    assert ps.grad(w).values()[0] == -seed
+}
+
+test "ordinary denominator gradients retain the FP32 operation order" {
+    let ps = ParamSet.new()
+    let a = tg_pos([2,1],1)?
+    let b = tg_pos([1,9],2)?
+    let g = tg_pos([2,9],3)?
+    let want = g.view().div(b.view())?.view().mul(a.view())?.view().div(b.view())?.view().sum([0],true)?
+    let id = ps.add(b)?
+    let t = GradTape.new(true)
+    let q = t.div(ps,t.input(a),t.param(ps,id)?)?
+    t.backward_with(mut ps,q,g)?
+    for i in 0..9 { assert ps.grad(id).values()[i].to_bits() == (-want.values()[i]).to_bits() }
+}
+
 test "division gradient survives an overflowing quotient and a zero upstream gradient" {
     // a/b = 1e39 is inf in f32, but db = -g*a/b^2 = -1e-30*1e38/0.01 = -1e10 is finite.
     let ps = ParamSet.new()

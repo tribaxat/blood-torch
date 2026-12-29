@@ -113,6 +113,13 @@ test "cross-entropy has hand values and a gradient of softmax minus one-hot over
     assert ly_close64(c.0.to_f64(),want,0.000001+0.000001*want)
 }
 
+test "cross-entropy preserves a finite mean when one row exceeds the FP32 range" {
+    let x: [f32] = [3.0e38,-3.0e38,0.0,0.0]
+    let loss = ly_loss_of(x,[2,2],[1,0],1.0)?
+    assert std.f32.is_finite(loss.0) && loss.0 == ly_ref_loss(x,2,[1,0]).to_f32()
+    assert ly_grad_near(loss.1,0,[0.5,-0.5,-0.25,0.25],0.0)
+}
+
 test "cross-entropy is stable under large logits and a large common shift" {
     // Naive exp overflows here, so a sum of exponentials would give inf and a NaN loss.
     assert std.f32.is_infinite(std.f32.exp(10000.0))

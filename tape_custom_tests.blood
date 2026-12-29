@@ -107,6 +107,19 @@ test "a first custom contribution still adds to positive zero with one edit" {
     assert ps.grad(w).at([0]) == 7.0
 }
 
+test "a recorded forward checks custom inputs before accepting another set" {
+    let ps = ParamSet.new()
+    let id = ps.add(ct_tensor([1.0])?)?
+    let other = ParamSet.new()
+    let _ = other.add(ct_tensor([2.0])?)?
+    let t = GradTape.new(true)
+    let v = t.param(ps,id)?
+    let bad: Option<TapeError> = try { let _ = ct_identity(mut t,other,v,Devices.cpu_only(),ct_empty_rule)?; Option.None } catch { e => .Some(e) }
+    assert bad == Option.Some(TapeError.Stale { param: id }) && t.len() == 1
+    let _ = ct_identity(mut t,ps,v,Devices.cpu_only(),ct_empty_rule)?
+    assert t.len() == 2
+}
+
 test "a custom operator passes GradCheck" {
     let ps = ParamSet.new()
     let _ = ps.add(ct_tensor([0.3,-0.8,1.4])?)?
