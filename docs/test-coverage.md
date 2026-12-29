@@ -36,7 +36,7 @@ it already owns the behavior. The last column names extra scripts under `verify/
 | Source | Behavior and counterexample | Blood tests | Extra checks |
 | --- | --- | --- | --- |
 | tensor, views | Ownership, aliasing, shapes, strides, empty and oversized layouts, invalid indexes | tensor_tests, views_tests | tensor.ps1, compatibility.ps1 |
-| operators | Scalar references, broadcasting, strided matmul, reduction tails, IEEE division, allocation bounds | operators_tests | compatibility.ps1 |
+| operators | Scalar references, broadcasting, strided matmul, reduction tails, IEEE division, allocation bounds, parallel bit equality, caller-supplied result reuse and shape refusal | operators_tests, operators_into_tests | tensor.ps1, compatibility.ps1 |
 | tape, tape_ops, tape_views, gradcheck | Finite differences, shared gradients, stale values, refused operations and custom rules | tape_tests, tape_ops_tests, tape_views_tests, tape_custom_tests | tensor.ps1, custom-layer.ps1 |
 | layers, attention_ops, gpt_tape | Embeddings, tied weights, causal masking and composed versus specialized GPT updates | layers_tests, gpt_tape_tests | examples.ps1 -Local |
 | params, optimizers, adamw | Shared and frozen parameters, clipping, schedules, malformed state and replay | params_tests, optimizers_tests, checks | classifier.ps1, optimizers.ps1 |
@@ -64,14 +64,14 @@ to the shared protocol only. Check device-specific implementations separately.
 | --- | --- | --- |
 | CLI main and files | `config`, `plan`, `train`, `train-v3`, `score`, `eval`, overwrite refusal and malformed checkpoints | config.ps1, memory.ps1, cli.ps1 |
 | Open, `plan`, `context` | Model defaults, budgets, refusal without replacing the job, frozen model restrictions | config.ps1, batches.ps1, memory.ps1, worker-boundaries.ps1 |
-| `step`, `save`, `restore` | Invalid offsets and windows, snapshot geometry, tokenizer match and next loss and state | batches.ps1, snapshots.ps1, resume.ps1, vocabulary.ps1 |
+| `step`, `save`, `restore` | Invalid offsets and windows, snapshot geometry, tokenizer match, profiling refusal and next loss and state | batches.ps1, snapshots.ps1, resume.ps1, profile-replay.ps1, vocabulary.ps1 |
 | `begin`, `micro`, `cancel` in accumulate | Weighting, incomplete state, invalid masks and counts, retry against a clean two-chunk snapshot | accumulation.ps1, precision.ps1, worker-boundaries.ps1 |
 | `teacher`, `fit` | Rehearsal, batch geometry, long contexts and vocabulary compatibility | attention.ps1, batches.ps1, vocabulary.ps1 |
 | `stream`, `encode`, `score` | Byte boundaries, BPE, partial windows, bounded host streaming and cursor recovery | worker-boundaries.ps1, stream.ps1, vocabulary.ps1, batches.ps1 |
 | `logits`, `generate`, `prefill`, `decode`, `reset` | Absolute positions, seed replay, unavailable CPU cache, CUDA invalidation and fallback | worker-boundaries.ps1, decode.ps1 |
 | `adapt`, `load_adapter`, `save_adapter`, `clear_adapter` in adjust | Readout changes the score, clearing restores baseline, fresh process restores adapted score, base bytes remain identical | adapters.ps1 |
-| `index`, `read`, `ablated`, `xray` | Known continuation, corrupt checksum, four ordered losses, isolated head masking and normalized attention | inspection.ps1 |
-| `projection`, `quiz` in lessons | Score answer tokens only, reject wrong batch sizes, reload folded model and preserve the live one | inspection.ps1 |
+| `index`, `read`, `ablated`, `xray` | Known continuation, corrupt checksum, four ordered losses, isolated head masking on live and averaged models and normalized attention | inspection.ps1 |
+| `projection`, `quiz` in lessons | Score answer tokens only, reject wrong batch sizes, compare folded exports with and without averaging and preserve the live model | inspection.ps1 |
 
 The local CPU worker checks and [resume.ps1](../verify/resume.ps1) use
 [worker-fixture.ps1](../verify/worker-fixture.ps1).

@@ -3,15 +3,18 @@ namespace bloodtorch
 // Mask a head by zeroing just its columns in the output projection of
 // an isolated copy. The original model and the stored optimizer stay intact.
 fn disable_head(mut s: TrainingState, layer: u64, head: u64) fails { std.Malformed } {
-    let g = s.g
+    mask_head(s.g,mut s.p,layer,head)?
+}
+
+priv fn mask_head(g: GPT, mut weights: [f32], layer: u64, head: u64) fails { std.Malformed } {
     if layer == g.layers && g.memory && head == 0 {
-        for i in (g.memory_offset()+16*g.width)..g.count() { s.p[i] = 0.0 }
+        for i in (g.memory_offset()+16*g.width)..g.count() { weights[i] = 0.0 }
         return
     }
     if layer >= g.layers || head >= g.width/32 { fail std.Malformed { at: layer } }
     let offset = g.block(layer).out.offset+32*head
     for i in 0..g.width {
-        for j in 0..32 { s.p[offset+i*g.width+j] = 0.0 }
+        for j in 0..32 { weights[offset+i*g.width+j] = 0.0 }
     }
 }
 

@@ -22,3 +22,4 @@ For CUDA changes add `runtime/build.ps1 -Gpu` and the matching `verify/` script 
 - Saves never replace an existing file.
 - The host owns documents, external sampling and schedules. Do not store them in a checkpoint.
 - For a snapshot change, run `verify/snapshots.ps1`. It checks files from the v0.3.1 formats.
+- For sampler or inspection changes, run [profile-replay.ps1](../verify/profile-replay.ps1) and [inspection.ps1](../verify/inspection.ps1). Check which [weights each operation uses](README.md#batch-geometry) when a moving average is present.

@@ -20,6 +20,12 @@ if ($explicit[2].step -ne 1 -or $explicit[2].loss -ne $control[1].loss) {
     throw 'Even the explicit-offset refusal changed the next sampled step'
 }
 $retry = Invoke-WorkerFixture @($open,$before,@{op='step';profile=$true},$after,$step,$actual) -ErrorsAt @{2='requires_cuda'}
+foreach ($sample in $control[1],$explicit[2],$retry[4]) {
+    if (($sample.loss -isnot [double] -and $sample.loss -isnot [long]) -or
+        ![double]::IsFinite($sample.loss) -or $sample.loss -le 0) {
+        throw 'Expected a finite positive numeric loss after sampling'
+    }
+}
 if ($retry[1].step -ne 0 -or $retry[3].step -ne 0 -or $retry[4].step -ne 1 -or $control[1].step -ne 1) {
     throw 'Wrong step counter around CPU profiling refusal'
 }

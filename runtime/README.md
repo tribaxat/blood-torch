@@ -73,6 +73,8 @@ Each step draws one offset per row or accepts exactly that many `offsets`. Alter
 
 The automatic sampler advances only after a successful update. On CPU, a step with `profile=true` returns `requires_cuda` and leaves the next batch unchanged. Run `./verify/profile-replay.ps1` to compare the snapshots and next loss with a control session.
 
+With a moving average, `read`, `xray` and `ablated` use the averaged model. Ablation mutes the selected head on a private copy. A `projection` request fits and exports the folded update on the live training weights, even when an ordinary model save would export the average. Neither operation changes the next training step. Run `./verify/inspection.ps1` to check both paths.
+
 In Blood use `TrainingState.advance_at` or `GpuTrainer.open_batch` for explicit rows and context. The original methods retain their defaults. Run `./verify/batches.ps1` and repeat with `-Gpu` to check reconfiguration, rejected packets, teacher updates and exact CPU replay. See the [variable-batch GPU checks](../benchmarks/batches/README.md).
 
 ## Inference on CUDA

@@ -50,15 +50,34 @@ $save = @{op='save';versioned=$true;resume=$true;path="$dir/inspected.btr"}
 $baseline = $save.Clone()
 $baseline.path = "$dir/control.btr"
 $control = Invoke-WorkerFixture @($job,$step,$step,$step,$baseline)
-$live = Invoke-WorkerFixture @($job,$step,$step,$export,$scan,$mute,$quiz,$read,$step,$save)
-$reloaded = Invoke-WorkerFixture @(@{base=$export.path;docs=@()},$scan)
+$project = $projection.Clone()
+$project.path = "$dir/projected.bt"
+$plain = $project.Clone()
+$plain.path = "$dir/projected-control.bt"
+$live = Invoke-WorkerFixture @($job,$step,$step,$export,$scan,$mute,$quiz,$read,$project,$step,$save)
+$reloaded = Invoke-WorkerFixture @(@{base=$export.path;docs=@()},$scan,$mute,$read)
 if (($live[4] | ConvertTo-Json -Depth 8 -Compress) -cne ($reloaded[1] | ConvertTo-Json -Depth 8 -Compress)) {
     throw 'Xray must inspect the same moving average as the exported model'
 }
-if ($live[8].loss -ne $control[3].loss -or (Get-FileHash $save.path).Hash -ne (Get-FileHash $baseline.path).Hash) {
+if ($live[5].losses[0].Count -ne 4 -or $live[7].losses[0].Count -ne 4 -or
+    ($live[5].losses[0] -join ',') -eq ($live[7].losses[0] -join ',') -or
+    ($live[5].losses[0] -join ',') -ne ($reloaded[2].losses[0] -join ',') -or
+    ($live[7].losses[0] -join ',') -ne ($reloaded[3].losses[0] -join ',')) {
+    throw 'Ablation must mute the head in the same weights used by read'
+}
+# The projection trains on live weights. Averaging must not replace the folded result.
+$reference = Invoke-WorkerFixture @($job,@{op='step'},@{op='step'},$plain)
+if ($live[8].updates -ne 8 -or $reference[3].updates -ne 8 -or
+    (Get-FileHash $project.path).Hash -eq (Get-FileHash $export.path).Hash -or
+    (Get-FileHash $project.path).Hash -ne (Get-FileHash $plain.path).Hash) {
+    throw 'Projection export discarded the folded weights while averaging'
+}
+if ($live[9].step -ne 3 -or $control[3].step -ne 3 -or
+    $live[9].loss -le 0 -or ![double]::IsFinite($live[9].loss) -or $live[9].loss -ne $control[3].loss -or
+    (Get-FileHash $save.path).Hash -ne (Get-FileHash $baseline.path).Hash) {
     throw 'Inspection changed the next update'
 }
-Write-Output 'Averaged xray and exact replay after inspection passed'
+Write-Output 'Averaged xray and ablation, live projection export and exact replay passed'
 
 # One A -> B observation, matching concordance_tests.blood. Fixed CRC covers
 # little-endian words except the checksum slot. No index writer is required.

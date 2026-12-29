@@ -350,6 +350,8 @@ priv fn save_requested(j: Job, state: TrainingState, req: std.json.Cursor, resum
 priv fn export_projection(j: Job, req: std.json.Cursor) -> str
     needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let candidate = j.state.clone()
+    // train_projection folds into live weights. Never export the unfitted average.
+    candidate.average = Vec.new<f32>()
     candidate.p = train_projection(j.state,j.context,req.field("batches")?.decode<Vec<Vec<Answer>>>()?,req.field("seed")?.as_u64()?)?
     save_requested(j,candidate,req,false)?
     "{\"updates\":8}"
@@ -366,7 +368,10 @@ priv fn inspect_prediction(j: Job, prompt: str) -> str fails { std.Malformed } {
 priv fn read_ablated(j: Job, req: std.json.Cursor) -> str needs { std.tasks.Tasks }
     fails { std.Malformed, std.json.Bad } {
     let muted = j.state.clone()
-    disable_head(mut muted,req.field("layer")?.as_u64()?,req.field("head")?.as_u64()?)?
+    let layer = req.field("layer")?.as_u64()?
+    let head = req.field("head")?.as_u64()?
+    // answer_nats selects the average when present. Keep the live readout weights intact.
+    if muted.average.is_empty() { disable_head(mut muted,layer,head)? } else { mask_head(muted.g,mut muted.average,layer,head)? }
     read_choices(muted,j.index,j.context,req.field("questions")?.decode<Vec<Choice>>()?)?
 }
 
