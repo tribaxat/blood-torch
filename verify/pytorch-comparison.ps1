@@ -147,6 +147,7 @@ $compilerEnv = @{
 $counter = 0
 # Workers of the BloodTorch _parallel operators (protocol version 2): the physical cores, recorded in environment.json.
 $physicalCores = [int](Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum
+if ($physicalCores -lt 1) { throw "Physical core count is $physicalCores" }
 function Invoke-Side([string]$Side, [object]$Job, [string]$Mode, [int]$Round) {
     $script:counter++
     $log = "$dir/raw/{0:D4}-$Mode-$Side-$($Job.case)-$($Job.config)-r$Round.txt" -f $script:counter
@@ -260,7 +261,8 @@ $meta = [ordered]@{
     torch_openmp = $pt['openmp']
     torch_float32_matmul_precision = $pt['matmul_precision']
     torch_tf32_matmul = $pt['tf32_matmul']
-    parallel_workers = 'BloodTorch variant parallel (all only): the _parallel operator with workers = physical_cores. Variant into (both settings): add_into, mul_into and sum_into into one result allocated before the windows, one thread, timing the call only'
+    parallel_workers = $physicalCores
+    bloodtorch_variants = 'BloodTorch variant parallel (all only): the _parallel operator with workers = parallel_workers (the physical cores). Variant into (both settings): add_into, mul_into and sum_into into one result allocated before the windows, one thread, timing the call only'
     thread_settings = 'one thread: BloodTorch operators and composed GPT as always, the specialized trainer with gradient() on one thread, PyTorch with torch.set_num_threads(1), set_num_interop_threads(1), OMP_NUM_THREADS=1 and MKL_NUM_THREADS=1. all: BloodTorch operators and composed GPT unchanged on one thread, the specialized trainer with parallel_gradient over min(rows, 8) task groups, PyTorch with its default thread count (torch_default_threads)'
     blood_build = 'blood build --release, default CPU target; the PTX of CUDA is assembled by the driver'
     scale = $scale
@@ -294,6 +296,27 @@ foreach ($j in $jobs) {
 }
 Write-Host "All $($checks.Count) correctness checks passed"
 
+# Protocol version 2: the variants and checks of a CPU operator case are fixed by the protocol, not by what the programs printed.
+# A variant that printed nothing fails here instead of dropping out of windows.csv and the report.
+function Get-Planned($j) {
+    $op = $j.device -eq 'cpu' -and $j.case -notlike 'gpt_*'
+    $matmul = $j.case -like 'matmul_*'
+    $all = $j.config -eq 'all'
+    $v = @('library'); $c = @()
+    if ($op) {
+        if ($all) { $v += 'parallel'; $c += @{ what = 'parallel_vs_library'; side = 'bloodtorch' }, @{ what = 'parallel_result_vs_bloodtorch'; side = 'pytorch' } }
+        if (!$matmul) { $v += 'into'; $c += @{ what = 'into_vs_library'; side = 'bloodtorch' }, @{ what = 'into_result_vs_bloodtorch'; side = 'pytorch' } }
+    }
+    [pscustomobject]@{ variants = $v; checks = $c; op = $op }
+}
+foreach ($j in $jobs) {
+    $plan = Get-Planned $j
+    foreach ($c in $plan.checks) {
+        $n = @($checks | Where-Object { $_.phase -eq 'check' -and $_.case -eq $j.case -and $_.config -eq $j.config -and $_.what -eq $c.what }).Count
+        if ($n -ne 1) { throw "Expected one check $($c.what) for $($j.case) ($($j.config)), got $n" }
+    }
+}
+
 # ---------------------------------------------------------------- timing, alternating the side that goes first
 $watch = [Diagnostics.Stopwatch]::StartNew()
 for ($round = 1; $round -le $Rounds; $round++) {
@@ -320,6 +343,12 @@ foreach ($j in $jobs) {
         $mine = @($windows | Where-Object { $_.case -eq $j.case -and $_.config -eq $j.config -and $_.side -eq $side })
         $variants = @($mine.variant | Sort-Object -Unique)
         if (!$variants.Count) { throw "No windows from $side for $($j.case) ($($j.config))" }
+        # Operator cases must have exactly the planned BloodTorch variants; PyTorch has library only (unavailable variants are reported).
+        $plan = Get-Planned $j
+        if ($plan.op) {
+            $want = if ($side -eq 'bloodtorch') { @($plan.variants | Sort-Object) } else { @('library') }
+            if (($variants -join ',') -ne ($want -join ',')) { throw "Variants of $side for $($j.case) ($($j.config)): got $($variants -join ','), expected $($want -join ',')" }
+        }
         foreach ($v in $variants) {
             $n = @($mine | Where-Object { $_.variant -eq $v }).Count
             if ($n -ne $planned*$Rounds) { throw "Expected $($planned*$Rounds) windows from $side $v for $($j.case) ($($j.config)), got $n" }

@@ -303,10 +303,10 @@ fn run_op(dir: str, out: str, name: str, timed: bool, smoke: bool, all: bool, wo
         let warm: u64 = if smoke { 1 } else { 2 }
         let wins: u64 = if smoke { 2 } else { 5 }
         let reps: u64 = if smoke { 1 } else { c.reps }
-        // The variants alternate which goes first, window by window, as the GPT variants do.
+        // The first variant rotates with the window index, so each variant also goes in the middle and last (two variants: as the GPT).
         for i in 0..(warm+wins) {
             for step in 0..variants.len() {
-                let v = variants[if i % 2 == 0 { step } else { variants.len()-1-step }]
+                let v = variants[(i+step) % variants.len()]
                 sink = sink+op_window(c,name,v,if i < warm { "warmup" } else { "sample" },i,reps,workers,mut o)?
             }
         }
@@ -440,6 +440,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, bloodtorch.TensorError, bl
         let smoke = args[5] == "smoke"
         let name = args[3]
         let workers = std.num.parse_u64(args[6]) ?? 0
+        if workers == 0 { fail std.Malformed { at: 6 } }
         let sink: f32 = 0.0
         if name.starts_with("gpt_") {
             let found = false
