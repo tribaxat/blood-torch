@@ -23,7 +23,7 @@ provide { bloodtorch.Cuda } {
 - `download(c, t)` returns new contiguous host storage in row-major order. A tensor that already is row-major from offset 0 (every operator result) is adopted without a second copy. Other layouts are gathered like `to_tensor`.
 - `zeros(mut c, shape, dtype)` allocates and clears. Results of operators are new contiguous tensors at offset 0.
 - Every transfer and operator waits for the device, so a failure belongs to the call that caused it.
-- A released block is not always returned to the driver. The context keeps up to 64 freed blocks and 32 MiB, reuses one for the next request of exactly its size, and frees them all in `close`. The driver sees fewer allocations, which cost far more than a launch at the sizes of a layer. Cached bytes are not in `live()`, `limit` counts `live()` only, and a request the driver refuses empties the cache and is made once more before it is `OutOfMemory`. A reused block is not cleared: every operator writes its whole result, and `zeros` clears its own. A free that the driver refuses while a block is evicted is reported as `CudaError.Driver` with `CudaCall.Free` by the call that caused it. The driver's free memory can read up to 32 MiB lower than `live()` explains until `close`.
+- A released block is not always returned to the driver. The context keeps up to 64 freed blocks and 32 MiB, reuses one for the next request of exactly its size, and frees them all in `close`. The driver sees fewer allocations, which cost far more than a launch at the sizes of a layer. Cached bytes are not in `live()`, `limit` counts `live()` only, and a driver allocation refusal with a nonempty cache triggers a flush and one retry. With an empty cache the refusal returns `OutOfMemory` immediately. A reused block is not cleared: every operator writes its whole result, and `zeros` clears its own. A free that the driver refuses while a block is evicted is reported as `CudaError.Driver` with `CudaCall.Free` by the call that caused it. The driver's free memory can read up to 32 MiB lower than `live()` explains until `close`.
 
 ## Supported subset
 
@@ -77,7 +77,7 @@ It keeps these guarantees of the CPU tape, and the check exercises each:
 
 - **Refusals come before any work.** The order is `UnknownVar` (a `Var` out of range, which a `Var` of a longer tape also is), then `NonScalarRoot` for `backward` (it reads the length of the root first), then `CudaError.ForeignTensor` (a tape that holds a tensor of another context), `SeedShape`, `UnknownParam` and `Stale`. Only parameters that feed the root are checked for staleness. None allocates, launches or writes a gradient. A parameter is stale when its shape, its edit count or the digest of its values differs from the leaf. Writing back the same value is stale too.
 - **A refused operation leaves nothing behind.** A shape error, an unsupported op or an allocation that fails pushes no node and frees what it made.
-- **Failures leave the gradients as they were.** Backward makes its scratch in a pool that is freed on every exit. The gradients are read back first and added to the set last. Tested by shrinking the budget with `CudaContext.limit` until backward fails at each allocation in turn.
+- **Failures leave the gradients as they were.** Backward reads gradients into host buffers, releases its scratch pool, then adds the gradients to the set. A failed final eviction reports `CudaError.Driver` with `CudaCall.Free` before the first write. The final pool sweep preserves any earlier backward error. Within an operator, a failed discard can take precedence over a launch or copy error.
 - **Constants get no gradient.** A node that no parameter feeds has no buffer and no rule, so backward launches nothing for it.
 - **A value used twice accumulates.** Each use adds into the gradient of the value, and so does a second `backward`. `backward` never clears: `ps.zero_grad()` does, on the host.
 - **Memory returns.** `backward` frees all it allocated and `clear` frees the tape, so `live()` is back at its start.
@@ -127,7 +127,16 @@ Fixed before the runs. Add and multiply must equal the CPU bit for bit, NaNs cou
 pwsh -NoProfile -File verify/cuda-tensors.ps1
 ```
 
-It needs an NVIDIA GPU and fails with a message without one. It builds a program against the CUDA sources, compares 187 cases with the CPU operators and the CPU tape, and writes `raw.txt` and `results.json` to a new folder in `runs/`. On the machine below the program runs in 0.5 s and the whole script, with the compile, takes about 9 s. The record has the revision, GPU, driver, compute capability, toolchain, program and library hashes, tolerances and the dispatch per case (`add_f32`, `mul_f32`, `sum_f32`, `cublasSgemm_v2`, or `none`). A backward case lists the kernels it launched, as `backward+add_f32+...`. A case passes only if `launched` counted the launch, so a result computed on the CPU and uploaded fails. Cases that fail before a launch or have an empty result are `none`. The script also refuses to start when the GPU load is 40% or more, and names a missing driver or CUDA toolkit. It measures no timings except the run total and must not be quoted as a benchmark. Run it alone on the GPU.
+The check stages a [private test fixture](../verify/cuda-cache.blood.txt)
+that can simulate a driver allocation refusal or report a failure after a
+real free succeeds. It verifies the [cache bounds](memory.md#cuda-tensor-cache),
+exact-size reuse alongside a live tensor, one retry after a flush, the first
+free error on eviction, flush and close, and unchanged gradients on a failed
+backward followed by a successful retry. A changing graph checks the 32 MiB
+host staging limit including buffers left by earlier passes. These cases test error handling.
+Physical device failure remains untested.
+
+It needs an NVIDIA GPU and fails with a message without one. It builds a program against the CUDA sources, runs 197 cases including comparisons with the CPU operators and tape, and writes `raw.txt` and `results.json` to a new folder in `runs/`. On the machine below the program runs in 0.5 s and the whole script, with the compile, takes about 9 s. The record has the revision, GPU, driver, compute capability, toolchain, program and library hashes, tolerances and the dispatch per case (`add_f32`, `mul_f32`, `sum_f32`, `cublasSgemm_v2`, or `none`). A backward case lists the kernels it launched, as `backward+add_f32+...`. A case passes only if `launched` counted the launch, so a result computed on the CPU and uploaded fails. Cases that fail before a launch or have an empty result are `none`. The script also refuses to start when the GPU load is 40% or more, and names a missing driver or CUDA toolkit. It measures no timings except the run total and must not be quoted as a benchmark. Run it alone on the GPU.
 
 Cases of the operators: full-mantissa sums at every block size from 32 to 1024 threads and a cancelling sum, a tensor of another context, contiguous, transposed, sliced, stride-0 and broadcast inputs, scalars, odd and empty shapes, 129 and 1,000,003 elements, NaN, infinities and signed zeros, the refusals above, 100 repeated round trips, 200 operator cycles with exact accounting, results written into blocks reused from the cache, 100 block sizes passing through the cache, a missing device, and an allocation refused by the limit and by the driver. A tape case checks that a gradient of -0.0 inputs reads +0.0 in the set, as on the CPU, and that two sign flips inside one lane of the parameter digest are still `Stale`.
 
@@ -143,7 +152,7 @@ Not part of CI and not a check. It writes the raw timing windows (`windows.csv`)
 
 ## Evidence
 
-Verified on one RTX 3090 (sm_86), driver 621.14, CUDA 13 toolchain, device index 0: 187 cases, no failure, no byte left at close. See the folder the script writes. Nine hand mutations of the tape in a scratch copy (swapped operands of the product rule, a matrix product without its transpose, gradients for constants, no edit-count check, no cleanup, no accumulation, no sum rule, no unbroadcast, no seed check) were each caught.
+Verified on one RTX 3090 (sm_86), driver 621.14, CUDA 13 toolchain, device index 0. All 197 cases passed with zero live bytes at close. See the folder the script writes. Nine hand mutations of the tape in a scratch copy (swapped operands of the product rule, a matrix product without its transpose, gradients for constants, no edit-count check, no cleanup, no accumulation, no sum rule, no unbroadcast, no seed check) were each caught.
 
 Unverified:
 
@@ -151,8 +160,7 @@ Unverified:
 - Writes past the end of a result. The driver pads allocations, so a one-element overrun is invisible to this check. It needs `compute-sanitizer`, which the toolkit here lacks.
 - The busy-GPU refusal of the scripts: it was not triggered.
 - Any other GPU, driver or device index other than 0 and the missing device 1.
-- A real driver failure after the result was allocated (launch, copy or cuBLAS status), in an operator or during backward: the cleanup in that path was not triggered. Backward is exercised only with allocation failures from `CudaContext.limit`, at every allocation of one graph. On Windows (WDDM) a 4 GiB request succeeded with less than 4 GiB free, so memory exhaustion was not reproduced. Only an impossible size (status 2) and the context limit were exercised.
-- `Driver` errors.
+- Real launch, copy, cuBLAS and free failures, and physical memory exhaustion. On Windows (WDDM) a 4 GiB request succeeded with less than 4 GiB free. The suite exercises the context limit, a real impossible-size refusal, and injected allocation and free statuses.
 - Concurrent use of one context or one tape from several threads.
 - Training a model beyond the five-step linear loop. Layer norm, GELU, softmax, embedding and attention have no CUDA tape rule and are unverified on CUDA.
 - A tape of a closed context that a new context reused.

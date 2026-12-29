@@ -28,3 +28,22 @@ All fields are bytes except counts and flags. These are FP32 plans. The optimize
 * Planning permits up to 65,536 targets, 4,096 positions and 65,536 vocabulary entries within the parameter ceiling. It checks operand bounds and 32-bit tensor index limits before creating buffers. A false CUDA support flag indicates a projection for an unsupported execution shape. A true flag indicates a compatible geometry, without establishing memory fit, numerical parity or successful training.
 
 See the [measured comparison and full sweep](../benchmarks/memory/README.md).
+
+## CUDA tensor cache
+
+The [CUDA tensor API](cuda-tensors.md#ownership-and-transfer) has its own
+allocator outside the specialized trainer's plan. Each open `CudaContext`
+can retain up to 64 released device blocks totaling at most 32 MiB.
+`live()` and `limit` count live tensor storage only. Cached blocks still
+occupy VRAM in `nvidia-smi` and reduce the space reported by `free_bytes()`.
+An exact-size request can reuse one. A driver allocation failure with a
+nonempty cache triggers a flush and one retry. Release all live tensors
+and clear all tapes before `close`, which frees the cache.
+
+Separately, backward can retain up to 32 MiB of gradient data in host
+buffers between passes. This includes buffers from earlier graphs with
+more leaves. A larger pass can temporarily use more while reading gradients.
+
+[verify/cuda-tensors.ps1](../verify/cuda-tensors.ps1) checks the cache bound
+directly. Its separate 64 MiB allowance for changes in device-wide free
+memory covers other activity and does not increase the cache limit.

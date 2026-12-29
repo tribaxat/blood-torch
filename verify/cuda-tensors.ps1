@@ -34,6 +34,7 @@ Get-Content "$root/gpu/package.blood" | Where-Object { $_ -notmatch 'entry:' } |
 'Workspace { members: ["lib","app"] }' | Set-Content "$dir/workspace.blood" -Encoding ascii
 'Package { name: "cuda_tensors", entry: "cuda_tensors.main", deps: [Dep { name: "bloodtorch", source: .Path { path: "../lib" }, caps: [.Scheduler], allow_ffi: true }] }' | Set-Content "$dir/app/package.blood" -Encoding ascii
 Copy-Item "$PSScriptRoot/cuda-tensors.blood.txt" "$dir/app/main.blood"
+Copy-Item "$PSScriptRoot/cuda-cache.blood.txt" "$dir/lib/cache_fixture.blood"
 $meta = [ordered]@{
     revision = git -C $root rev-parse HEAD
     dirty = [bool](git -C $root status --porcelain)
@@ -46,6 +47,7 @@ $meta = [ordered]@{
     blood = ((& "$root/.tools/bin/blood.exe" --version) -join ' ')
     os = [Environment]::OSVersion.VersionString
     program_sha256 = (Get-FileHash "$PSScriptRoot/cuda-tensors.blood.txt").Hash
+    cache_fixture_sha256 = (Get-FileHash "$PSScriptRoot/cuda-cache.blood.txt").Hash
     library_sha256 = (Get-FileHash "$root/gpu/tensor_cuda.blood").Hash
     tape_sha256 = (Get-FileHash "$root/gpu/tensor_cuda_tape.blood").Hash
     tolerances = 'add, mul: bit-identical to the CPU (NaNs equal). sum: infinities, NaNs and zeros bit-identical, others within 2*n*2^-53*sum(|x|)+2^-23*|cpu|. A case passes only if the context counted the launch. matmul: 2*k*u/(1-k*u)*sum(|a||b|), u=2^-24, per element. Gradients and forward values of a graph: within 2*gamma*A+2^-23*|cpu| per element, gamma=L*u/(1-L*u), u=2^-24, A the CPU result from absolute inputs, L the declared bound of the case on terms per element, non-finite values bit-identical; a second backward doubles every gradient bit for bit. Memory: context count exact, free-memory drift at most 64 MiB.'
@@ -80,4 +82,8 @@ $meta.finished_utc = [datetime]::UtcNow.ToString('o')
 $lines | Where-Object { "$_" -match "^(device|free_bytes)" } | ForEach-Object { Write-Host $_ }
 $lines | Where-Object { "$_" -match 'FAIL|summary|error|failed' } | ForEach-Object { Write-Host $_ }
 Write-Host "gpu=$($meta.gpu) cases=$($meta.cases) failed=$($meta.failed) dispatch=$($meta.dispatch -join ',') run_seconds=$($meta.run_seconds)"
-if ($code -ne 0 -or $meta.failed -ne 0 -or $meta.cases -lt 170 -or !($lines -match '^summary ')) { throw "CUDA tensor check failed (exit $code)" }
+$summary = @($lines -match '^summary ')
+if ($code -ne 0 -or $meta.failed -ne 0 -or $meta.cases -ne 197 -or $summary.Count -ne 1 -or
+    $summary[0] -ne "summary cases=$($meta.cases) failed=0 live_bytes_at_close=0") {
+    throw "CUDA tensor check failed (exit $code)"
+}

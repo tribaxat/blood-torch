@@ -27,6 +27,8 @@ struct CudaContext {
     priv hits: [u64; 4],
     // Freed device blocks kept for reuse: slot i holds pointer cptr[i] of cbytes[i] bytes, 0 when empty.
     priv cptr: Vec<u64>, priv cbytes: Vec<u64>, priv held: u64, priv cursor: u64,
+    // Only the verification fixture arms these per-context countdowns.
+    priv fail_alloc: u64 = 0, priv fail_free: i32 = 0,
     // Host buffers of the last backward pass, one per parameter leaf. Freed when the context is dropped.
     priv stage: Vec<Vec<f32>>
 }
@@ -233,6 +235,14 @@ fn CudaContext.free_bytes(c: CudaContext) -> u64 needs { Cuda } fails { CudaErro
     free[0]
 }
 
+priv fn CudaContext.request(mut c: CudaContext, mut out: Vec<u64>, bytes: u64) -> i32 needs { Cuda } {
+    if c.fail_alloc > 0 {
+        c.fail_alloc = c.fail_alloc-1
+        return 2 // CUDA_ERROR_OUT_OF_MEMORY
+    }
+    Cuda.device_alloc(mut out,bytes)
+}
+
 // Takes a cached block of exactly this size when there is one, else asks the driver. When the driver
 // refuses, the cache is freed and the request is made once more. The contents are not cleared.
 priv fn CudaContext.alloc(mut c: CudaContext, elems: u64) -> u64 needs { Cuda } fails { CudaError } {
@@ -248,10 +258,10 @@ priv fn CudaContext.alloc(mut c: CudaContext, elems: u64) -> u64 needs { Cuda } 
         }
     }
     let out = Vec.filled<u64>(1,0)
-    let status = Cuda.device_alloc(mut out,elems*4)
+    let status = c.request(mut out,elems*4)
     if status != 0 && c.held > 0 {
         let freed = c.flush()
-        status = Cuda.device_alloc(mut out,elems*4)
+        status = c.request(mut out,elems*4)
         // A failed free is reported, as by the call that would have freed the block, and the new block is given back.
         if freed != 0 {
             if status == 0 { let _ = Cuda.device_free(out[0]) }
@@ -269,7 +279,14 @@ priv fn CudaContext.evict(mut c: CudaContext, i: u64) -> i32 needs { Cuda } {
     c.held = c.held-c.cbytes[i]
     let p = c.cptr[i]
     c.cptr[i] = 0
-    Cuda.device_free(p)
+    // Always release the real allocation. Distinct injected statuses test first-error ordering.
+    let status = Cuda.device_free(p)
+    if status == 0 && c.fail_free > 0 {
+        let injected = c.fail_free
+        c.fail_free = c.fail_free-1
+        return injected
+    }
+    status
 }
 
 // Frees every cached block. Returns the first failing status.

@@ -1,0 +1,31 @@
+namespace bloodtorch
+
+// Staged only by cuda-tensors.ps1. Keep injection and pointer inspection out of the SDK.
+fn cache_faults(mut c: CudaContext, allocations: u64, frees: i32) {
+    c.fail_alloc = allocations
+    c.fail_free = frees
+}
+
+fn cache_matches(c: CudaContext, blocks: u64, bytes: u64, allocations: u64, frees: i32) -> bool {
+    let count: u64 = 0
+    let held: u64 = 0
+    for i in 0..c.cptr.len() {
+        if c.cptr[i] != 0 {
+            count = count+1
+            held = held+c.cbytes[i]
+        }
+    }
+    count == blocks && held == bytes && c.held == bytes && c.fail_alloc == allocations && c.fail_free == frees
+}
+
+fn cache_address(t: CudaTensor) -> u64 { t.ptr }
+
+fn cache_bounded(c: CudaContext) -> bool {
+    c.cptr.len() == 64 && c.held <= 33554432
+}
+
+fn cache_stage_bytes(c: CudaContext) -> u64 {
+    let total: u64 = 0
+    for i in 0..c.stage.len() { total = total+c.stage[i].len()*4 }
+    total
+}

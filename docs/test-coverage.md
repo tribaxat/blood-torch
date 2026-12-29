@@ -91,7 +91,9 @@ A missing reply or failed process in a successful session fails the check.
 - Build the CUDA worker and run the starred scripts in the verification guide
   with `-Gpu`, except the large ladder. These cover distill and precision.
   Run `decode.ps1` for cached decoding and `cuda-tensors.ps1` for tensor_cuda
-  and tensor_cuda_tape. Keep the [numerical limits](baseline.md#what-must-match).
+  and tensor_cuda_tape. The [CUDA tensor check](cuda-tensors.md#check)
+  exercises per-context allocation and free faults, bounded reuse, and gradient
+  replay after a failed eviction. Keep the [numerical limits](baseline.md#what-must-match).
 - The root build exercises the workspace, CLI, one-step and tensor packages.
   `gpu/library.ps1 -Run` builds the CUDA example. Classifier, custom-layer and GPT
   consumers have separate scripts. `examples.ps1 -Local` checks local sources,

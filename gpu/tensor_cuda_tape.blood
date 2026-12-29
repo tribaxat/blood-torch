@@ -109,9 +109,14 @@ priv fn CudaContext.drop_at(mut c: CudaContext, mut pool: Vec<CudaTensor>, i: u6
     cuda_give(mut c,p,n)
 }
 
-// Cleanup on any exit. A driver status is ignored here: the pass already has its result.
-priv fn CudaContext.sweep(mut c: CudaContext, mut pool: Vec<CudaTensor>) needs { Cuda } {
-    for i in 0..pool.len() { let _ = c.drop_at(mut pool,i) }
+// Drain the whole pool even when one eviction fails.
+priv fn CudaContext.sweep(mut c: CudaContext, mut pool: Vec<CudaTensor>) -> i32 needs { Cuda } {
+    let first: i32 = 0
+    for i in 0..pool.len() {
+        let status = c.drop_at(mut pool,i)
+        if first == 0 { first = status }
+    }
+    first
 }
 
 // Same device memory under another layout. Never released and never kept in the pool.
@@ -208,7 +213,8 @@ fn CudaTape.backward_with(mut c: CudaContext, t: CudaTape, mut ps: ParamSet, roo
         }
     }
     let pool = Vec.new<CudaTensor>()
-    defer { c.sweep(mut pool) }
+    // Preserve the original failure if cleanup also fails. drop_at clears each pointer.
+    errdefer { let _ = c.sweep(mut pool); c.stage.clear() }
     let gs = Vec.filled<u64>(n,std.u64.MAX)
     if need[root.at] {
         let s = cuda_keep(mut pool,CudaTensor.upload(mut c,seed.view())?)
@@ -282,6 +288,8 @@ fn CudaTape.backward_with(mut c: CudaContext, t: CudaTape, mut ps: ParamSet, roo
             }
         }
     }
+    // Readback is complete. Report any final eviction failure before changing the set.
+    cuda_ok(c.sweep(mut pool),.Free)?
     let at: u64 = 0
     let kept: u64 = 0
     for i in 0..n {
@@ -304,7 +312,8 @@ fn CudaTape.backward_with(mut c: CudaContext, t: CudaTape, mut ps: ParamSet, roo
             }
         }
     }
-    // A pass over a very large set does not leave its buffers behind.
+    // A smaller graph can leave buffers from earlier passes beyond its last leaf.
+    for i in at..c.stage.len() { kept = kept+c.stage[i].len()*4 }
     if kept > CUDA_CACHE_BYTES { c.stage.clear() }
 }
 

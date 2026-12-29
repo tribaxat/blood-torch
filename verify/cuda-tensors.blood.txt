@@ -462,13 +462,112 @@ fn memory(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda, 
     bloodtorch.CudaTensor.release(mut c,move zeroed)?
     // Blocks of 100 different sizes, 4 MiB each, pass through the cache, which holds at most 32 MiB: without the byte limit 64 of them would stay (256 MiB).
     let free3 = c.free_bytes()?
+    let bounded = true
     for i in 0..100 {
         let big = bloodtorch.CudaTensor.zeros(mut c,[1048576+i*64],.F32)?
         bloodtorch.CudaTensor.release(mut c,move big)?
+        bounded = bounded && bloodtorch.cache_bounded(c)
     }
     let free4 = c.free_bytes()?
     let drift4 = if free3 > free4 { free3-free4 } else { free4-free3 }
-    note(mut t,"100 blocks of different sizes stay within the 32 MiB cache (drift $drift4 bytes)",c.live() == 0 && drift4 <= 33554432+67108864,"none")?
+    note(mut t,"100 blocks of different sizes stay within the 32 MiB cache (drift $drift4 bytes)",bounded && c.live() == 0 && drift4 <= 33554432+67108864,"none")?
+}
+
+// Use an empty cache so that every eviction, hit and driver retry is deterministic.
+fn cache_failures(mut t: Tally) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TensorError, bloodtorch.TapeError, std.sys.IoError } {
+    let c = bloodtorch.CudaContext.open(0)?
+    let host = data([17],612)?
+    let live = bloodtorch.CudaTensor.upload(mut c,host.view())?
+    let spare = bloodtorch.CudaTensor.upload(mut c,host.view())?
+    let address = bloodtorch.cache_address(spare)
+    bloodtorch.CudaTensor.release(mut c,move spare)?
+    let next = bloodtorch.CudaTensor.zeros(mut c,[17],.F32)?
+    let reused = bloodtorch.cache_address(next) == address && address != bloodtorch.cache_address(live)
+    note(mut t,"same-size reuse preserves a live tensor",reused && c.live() == 136 && same(host,bloodtorch.CudaTensor.download(c,live)?) && same(bloodtorch.Tensor.zeros([17])?,bloodtorch.CudaTensor.download(c,next)?),"none")?
+    bloodtorch.CudaTensor.release(mut c,move next)?
+    bloodtorch.CudaTensor.release(mut c,move live)?
+
+    let ready = bloodtorch.cache_matches(c,2,136,0,0)
+    bloodtorch.cache_faults(mut c,1,0)
+    let retried = bloodtorch.CudaTensor.upload(mut c,data([19],613)?.view())?
+    note(mut t,"driver OOM flushes the cache and retries",ready && c.live() == 76 && bloodtorch.cache_matches(c,0,0,0,0) && same(data([19],613)?,bloodtorch.CudaTensor.download(c,retried)?),"none")?
+    bloodtorch.CudaTensor.release(mut c,move retried)?
+    bloodtorch.cache_faults(mut c,3,0)
+    let refused = try {
+        let unexpected = bloodtorch.CudaTensor.zeros(mut c,[20],.F32)?
+        bloodtorch.CudaTensor.release(mut c,move unexpected)?
+        false
+    } catch { bloodtorch.CudaError.OutOfMemory { bytes, status } => bytes == 80 && status == 2, _ => false }
+    note(mut t,"persistent driver OOM retries exactly once",refused && c.live() == 0 && bloodtorch.cache_matches(c,0,0,1,0),"none")?
+
+    bloodtorch.cache_faults(mut c,0,0)
+    for i in 21..23 {
+        let d = bloodtorch.CudaTensor.zeros(mut c,[i],.F32)?
+        bloodtorch.CudaTensor.release(mut c,move d)?
+    }
+    bloodtorch.cache_faults(mut c,1,2)
+    let flush = try {
+        let unexpected = bloodtorch.CudaTensor.zeros(mut c,[23],.F32)?
+        bloodtorch.CudaTensor.release(mut c,move unexpected)?
+        false
+    } catch { bloodtorch.CudaError.Driver { call, status } => call == .Free && status == 2, _ => false }
+    note(mut t,"failed OOM flush drains both blocks and reports the first Free",flush && c.live() == 0 && bloodtorch.cache_matches(c,0,0,0,0),"none")?
+
+    for i in 1..65 {
+        let d = bloodtorch.CudaTensor.zeros(mut c,[i],.F32)?
+        bloodtorch.CudaTensor.release(mut c,move d)?
+    }
+    let full = bloodtorch.cache_matches(c,64,8320,0,0)
+    let extra = bloodtorch.CudaTensor.zeros(mut c,[65],.F32)?
+    bloodtorch.cache_faults(mut c,0,1)
+    let eviction = try { bloodtorch.CudaTensor.release(mut c,move extra)?; false }
+        catch { bloodtorch.CudaError.Driver { call, status } => call == .Free && status == 1, _ => false }
+    note(mut t,"the 65th release reports an eviction failure and stays bounded",full && eviction && c.live() == 0 && bloodtorch.cache_matches(c,64,8320-4+260,0,0),"none")?
+
+    // With a parameter as root, backward adopts the seed. The only eviction is the final sweep.
+    let ps = bloodtorch.ParamSet.new()
+    let w = ps.add(data([67],615)?)?
+    let tape = bloodtorch.CudaTape.new()
+    let root = bloodtorch.CudaTape.param(mut c,mut tape,ps,w)?
+    let seed = data([67],616)?
+    bloodtorch.cache_faults(mut c,0,1)
+    let failed = try { bloodtorch.CudaTape.backward_with(mut c,tape,mut ps,root,seed)?; false }
+        catch { bloodtorch.CudaError.Driver { call, status } => call == .Free && status == 1, _ => false }
+    note(mut t,"a failed final eviction leaves gradients unchanged",failed && c.live() == 268 && same(ps.grad(w),bloodtorch.Tensor.zeros([67])?),"none")?
+    let retry = data([67],617)?
+    bloodtorch.CudaTape.backward_with(mut c,tape,mut ps,root,retry)?
+    note(mut t,"a retry commits only the new seed after scratch reuse",same(ps.grad(w),retry) && c.live() == 268,"none")?
+    bloodtorch.CudaTape.clear(mut c,mut tape)?
+    let empty = c.live() == 0
+    bloodtorch.cache_faults(mut c,0,2)
+    let closed = try { bloodtorch.CudaContext.close(move c)?; false }
+        catch { bloodtorch.CudaError.Driver { call, status } => call == .Free && status == 2, _ => false }
+    note(mut t,"close reports the first failed cache free",closed && empty,"none")?
+}
+
+// Replace two 12 MiB leaves with one 24 MiB leaf. A trailing host buffer can outlive its leaf.
+fn shrinking_graph(mut t: Tally) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TensorError, bloodtorch.TapeError, std.sys.IoError } {
+    let c = bloodtorch.CudaContext.open(0)?
+    let ok = true
+    for size in [3145728u64,6291456] {
+        let ps = bloodtorch.ParamSet.new()
+        let w = ps.add(bloodtorch.Tensor.zeros([size])?)?
+        let tape = bloodtorch.CudaTape.new()
+        let root = bloodtorch.CudaTape.param(mut c,mut tape,ps,w)?
+        if size == 3145728 {
+            let second = bloodtorch.CudaTape.param(mut c,mut tape,ps,w)?
+            root = bloodtorch.CudaTape.binary(mut c,mut tape,root,second,.Add)?
+        }
+        let seed = bloodtorch.Tensor.zeros([size])?
+        seed.set([size-1],3.0)
+        bloodtorch.CudaTape.backward_with(mut c,tape,mut ps,root,seed)?
+        bloodtorch.CudaTape.clear(mut c,mut tape)?
+        ok = ok && c.live() == 0 && ps.grad(w).at([size-1]) == (if size == 3145728 { 6.0 } else { 3.0 })
+        if size == 3145728 { ok = ok && bloodtorch.cache_stage_bytes(c) == 25165824 }
+    }
+    let bytes = bloodtorch.cache_stage_bytes(c)
+    note(mut t,"host staging after a smaller graph stays within 32 MiB ($bytes bytes)",ok && bytes <= 33554432 && c.launched(.Add) > 0,"backward+add_f32")?
+    bloodtorch.CudaContext.close(move c)?
 }
 
 // The first contribution to a gradient is the contribution itself, not a sum into zeros. That differs
@@ -1139,6 +1238,8 @@ pub fn main() fails { std.Malformed, std.sys.IoError, bloodtorch.CudaError, bloo
         refusals(mut t,mut c)?
         transfers(mut t,mut c)?
         memory(mut t,mut c)?
+        cache_failures(mut t)?
+        shrinking_graph(mut t)?
         gradients(mut t,mut c)?
         signed_zero(mut t,mut c)?
         training(mut t,mut c)?

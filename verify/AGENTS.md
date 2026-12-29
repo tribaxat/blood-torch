@@ -49,6 +49,7 @@ CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseli
 ## Rules
 
 - Run timing scripts alone, with no concurrent builds or checks. Follow the [benchmark guide](../benchmarks/AGENTS.md) for driver refusals.
+- Run [cuda-tensors.ps1](cuda-tensors.ps1) alone on the GPU. Its [cache fixture](cuda-cache.blood.txt) belongs only in this staged check. Keep the exact case count and the zero-live-byte summary in sync with the [CUDA guide](../docs/cuda-tensors.md#check).
 - Select checks by affected behavior, including callers of shared helpers. Document changes to inputs, expected failures and supported flags in the [coverage map](../docs/test-coverage.md) and applicable protocol.
 - Exercise a rejection with a single invalid input and a valid control. Verify the specific error, exit status and any required unchanged state. A crash cannot establish a typed refusal.
 - Python and C++ files here are optional references. No required check may depend on them.
