@@ -1,0 +1,9 @@
+info,matmul_nn_l,threads,1
+window,matmul_nn_l,library,warmup,0,2,43744600
+window,matmul_nn_l,library,warmup,1,2,43430300
+window,matmul_nn_l,library,sample,2,2,43571000
+window,matmul_nn_l,library,sample,3,2,43289700
+window,matmul_nn_l,library,sample,4,2,43661000
+window,matmul_nn_l,library,sample,5,2,43520700
+window,matmul_nn_l,library,sample,6,2,43895200
+sink,-572.8125

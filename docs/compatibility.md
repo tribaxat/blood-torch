@@ -180,7 +180,7 @@ Median of 5 windows, from [benchmarks/operators](../benchmarks/operators/README.
 | `add_contiguous_256x1024` | 230.9 | 207.6 | 0.90x |
 | `mul_contiguous_255x1021` | 244.4 | 207.0 | 0.85x |
 
-Contiguous `add` and `mul` are slower than the plain loop, and `matmul` with both operands stored transposed, `add` with a transposed operand and `sum` over the last axis gain nothing.
+Contiguous `add` and `mul` are slower than the plain loop, and `matmul` with both operands stored transposed, `add` with a transposed operand and `sum` over the last axis gain nothing. These figures are for revision `8251e4f`. Issues #85 and #86 changed the `matmul`, `sum` and elementwise paths afterwards; see [the rerun against PyTorch](../benchmarks/pytorch-comparison-85-86/README.md).
 
 ### Not measured
 

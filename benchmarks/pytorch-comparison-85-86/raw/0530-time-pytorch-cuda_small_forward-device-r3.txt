@@ -1,0 +1,19 @@
+info,cuda_small_forward,threads,8
+check,cuda_small_forward,loss_vs_bloodtorch,0.25,23.7970425,pass
+check,cuda_small_forward,compiled.loss_vs_bloodtorch,0.25,23.7970425,pass
+info,cuda_small_forward,compile_and_check_seconds,5.7
+info,cuda_small_forward,device,NVIDIA GeForce RTX 3090
+window,cuda_small_forward,library,warmup,0,100,20701700
+window,cuda_small_forward,compiled,warmup,0,100,23057700
+window,cuda_small_forward,compiled,warmup,1,100,22285800
+window,cuda_small_forward,library,warmup,1,100,20305500
+window,cuda_small_forward,library,sample,2,100,20448300
+window,cuda_small_forward,compiled,sample,2,100,22514500
+window,cuda_small_forward,compiled,sample,3,100,22452900
+window,cuda_small_forward,library,sample,3,100,20336300
+window,cuda_small_forward,library,sample,4,100,20652700
+window,cuda_small_forward,compiled,sample,4,100,22406100
+window,cuda_small_forward,compiled,sample,5,100,22932200
+window,cuda_small_forward,library,sample,5,100,21007000
+window,cuda_small_forward,library,sample,6,100,20204200
+window,cuda_small_forward,compiled,sample,6,100,22526600

@@ -1,0 +1,9 @@
+info,sum_axis1_l,threads,1
+window,sum_axis1_l,library,warmup,0,5,7903900
+window,sum_axis1_l,library,warmup,1,5,7462200
+window,sum_axis1_l,library,sample,2,5,7478600
+window,sum_axis1_l,library,sample,3,5,7371800
+window,sum_axis1_l,library,sample,4,5,7547200
+window,sum_axis1_l,library,sample,5,5,7439400
+window,sum_axis1_l,library,sample,6,5,7641900
+sink,-1601.0

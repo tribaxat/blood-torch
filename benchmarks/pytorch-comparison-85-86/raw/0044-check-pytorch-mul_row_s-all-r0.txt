@@ -1,0 +1,2 @@
+info,mul_row_s,threads,8
+check,mul_row_s,result_vs_bloodtorch,0,0,pass

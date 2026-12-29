@@ -1,0 +1,2 @@
+info,mul_row_s,threads,1
+sink,2.5

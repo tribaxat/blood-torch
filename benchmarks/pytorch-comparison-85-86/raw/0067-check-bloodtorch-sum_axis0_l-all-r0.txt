@@ -1,0 +1,2 @@
+info,sum_axis0_l,threads,1
+sink,70.0

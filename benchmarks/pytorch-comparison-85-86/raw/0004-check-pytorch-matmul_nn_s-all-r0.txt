@@ -1,0 +1,2 @@
+info,matmul_nn_s,threads,8
+check,matmul_nn_s,result_vs_bloodtorch,0,0,pass

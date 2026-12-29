@@ -1,0 +1,9 @@
+info,mul_contiguous_l,threads,1
+window,mul_contiguous_l,library,warmup,0,5,43728700
+window,mul_contiguous_l,library,warmup,1,5,46037400
+window,mul_contiguous_l,library,sample,2,5,49574000
+window,mul_contiguous_l,library,sample,3,5,45883000
+window,mul_contiguous_l,library,sample,4,5,44314000
+window,mul_contiguous_l,library,sample,5,5,40313600
+window,mul_contiguous_l,library,sample,6,5,40184000
+sink,25.25
