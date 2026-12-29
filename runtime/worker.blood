@@ -382,8 +382,8 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         op == "projection" || op == "context" || op == "restore" || op == "xray" || op == "ablated") {
         fail std.Malformed { at: 0 }
     }
-    if op == "step" || op == "micro" || op == "fit" || op == "restore" || op == "adapt" ||
-        op == "load_adapter" || op == "clear_adapter" || op == "teacher" || op == "index" || op == "reset" {
+    if op == "step" || op == "micro" || op == "fit" || op == "adapt" ||
+        op == "load_adapter" || op == "clear_adapter" || op == "index" || op == "reset" {
         j.backend.invalidate()?
     }
     if op == "reset" { return "{\"reset\":true}" }
@@ -416,6 +416,7 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         if other.g.layers != j.state.g.layers || other.g.width != j.state.g.width || other.g.memory != j.state.g.memory ||
             other.tok.merges.len() != j.state.tok.merges.len() { return "{\"error\":\"snapshot_shape\"}" }
         if !other.tok.same_as(j.state.tok) { return "{\"error\":\"snapshot_tokenizer\"}" }
+        j.backend.invalidate()?
         j.backend.restore(other)?
         j.state = move other
         return "{\"step\":${j.state.opt.step}}"
@@ -442,8 +443,10 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
             fail std.Malformed { at: 0 }
         }
         if !ref_model.tok.same_as(j.state.tok) { return "{\"error\":\"teacher_tokenizer\"}" }
-        j.teacher = ref_model.p
         let tokens = j.state.tok.documents(req.field("docs")?.decode<Vec<str>>()?)
+        j.backend.invalidate()?
+        j.backend.refresh_teacher(ref_model.p)?
+        j.teacher = ref_model.p
         j.rehearsal = tokens.slice(0,std.num.min(400000,tokens.len()))
         return std.json.encode(j.rehearsal.len())
     }

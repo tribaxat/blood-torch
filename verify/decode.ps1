@@ -59,6 +59,16 @@ $proc=Start-Decoder $open
 try {
     $before=Receive-Packet $prefill
     $null=Receive-Packet @{op='save';path="$dir/base.btr";resume=$true;versioned=$true}
+    $control=Receive-Packet $next
+    $null=Receive-Packet $prefill
+    $refused=Receive-Packet @{op='restore';path="$dir/missing.btr"}
+    $continued=Receive-Packet $next
+    if ($refused.error -ne 'invalid_snapshot' -or $control.logits.Count -ne 257 -or
+        $continued.backend -ne 'cuda' -or $continued.length -ne $control.length -or
+        $continued.token -ne $control.token -or ($continued.logits -join ',') -ne ($control.logits -join ',')) {
+        throw 'Refused restore changed the cached continuation'
+    }
+    Write-Output 'Refused restore preserves the cached continuation and all 257 logits'
     $step=Receive-Packet @{op='step';rate=0.002}
     if ($step.step -ne 1 -or (Receive-Packet $next).error -ne 'prefill_required') {throw 'Stale training cache'}
     $errors=@()

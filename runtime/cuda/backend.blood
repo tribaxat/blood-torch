@@ -60,6 +60,12 @@ fn Backend.invalidate(mut engine: Backend) needs { TrainingHost } fails { std.Ma
     engine.decoder = .None
 }
 
+// The first rehearsal creates the teacher lazily. Later replacements reuse
+// that graph and its weight storage, as initialized in Teacher.open_batch.
+fn Backend.refresh_teacher(engine: Backend, weights: [f32]) needs { TrainingHost } fails { std.Malformed } {
+    if engine.teacher is .Some(t) { t.d.put(0,weights)? }
+}
+
 fn Backend.cached(mut engine: Backend, s: TrainingState, index: [u64], op: str, req: std.json.Cursor, budget: u64)
     -> str needs { TrainingHost } fails { std.Malformed, std.json.Bad } {
     if s.g.memory || s.g.vocab > 1024 || !s.average.is_empty() || !index.is_empty() ||

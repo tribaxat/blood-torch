@@ -149,11 +149,20 @@ function Invoke-BloodBatch($Process,$Batch,[double]$Rate=0.002) {
     if ($Batch.targets -eq $Batch.capacity) {
         $result = Invoke-BloodPacket $Process @{op='step';windows=$Batch.windows;rate=$Rate}
     } else {
-        $null = Invoke-BloodPacket $Process @{op='begin';targets=$Batch.targets;rate=$Rate}
+        $begin = Invoke-BloodPacket $Process @{op='begin';targets=$Batch.targets;rate=$Rate}
+        if ($begin.step -isnot [long] -or $begin.step -lt 0 -or
+            $begin.remaining -isnot [long] -or $begin.remaining -ne $Batch.targets) { throw 'Invalid begin reply' }
         $result = Invoke-BloodPacket $Process @{op='micro';windows=$Batch.windows;mask=$Batch.mask}
-        if (!$result.committed) { throw 'Incomplete update' }
+        if ($result.committed -isnot [bool] -or !$result.committed -or
+            $result.remaining -isnot [long] -or $result.remaining -ne 0 -or
+            $result.chunks -isnot [long] -or $result.chunks -ne 1 -or
+            $result.step -ne $begin.step+1) { throw 'Incomplete update' }
     }
-    if ($result.targets -ne $Batch.targets -or !$result.step -or ![double]::IsFinite($result.loss)) { throw 'Invalid batch reply' }
+    # IsFinite alone coerces null and strings to numbers. Check JSON types before comparing.
+    if ($result.targets -isnot [long] -or $result.targets -ne $Batch.targets -or
+        $result.step -isnot [long] -or $result.step -le 0 -or
+        ($result.loss -isnot [double] -and $result.loss -isnot [long]) -or
+        ![double]::IsFinite($result.loss) -or $result.loss -lt 0) { throw 'Invalid batch reply' }
     $result
 }
 function Start-BloodStreamWorker {

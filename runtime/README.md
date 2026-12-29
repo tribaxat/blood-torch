@@ -73,6 +73,12 @@ Each step draws one offset per row or accepts exactly that many `offsets`. Alter
 
 The automatic sampler advances only after a successful update. On CPU, a step with `profile=true` returns `requires_cuda` and leaves the next batch unchanged. Run `./verify/profile-replay.ps1` to compare the snapshots and next loss with a control session.
 
+Replacing a teacher takes effect at the next rehearsal, even if the CUDA
+worker has already built the teacher graph. The worker uploads the new
+weights into that graph. Run [batches.ps1](../verify/batches.ps1) with
+and without `-Gpu` to compare a replacement with a fresh graph and an
+unchanged teacher.
+
 With a moving average, `read`, `xray` and `ablated` use the averaged model. Ablation mutes the selected head on a private copy. A `projection` request fits and exports the folded update on the live training weights, even when an ordinary model save would export the average. Neither operation changes the next training step. Run `./verify/inspection.ps1` to check both paths.
 
 In Blood use `TrainingState.advance_at` or `GpuTrainer.open_batch` for explicit rows and context. The original methods retain their defaults. Run `./verify/batches.ps1` and repeat with `-Gpu` to check reconfiguration, rejected packets, teacher updates and exact CPU replay. See the [variable-batch GPU checks](../benchmarks/batches/README.md).
@@ -80,6 +86,10 @@ In Blood use `TrainingState.advance_at` or `GpuTrainer.open_batch` for explicit 
 ## Inference on CUDA
 
 Use [cached prefill and decode](../docs/decode.md) or add `"cuda":true` to eligible score and greedy generation requests. Check the returned backend for selection. The default host path transfers only weights for inference.
+
+A refused live restore preserves the current prefix. An accepted restore
+or teacher replacement invalidates it. Run [decode.ps1](../verify/decode.ps1)
+to compare the next token and logits with an uninterrupted session.
 
 ## Files and recovery
 

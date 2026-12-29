@@ -18,6 +18,41 @@ function Assert-Failure([scriptblock]$Action,[string]$Expected) {
     }
     throw "Expected refusal $Expected"
 }
+# Feed synthetic JSON lines through the same packet reader used with a real worker.
+function Invoke-StreamReplyProbe([string]$Lines,[int]$Targets=128) {
+    $probe = [pscustomobject]@{HasExited=$false;StandardInput=[IO.StringWriter]::new();StandardOutput=[IO.StringReader]::new($Lines)}
+    try {
+        Invoke-BloodBatch $probe @{targets=$Targets;capacity=128;windows=@(0..128);mask=@(1)*$Targets+@(0)*(128-$Targets)}
+    } finally {
+        $probe.StandardInput.Dispose()
+        $probe.StandardOutput.Dispose()
+    }
+}
+$valid = '{"targets":128,"step":1,"loss":2.5}'
+if ((Invoke-StreamReplyProbe $valid).loss -ne 2.5) { throw 'Full batch control failed' }
+foreach ($badReply in @(
+    '{"targets":128,"step":1}'
+    '{"targets":128,"step":1,"loss":null}'
+    '{"targets":128,"step":1,"loss":"2.5"}'
+    '{"targets":128,"step":1,"loss":true}'
+    '{"targets":128,"step":1,"loss":1e400}'
+    '{"targets":128,"step":-1,"loss":2.5}'
+    '{"targets":128,"step":1.5,"loss":2.5}'
+    '{"targets":"128","step":1,"loss":2.5}'
+    '{"targets":127,"step":1,"loss":2.5}'
+)) { Assert-Failure { Invoke-StreamReplyProbe $badReply } 'Invalid batch reply' }
+$begin = '{"step":3,"remaining":1}'
+$tail = '{"step":4,"remaining":0,"committed":true,"targets":1,"chunks":1,"loss":0.25}'
+if ((Invoke-StreamReplyProbe "$begin`n$tail" 1).step -ne 4) { throw 'Tail batch control failed' }
+Assert-Failure { Invoke-StreamReplyProbe "{}`n$tail" 1 } 'Invalid begin reply'
+foreach ($badReply in @(
+    $tail.Replace('true','"false"')
+    $tail.Replace('true','false')
+    $tail.Replace('"step":4','"step":3')
+    $tail.Replace('"remaining":0','"remaining":1')
+    $tail.Replace('"chunks":1','"chunks":2')
+)) { Assert-Failure { Invoke-StreamReplyProbe "$begin`n$badReply" 1 } 'Incomplete update' }
+Write-Output 'Full and tail batch acknowledgements reject incomplete, mistyped or inconsistent replies'
 $training = @(
     New-Shard a.txt (('a'*127)+'🪁 red kite '+('žaba '*243))
     New-Shard b.txt ('Still water and a circle of reeds. '*41)

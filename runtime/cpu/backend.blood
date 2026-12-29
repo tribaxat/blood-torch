@@ -50,6 +50,9 @@ fn Backend.close(engine: Backend) needs { TrainingHost } fails { std.Malformed }
 
 fn Backend.invalidate(mut engine: Backend) needs { TrainingHost } fails { std.Malformed } {}
 
+// The CPU reads the job's teacher weights directly on every rehearsal.
+fn Backend.refresh_teacher(engine: Backend, weights: [f32]) needs { TrainingHost } fails { std.Malformed } {}
+
 fn Backend.cached(mut engine: Backend, s: TrainingState, index: [u64], op: str, req: std.json.Cursor, budget: u64)
     -> str needs { TrainingHost } fails { std.Malformed, std.json.Bad } { "" }
 

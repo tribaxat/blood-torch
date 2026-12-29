@@ -63,4 +63,29 @@ try {
     $tolerance = if ($Gpu) { 0.0001 } else { 0 }
     if ($replay[1].step -ne 1 -or [math]::Abs($replay[3].loss-$r[15].loss) -gt $tolerance) { throw 'Rebuilt replay mismatch' }
     Write-Output "$device 384=$($r[4].loss) 768=$($r[15].loss) replay=$($replay[3].loss) tail_bits=$($r[9].bits) kl=$($r[18].loss)"
+
+    # fit uses teacher A at update 2 and the selected teacher at update 4.
+    # Rebuilding the context forces a fresh teacher graph for the control.
+    $other = $open.Clone()
+    $other.seed = 103
+    $teacherB = @{op='teacher';path="$dir/other.bt";docs=$docs}
+    $saved = Invoke-Worker @($other,@{op='save';versioned=$true;path=$teacherB.path})
+    if ($saved[1].step -ne 0) { throw 'Missing second teacher' }
+    $prefix = @($open,$queries[17],@{op='fit';steps=2;rate=0.002})
+    $fit = @{op='fit';steps=4;rate=0.002}
+    $unchanged = Invoke-Worker ($prefix+@($fit))
+    $switched = Invoke-Worker ($prefix+@($teacherB,$fit))
+    $rebuilt = Invoke-Worker ($prefix+@($teacherB,@{op='context';context=256;rows=3},@{op='context';context=128;rows=3},$fit))
+    foreach ($result in $unchanged[-1],$switched[-1],$rebuilt[-1]) {
+        if ($result.steps -ne 4 -or ($result.loss -isnot [double] -and $result.loss -isnot [long]) -or
+            ![double]::IsFinite($result.loss)) { throw 'Missing teacher loss' }
+    }
+    $a = $unchanged[-1].loss
+    $b = $switched[-1].loss
+    $fresh = $rebuilt[-1].loss
+    if ($switched[3] -ne $r[17] -or $rebuilt[3] -ne $r[17] -or $rebuilt[4] -ne 256 -or $rebuilt[5] -ne 128 -or
+        [math]::Abs($fresh-$a) -le $tolerance -or [math]::Abs($fresh-$b) -gt $tolerance) {
+        throw "Teacher replacement failed A=$a B=$b rebuilt=$fresh"
+    }
+    Write-Output "$device teacher replacement A=$a B=$b rebuilt=$fresh"
 } finally { $env:Path=$old }

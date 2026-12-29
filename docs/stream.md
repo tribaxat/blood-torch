@@ -28,6 +28,14 @@ try {
 
 The cursor identifies the **next** epoch, shuffled shard ordinal and target offset. Its identity covers both ordered splits, their digests, tokenizer, seed and batch geometry. `Read-BloodBatch` refuses another draw until acknowledgement. Use `Complete-BloodBatch -Discard` only if the worker never committed the batch. On an uncertain result, restore the last complete pair.
 
+`Invoke-BloodBatch` checks the exact target count, a positive integer
+step and a finite, nonnegative numeric loss before returning. For a
+partial batch it also checks that `begin` accepted the target count
+and that one `micro` committed the next step with zero targets remaining.
+An incomplete or inconsistent reply leaves the batch outstanding. The
+[stream check](../verify/stream.ps1) exercises malformed acknowledgements
+and compares the actual worker's replay with uninterrupted training.
+
 ```powershell
 $path = "$PWD/runs/new.btr"
 $pair = Get-Content -Raw "$path.json" | ConvertFrom-Json
