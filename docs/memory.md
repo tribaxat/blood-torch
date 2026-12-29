@@ -45,6 +45,13 @@ module buffer for 1,024 FP64 partials. It reuses a word in the existing
 256-byte parameter block as the completion counter. Both are module
 storage outside the live tensor count and cache.
 
+The context tracks one device address per outstanding driver allocation
+in a host vector. Its capacity follows the high-water count until close.
+This lets close reclaim allocations whose handles were lost to a refused
+foreign release. Reusing a cached block does not add an address. The sum
+guard uses two extra 32-bit words in shared memory and two words inside
+the parameter block.
+
 Separately, backward can retain up to 32 MiB of gradient data in host
 buffers between passes. This includes buffers from earlier graphs with
 more leaves. A larger pass can temporarily use more while reading gradients.

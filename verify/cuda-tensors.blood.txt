@@ -250,14 +250,46 @@ fn reductions(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cu
     ties.set([256],-huge)
     ties.set([257],1.0)
     red(mut t,mut c,"severe cancellation gives one",ties.view(),[0],false)?
+    // The CPU loses a unit between opposing large terms. A tree can expose the lost unit instead.
+    for size in [3u64,65536] {
+        let sparse = bloodtorch.Tensor.zeros([size])?
+        sparse.set([0],huge)
+        sparse.set([1],1.0)
+        sparse.set([2],-huge)
+        red(mut t,mut c,"lost middle unit at length $size",sparse.view(),[0],false)?
+        sparse.set([1],-huge)
+        sparse.set([2],1.0)
+        red(mut t,mut c,"surviving last unit at length $size",sparse.view(),[0],false)?
+    }
     red(mut t,mut c,"loss shape",matrix.view(),[0,1],false)?
     red(mut t,mut c,"strided scalar",matrix.view().transpose(0,1)?,[0,1],false)?
     let negative = bloodtorch.Tensor.from_vec(Vec.filled<f32>(65537,std.f32.from_bits(0x80000000)),[65537])?
+    for n in [8u64,65536] {
+        let edge = bloodtorch.Tensor.zeros([n])?
+        edge.set([0],std.f32.from_bits(0x7f7fffff))
+        edge.set([1],std.f32.from_bits(0x73000000))
+        for j in [3u64,5,7] { edge.set([j],std.f32.from_bits(0xe4000000)) }
+        red(mut t,mut c,"overflow midpoint at $n",edge.view(),[0],false)?
+        edge.set([0],std.f32.from_bits(0x7f61b1e5))
+        red(mut t,mut c,"large finite rounding midpoint at $n",edge.view(),[0],false)?
+    }
     red(mut t,mut c,"large negative zeros",negative.view(),[0],false)?
     let exceptional = data([65536],45)?
     exceptional.set([0],std.f32.from_bits(0x7f800000))
     exceptional.set([256],std.f32.from_bits(0xff800000))
     red(mut t,mut c,"opposite infinities in different blocks",exceptional.view(),[0],false)?
+    let pair = bloodtorch.Tensor.zeros([1,2])?
+    pair.set([0,0],1.0)
+    pair.set([0,1],-1.0)
+    red(mut t,mut c,"exact cancelling broadcast",pair.view().broadcast([65536,2])?,[0,1],false)?
+    let strided = bloodtorch.Tensor.zeros([3,2])?
+    strided.set([0,0],huge)
+    strided.set([1,0],1.0)
+    strided.set([2,0],-huge)
+    strided.set([0,1],huge)
+    strided.set([1,1],-huge)
+    strided.set([2,1],1.0)
+    red(mut t,mut c,"two cancelling strided columns",strided.view(),[0],false)?
     // In FP32 the middle term disappears. Exercise both a single lane and three distinct blocks.
     let cancel = bloodtorch.Tensor.zeros([65537])?
     for shift in [64u64,1024] {
@@ -406,6 +438,16 @@ fn refusals(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda
     note(mut t,"a tensor of another context is CudaError.ForeignTensor for binary, reduce, matmul, download and release",f1 && f2 && f3 && f4 && f5 && c.live() == live_c && other.live() == live_o,"none")?
     bloodtorch.CudaTensor.release(mut other,move own)?
     bloodtorch.CudaContext.close(move other)?
+    // A refused release consumes the caller's handle. Its owning context must still free
+    // the allocation on close. An injected status after the real free proves that call ran.
+    let owner = bloodtorch.CudaContext.open(0)?
+    let orphan = bloodtorch.CudaTensor.zeros(mut owner,[1],.F32)?
+    let foreign = try { bloodtorch.CudaTensor.release(mut c,move orphan)?; false } catch { bloodtorch.CudaError.ForeignTensor => true, _ => false }
+    let intact = owner.live() == 4 && c.live() == live_c
+    bloodtorch.cache_faults(mut owner,0,1)
+    let freed = try { bloodtorch.CudaContext.close(move owner)?; false }
+        catch { bloodtorch.CudaError.Driver { call, status } => call == .Free && status == 1, _ => false }
+    note(mut t,"owner closes a nonempty tensor lost to a refused foreign release",foreign && intact && freed,"none")?
     for r in [cx,cy,cn,cm,ca,cb] { bloodtorch.CudaTensor.release(mut c,move r)? }
 }
 
@@ -1193,11 +1235,29 @@ fn tape_refusals(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch
     let f1 = try { bloodtorch.CudaTape.backward(mut other_c,tape,mut ps,root)?; false } catch { bloodtorch.CudaError.ForeignTensor => true, _ => false }
     let f2 = try { bloodtorch.CudaTape.clear(mut other_c,mut tape)?; false } catch { bloodtorch.CudaError.ForeignTensor => true, _ => false }
     let f3 = try { let _ = bloodtorch.CudaTape.binary(mut other_c,mut tape,vw,vw,.Add)?; false } catch { bloodtorch.CudaError.ForeignTensor => true, _ => false }
+    other_c.limit(0)
+    let f4 = try { let _ = bloodtorch.CudaTape.param(mut other_c,mut tape,ps,w)?; false } catch { bloodtorch.CudaError.ForeignTensor => true, _ => false }
+    let f5 = try { let _ = bloodtorch.CudaTape.input(mut other_c,mut tape,zero.view())?; false } catch { bloodtorch.CudaError.ForeignTensor => true, _ => false }
+    note(mut t,"foreign parameter and input refused before upload",f4 && f5 && other_c.live() == live_o && c.live() == live4 && tape.len() == 3,"none")?
+    other_c.limit(std.u64.MAX)
     note(mut t,"a tape of another context is CudaError.ForeignTensor and is left as it was",f1 && f2 && f3 && other_c.live() == live_o && tape.len() == 3 && c.live() == live4 && same(ps.grad(w),zero),"none")?
     bloodtorch.CudaContext.close(move other_c)?
     bloodtorch.CudaTape.clear(mut c,mut tape)?
     bloodtorch.CudaTape.clear(mut c,mut tape2)?
     bloodtorch.CudaTape.clear(mut c,mut long)?
+    let _ = bloodtorch.CudaTape.input(mut c,mut tape,zero.view())?
+    bloodtorch.CudaTape.clear(mut c,mut tape)?
+    for order in 0..2 {
+        let g = gnew()
+        g.p([2,2],101)?
+        g.p([2,2],102)?
+        g.p([1,2,2],103)?
+        g.s(3,0,1,0,false)
+        if order == 0 { g.s(0,3,2,0,false) } else { g.s(0,2,3,0,false) }
+        gcase(mut t,mut c,"leading singleton over a product order $order",g,32)?
+        g.s(0,4,3,0,false)
+        gcase(mut t,mut c,"singleton over a shared product order $order",g,32)?
+    }
 }
 
 // A constant gets no gradient: its node has no rule and no buffer, so backward launches only

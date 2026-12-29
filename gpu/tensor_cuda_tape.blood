@@ -53,6 +53,7 @@ fn CudaTape.clear(mut c: CudaContext, mut t: CudaTape) needs { Cuda } fails { Cu
 // Calling it twice makes two leaves, and their gradients add.
 fn CudaTape.param(mut c: CudaContext, mut t: CudaTape, ps: ParamSet, id: ParamId) -> Var needs { Cuda } fails { CudaError, TapeError } {
     if id.at >= ps.values.len() { fail TapeError.UnknownParam }
+    if t.vals.len() > 0 && t.vals[0].owner != c.params { fail CudaError.ForeignTensor }
     let p = ps.values[id.at]
     let d = CudaTensor.upload(mut c,p.view())?
     t.push(move d,CudaTapeOp.Leaf { slot: id.at, shape: p.layout(), edits: p.edits(), digest: tape_digest(p.values()) })
@@ -60,6 +61,7 @@ fn CudaTape.param(mut c: CudaContext, mut t: CudaTape, ps: ParamSet, id: ParamId
 
 // A constant. It keeps the layout of the view and never receives a gradient.
 fn CudaTape.input(mut c: CudaContext, mut t: CudaTape, x: TensorView) -> Var needs { Cuda } fails { CudaError } {
+    if t.vals.len() > 0 && t.vals[0].owner != c.params { fail CudaError.ForeignTensor }
     let d = CudaTensor.upload(mut c,x)?
     t.push(move d,.Input)
 }
@@ -153,7 +155,10 @@ priv fn cuda_feed(mut c: CudaContext, mut pool: Vec<CudaTensor>, mut gs: Vec<u64
         }
         gs[node] = cuda_keep(mut pool,CudaTensor.zeros(mut c,shape.shape(),.F32)?)
     }
-    let sum = CudaTensor.binary(mut c,pool[gs[node]],pool[u],.Add)?
+    // Dropping leading singleton dimensions needs no reduction. Relabel this contribution
+    // only, since the other parent may still need the original higher-rank gradient.
+    let contribution = cuda_alias(pool[u],Layout.new(shape.shape(),.F32)?)
+    let sum = CudaTensor.binary(mut c,pool[gs[node]],contribution,.Add)?
     let old = gs[node]
     gs[node] = cuda_keep(mut pool,move sum)
     cuda_ok(c.drop_at(mut pool,old),.Free)?

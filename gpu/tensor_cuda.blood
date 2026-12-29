@@ -28,6 +28,8 @@ struct CudaContext {
     priv hits: [u64; 4],
     // Freed device blocks kept for reuse: slot i holds pointer cptr[i] of cbytes[i] bytes, 0 when empty.
     priv cptr: Vec<u64>, priv cbytes: Vec<u64>, priv held: u64, priv cursor: u64,
+    // One address per outstanding driver allocation, unchanged on a cache hit.
+    priv owned: Vec<u64>,
     // Only the verification fixture arms these per-context countdowns.
     priv fail_alloc: u64 = 0, priv fail_free: i32 = 0,
     // Host buffers of the last backward pass, one per parameter leaf. Freed when the context is dropped.
@@ -54,7 +56,8 @@ priv const CUDA_LOSS_THREADS: u64 = 1024/CUDA_LOSS_BLOCKS
 // Parameter block of the kernels, in bytes: 0 out, 8 a, 16 b (pointers),
 // 24 count, 28 rank, 32 dims, 64 a steps, 96 b steps, 128 a offset,
 // 132 b offset, 136 reduced rank, 140 group, 144 reduced dims, 176 reduced steps,
-// 208 threads per block of the sum, 212 completed blocks (zeroed with the parameter upload).
+// 208 threads per block of the sum, 212 completed blocks, 216 peak magnitude and
+// 220 inverted least nonzero magnitude (all zeroed with the parameter upload).
 priv fn cuda_entry(name: str, k: Kernel) -> str {
     let n = k.regs+1
     ".visible .entry $name() {\n.reg .u32 %r<$n>;\n.reg .u64 %d<$n>;\n.reg .f32 %f<$n>;\n.reg .f64 %e<$n>;\n.reg .pred %p<$n>;\n${k.body}ret;\n}\n"
@@ -150,6 +153,63 @@ priv fn cuda_merge_partials(mut k: Kernel, pb: str, i: str, t: str, base: str, a
     k.line("mov.u32 $i, 0")
 }
 
+// Near cancellation the FP64 tree can differ from the CPU sequence even about whether
+// the result is zero. Bound both errors conservatively by 4*n*n*2^-53*max(|x|).
+// Only the leader of a susceptible group replays the CPU order, on the device.
+priv fn cuda_sum_replay(mut k: Kernel, multi: bool, pb: str, pa: str, oa: str, rr: str, group: str, total: str) {
+    let peak = if multi { k.emit("f","ld.global.cg.f32","[$pb+216]") } else { k.emit("f","ld.shared.f32","[cuda_peak]") }
+    let empty = k.emit("p","setp.eq.f32","$peak, 0f00000000")
+    k.line("@$empty bra RE")
+    let special = k.emit("p","setp.geu.f32","$peak, 0f7f800000")
+    k.line("@$special bra RE")
+    let scale = k.emit("e","cvt.f64.f32",peak)
+    let n = k.emit("e","cvt.rn.f64.u32",group)
+    let limit = k.emit("e","mul.rn.f64","$n, $n")
+    k.line("mul.rn.f64 $limit, $limit, $scale")
+    k.line("mul.rn.f64 $limit, $limit, 0d3cc0000000000000")
+    let mag = k.emit("e","abs.f64",total)
+    // Above 3e38 the contract requires exact agreement too. Include the uncertainty
+    // interval in case one order rounds to infinity and the other stays finite.
+    let high = k.emit("e","add.rn.f64","$mag, $limit")
+    // Compare after FP32 rounding. 0x7f61b1e6 is the first FP32 value at or above 3e38.
+    let rounded = k.emit("f","cvt.rn.f32.f64",high)
+    let below = k.emit("p","setp.ltu.f32","$rounded, 0f7f61b1e6")
+    let ordinary = k.emit("p","setp.gtu.f64","$mag, $limit")
+    let done = k.emit("p","and.pred","$ordinary, $below")
+    k.line("@$done bra RE")
+    // Skip even a cancelling replay if all possible partial sums are exact. Every term
+    // is a multiple of 2^-23 times the smallest normal binade present (2^-126 for
+    // subnormals). A bound of 2^53 such units fits FP64 in every addition order.
+    let low = if multi { k.emit("r","ld.global.cg.u32","[$pb+220]") } else { k.emit("r","ld.shared.u32","[cuda_low]") }
+    k.line("sub.u32 $low, 0x7fffffff, $low")
+    k.line("and.b32 $low, $low, 0x7f800000")
+    k.line("max.u32 $low, $low, 0x00800000")
+    let binade = k.emit("f","mov.b32",low)
+    let cap = k.emit("e","cvt.f64.f32",binade)
+    k.line("mul.rn.f64 $cap, $cap, 0d41d0000000000000")
+    let bound = k.emit("e","mul.rp.f64","$scale, $n")
+    let exact = k.emit("p","setp.le.f64","$bound, $cap")
+    k.line("@$exact bra RE")
+    k.line("mov.f64 $total, 0d8000000000000000")
+    let p = k.emit("r","mov.u32","0")
+    k.body.push("R:\n")
+    let offset = k.emit("r","mov.u32",oa)
+    if multi {
+        k.line("add.u32 $offset, $offset, $p")
+    } else {
+        let rem = k.emit("r","mov.u32",p)
+        cuda_walk(mut k,pb,rr,144,rem,[176],[offset.clone()],"R")
+    }
+    let addr = k.emit("d","mad.wide.u32","$offset, 4, $pa")
+    let x = k.emit("f","ld.global.f32","[$addr]")
+    let term = k.emit("e","cvt.f64.f32",x)
+    k.line("add.rn.f64 $total, $total, $term")
+    k.line("add.u32 $p, $p, 1")
+    let more = k.emit("p","setp.lt.u32","$p, $group")
+    k.line("@$more bra R")
+    k.body.push("RE:\n")
+}
+
 // The general kernel walks arbitrary strides with one block per output. For one large
 // contiguous group the same lane sums run across 16 blocks and a direct offset replaces the walk.
 priv fn cuda_sum(name: str, multi: bool) -> str {
@@ -163,11 +223,17 @@ priv fn cuda_sum(name: str, multi: bool) -> str {
     let group = k.emit("r","ld.global.u32","[$pb+140]")
     let nt = k.emit("r","ld.global.u32","[$pb+208]")
     if !multi {
+        let leader = k.emit("p","setp.eq.u32","$t, 0")
+        k.line("@$leader st.shared.u32 [cuda_peak], 0")
+        k.line("@$leader st.shared.u32 [cuda_low], 0")
+        k.line("bar.sync 0")
         let rem = k.emit("r","mov.u32",i)
         cuda_walk(mut k,pb,rank,32,rem,[64],[oa.clone()],"0")
     }
     let pa = k.emit("d","ld.global.u64","[$pb+8]")
     let acc = k.emit("e","mov.f64","0d8000000000000000")
+    let peak = k.emit("r","mov.u32","0")
+    let low = k.emit("r","mov.u32","0")
     let q = if multi { k.emit("r","mad.lo.u32","$i, $nt, $t") } else { k.emit("r","mov.u32",t) }
     let step = if multi { k.emit("r","mul.lo.u32","$nt, $CUDA_LOSS_BLOCKS") } else { nt.clone() }
     k.body.push("Q:\n")
@@ -182,11 +248,29 @@ priv fn cuda_sum(name: str, multi: bool) -> str {
     }
     let a = k.emit("d","mad.wide.u32","$o2, 4, $pa")
     let x = k.emit("f","ld.global.f32","[$a]")
+    let bits = k.emit("r","mov.b32",x)
+    k.line("and.b32 $bits, $bits, 0x7fffffff")
+    k.line("max.u32 $peak, $peak, $bits")
+    let nz = k.emit("p","setp.ne.u32","$bits, 0")
+    k.line("sub.u32 $bits, 0x7fffffff, $bits")
+    k.line("@$nz max.u32 $low, $low, $bits")
     let xe = k.emit("e","cvt.f64.f32",x)
     k.line("add.rn.f64 $acc, $acc, $xe")
     k.line("add.u32 $q, $q, $step")
     k.line("bra Q")
     k.body.push("QE:\n")
+    // FP32 magnitudes have the same order as their unsigned bit patterns.
+    let warp = k.emit("r","redux.sync.max.u32","$peak, 0xffffffff")
+    let smallest = k.emit("r","redux.sync.max.u32","$low, 0xffffffff")
+    let lane = k.emit("r","mov.u32","%laneid")
+    let first = k.emit("p","setp.eq.u32","$lane, 0")
+    if multi {
+        k.line("@$first atom.global.max.u32 _, [$pb+216], $warp")
+        k.line("@$first atom.global.max.u32 _, [$pb+220], $smallest")
+    } else {
+        k.line("@$first atom.shared.max.u32 _, [cuda_peak], $warp")
+        k.line("@$first atom.shared.max.u32 _, [cuda_low], $smallest")
+    }
     let base = k.emit("r","mov.u32","cuda_sh")
     if multi { cuda_merge_partials(mut k,pb,i,t,base,acc) }
     let mine = k.emit("r","mad.lo.u32","$t, 8, $base")
@@ -212,6 +296,7 @@ priv fn cuda_sum(name: str, multi: bool) -> str {
     let lead = k.emit("p","setp.ne.u32","$t, 0")
     k.line("@$lead ret")
     let total = k.emit("e","ld.shared.f64","[$base]")
+    cuda_sum_replay(mut k,multi,pb,pa,oa,rr,group,total)
     let r = k.emit("f","cvt.rn.f32.f64",total)
     let po = k.emit("d","ld.global.u64","[$pb+0]")
     let o = k.emit("d","mad.wide.u32","$i, 4, $po")
@@ -220,7 +305,7 @@ priv fn cuda_sum(name: str, multi: bool) -> str {
 }
 
 priv fn cuda_ptx() -> str {
-    ".version 7.5\n.target sm_86\n.address_size 64\n.visible .global .align 8 .b8 cuda_pb[256];\n.global .align 8 .b8 cuda_parts[8192];\n.shared .align 8 .b8 cuda_sh[8192];\n${cuda_binary("add_f32","add")}${cuda_binary("mul_f32","mul")}${cuda_sum("sum_f32",false)}${cuda_sum("loss_f32",true)}"
+    ".version 7.5\n.target sm_86\n.address_size 64\n.visible .global .align 8 .b8 cuda_pb[256];\n.global .align 8 .b8 cuda_parts[8192];\n.shared .align 8 .b8 cuda_sh[8192];\n.shared .align 4 .u32 cuda_peak;\n.shared .align 4 .u32 cuda_low;\n${cuda_binary("add_f32","add")}${cuda_binary("mul_f32","mul")}${cuda_sum("sum_f32",false)}${cuda_sum("loss_f32",true)}"
 }
 
 fn CudaContext.open(index: u64) -> CudaContext needs { Cuda } fails { CudaError } {
@@ -249,11 +334,17 @@ fn CudaContext.open(index: u64) -> CudaContext needs { Cuda } fails { CudaError 
     cuda_ok(Cuda.kernel(mut out,module,zstr("sum_f32")),.Setup)?
     let sum = out[0]
     cuda_ok(Cuda.kernel(mut out,module,zstr("loss_f32")),.Setup)?
-    CudaContext { index, blas, module, params, add, mul, sum, loss: out[0], live: 0, limit: std.u64.MAX, hits: [0,0,0,0], cptr: Vec.filled<u64>(CUDA_SLOTS,0), cbytes: Vec.filled<u64>(CUDA_SLOTS,0), held: 0, cursor: 0, stage: Vec.new<Vec<f32>>() }
+    CudaContext { index, blas, module, params, add, mul, sum, loss: out[0], live: 0, limit: std.u64.MAX, hits: [0,0,0,0], cptr: Vec.filled<u64>(CUDA_SLOTS,0), cbytes: Vec.filled<u64>(CUDA_SLOTS,0), held: 0, cursor: 0, owned: Vec.new<u64>(), stage: Vec.new<Vec<f32>>() }
 }
 
 fn CudaContext.close(move c: CudaContext) needs { Cuda } fails { CudaError } {
     let f = c.flush()
+    // A rejected foreign release consumes its handle, so the true owner needs a last resort.
+    while c.owned.len() > 0 {
+        let ptr = c.owned[c.owned.len()-1]
+        let status = c.free_block(ptr)
+        if f == 0 { f = status }
+    }
     let a = Cuda.drop_blas(c.blas)
     let b = Cuda.unload(c.module)
     let d = Cuda.release(c.index.to_i32())
@@ -317,6 +408,7 @@ priv fn CudaContext.alloc(mut c: CudaContext, elems: u64) -> u64 needs { Cuda } 
         }
     }
     if status != 0 { fail CudaError.OutOfMemory { bytes: elems*4, status } }
+    c.owned.push(out[0])
     c.live = c.live+elems*4
     out[0]
 }
@@ -327,6 +419,16 @@ priv fn CudaContext.evict(mut c: CudaContext, i: u64) -> i32 needs { Cuda } {
     c.held = c.held-c.cbytes[i]
     let p = c.cptr[i]
     c.cptr[i] = 0
+    c.free_block(p)
+}
+
+priv fn CudaContext.free_block(mut c: CudaContext, p: u64) -> i32 needs { Cuda } {
+    // Search from the end so draining outstanding blocks at close is linear. A driver
+    // failure may report an earlier async error, so never attempt a second free.
+    for i in 0..c.owned.len() {
+        let j = c.owned.len()-1-i
+        if c.owned[j] == p { let _ = c.owned.swap_remove(j) ?? 0; break }
+    }
     // Always release the real allocation. Distinct injected statuses test first-error ordering.
     let status = Cuda.device_free(p)
     if status == 0 && c.fail_free > 0 {
@@ -351,7 +453,7 @@ priv fn CudaContext.flush(mut c: CudaContext) -> i32 needs { Cuda } {
 // when it fits, the oldest blocks making room, else to the driver.
 priv fn CudaContext.recycle(mut c: CudaContext, ptr: u64, elems: u64) -> i32 needs { Cuda } {
     let bytes = elems*4
-    if bytes > CUDA_CACHE_BYTES { return Cuda.device_free(ptr) }
+    if bytes > CUDA_CACHE_BYTES { return c.free_block(ptr) }
     let bad: i32 = 0
     let at = CUDA_SLOTS
     for i in 0..CUDA_SLOTS { if at == CUDA_SLOTS && c.cptr[i] == 0 { at = i } }

@@ -100,6 +100,9 @@ A missing reply or failed process in a successful session fails the check.
   [resident scalar sum](cuda-tensors.md#measuring) and the full forward pass separately.
   The scalar correctness cases check both grid sizes and repeated cancellation
   within a lane and across blocks without changing the CPU comparison bounds.
+  The [CUDA suite](cuda-tensors.md#check) also checks exact zero and overflow
+  boundaries, a refused release through a different context, mixed-context
+  tape leaves, and singleton broadcasts over shared matrix products.
 - The root build exercises the workspace, CLI, one-step and tensor packages.
   `gpu/library.ps1 -Run` builds the CUDA example. Classifier, custom-layer and GPT
   consumers have separate scripts. `examples.ps1 -Local` checks local sources,

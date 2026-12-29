@@ -18,7 +18,10 @@ provide { bloodtorch.Cuda } {
 ## Ownership and transfer
 
 - `CudaContext` owns the primary context of one device, a cuBLAS handle and the kernel module. It counts the device bytes it allocated (`live()`). Close it after releasing every tensor. `launched(op)` counts its successful launches of the Add, Mul and Sum kernels and of cuBLAS (Matmul). A tensor belongs to the context that made it: any call that gets another context's tensor is `CudaError.ForeignTensor` and changes nothing. A tensor of a closed context is not detected once a new context reuses its identity.
-- `CudaTensor` is the sole owner of one device allocation. It has no destructor: call `CudaTensor.release(mut c, move t)`. Forgetting leaves `live()` above zero.
+- `CudaTensor` is the sole owner of one device allocation. It has no destructor: call `CudaTensor.release(mut c, move t)`. Forgetting leaves `live()` above zero. A mistaken release through another
+  context consumes the handle and reports `ForeignTensor`. The original
+  context still counts that allocation until `close` releases it. Always
+  release through the owner and discard every handle before closing.
 - `upload(mut c, view)` copies the whole storage behind a `TensorView` and keeps its layout, so a transposed, sliced or broadcast view stays one on the device. A slice therefore uploads its parent's storage. The device copy is a snapshot: later host writes are not visible.
 - `download(c, t)` returns new contiguous host storage in row-major order. A tensor that already is row-major from offset 0 (every operator result) is adopted without a second copy. Other layouts are gathered like `to_tensor`.
 - `zeros(mut c, shape, dtype)` allocates and clears. Results of operators are new contiguous tensors at offset 0.
@@ -51,6 +54,12 @@ the call still waits for its kernel. Concurrent use of a context remains
 unsupported.
 
 ## Gradients
+
+The first leaf fixes the context for the graph. An input or parameter
+from another context returns `CudaError.ForeignTensor` before upload.
+After `clear` a tape can start over. Backward drops singleton broadcast
+axes from each contribution before adding it to a matrix gradient. This
+preserves the rank of a shared matrix product for either operand order.
 
 `CudaTape` records a graph of device tensors and runs backward on the device. It follows [GradTape](autograd.md) for the subset above: add and multiply with broadcasting, sum over any axes, and rank 2 matrix products. Values and gradients stay on the device. Only the gradient of each parameter is read back, once, at the end of `backward`, and added into the host `ParamSet`. The CPU package does not know the tape: it is in the CUDA build only.
 
@@ -134,6 +143,18 @@ Each leaves `live()` unchanged. Except for the two allocation rows, each is refu
 
 ## Tolerances
 
+When the sum is close to zero or its FP32 magnitude could reach 3e38,
+the kernel checks whether changing the addition order could matter.
+For finite inputs of peak magnitude `P` and length `n`, it uses the
+conservative bound `4 n² 2^-53 P` for the difference between FP64 sums.
+If the result might cross either boundary, the output thread replays
+the group on the GPU in CPU order. It skips the replay if all partial
+sums must be exact. Each FP32 term is a multiple of a common power of
+two determined by the smallest nonzero exponent, bounded below by
+2^-149. Every sum fits exactly when `n P` is at most 2^53 such units.
+Very long groups with severe cancellation and a wide exponent range
+can therefore take longer. No device-to-host fallback is used.
+
 Fixed before the runs. Add and multiply must equal the CPU bit for bit, NaNs counted equal, because each result is one IEEE operation. A sum of `n` elements adds in FP64 in a different order than the CPU, and each side is within `n*2^-53*sum(|x|)` of the exact sum before one rounding to FP32. The check allows `2*n*2^-53*sum(|x|) + 2^-23*|cpu|` for a finite nonzero result, which is about one FP32 step for ordinary data. Infinities, NaNs and zeros (including the sign of -0.0) must match exactly. A matrix product sums k FP32 products in a different order than the CPU. Each side is within `k*u/(1-k*u) * sum(|a|*|b|)` of the exact value with `u = 2^-24`, so the check allows twice that bound for every element. Free device memory may drift by 64 MiB, because other processes share the GPU. The context's own byte count must be exact. Gradients and forward values of a graph are compared with the CPU tape on the same graph. Per element the difference may be `2*gamma*A + 2^-23*|cpu|`, with `gamma = L*u/(1-L*u)`, `u = 2^-24`. `A` is the CPU tape's own result with every parameter, input and seed replaced by its absolute value. Since the graph is built from sums and products, that is the sum of the absolute terms of the element. `L` is fixed per case, before the run, as the number of terms the case adds into one element plus slack (8 to 300, in the program). Infinities and NaNs must match bit for bit. A second `backward` must give exactly twice the first gradient, bit for bit, because the device is repeatable.
 
 ## Check
@@ -151,7 +172,7 @@ backward followed by a successful retry. A changing graph checks the 32 MiB
 host staging limit including buffers left by earlier passes. These cases test error handling.
 Physical device failure remains untested.
 
-It needs an NVIDIA GPU and fails with a message without one. It builds a program against the CUDA sources, runs 208 cases including comparisons with the CPU operators and tape, and writes `raw.txt` and `results.json` to a new folder in `runs/`. On the machine below the program runs in 0.5 s and the whole script, with the compile, takes about 9 s. The record has the revision, GPU, driver, compute capability, toolchain, program and library hashes, tolerances and the dispatch per case (`add_f32`, `mul_f32`, `sum_f32`, `loss_f32`, `cublasSgemm_v2`, or `none`). A backward case lists the kernels it launched, as `backward+add_f32+...`. A case passes only if `launched` counted the launch, so a result computed on the CPU and uploaded fails. Cases that fail before a launch or have an empty result are `none`. The script also refuses to start when the GPU load is 40% or more, and names a missing driver or CUDA toolkit. It measures no timings except the run total and must not be quoted as a benchmark. Run it alone on the GPU.
+It needs an NVIDIA GPU and fails with a message without one. It builds a program against the CUDA sources, runs 228 cases including comparisons with the CPU operators and tape, and writes `raw.txt` and `results.json` to a new folder in `runs/`. On the machine below the program runs in 0.5 s and the whole script, with the compile, takes about 9 s. The record has the revision, GPU, driver, compute capability, toolchain, program and library hashes, tolerances and the dispatch per case (`add_f32`, `mul_f32`, `sum_f32`, `loss_f32`, `cublasSgemm_v2`, or `none`). A backward case lists the kernels it launched, as `backward+add_f32+...`. A case passes only if `launched` counted the launch, so a result computed on the CPU and uploaded fails. Cases that fail before a launch or have an empty result are `none`. The script also refuses to start when the GPU load is 40% or more, and names a missing driver or CUDA toolkit. It measures no timings except the run total and must not be quoted as a benchmark. Run it alone on the GPU.
 
 The scalar tests verify the actual grid size, the 65,535 through 65,537
 boundary, a 512×512 full-mantissa sum, strided fallback, signed zero and
@@ -161,7 +182,7 @@ a lane and across blocks. Both return exactly 1 in 32 successive launches. Two f
 
 Cases of the operators: full-mantissa sums at every block size from 32 to 1024 threads and a cancelling sum, a tensor of another context, contiguous, transposed, sliced, stride-0 and broadcast inputs, scalars, odd and empty shapes, 129 and 1,000,003 elements, NaN, infinities and signed zeros, the refusals above, 100 repeated round trips, 200 operator cycles with exact accounting, results written into blocks reused from the cache, 100 block sizes passing through the cache, a missing device, and an allocation refused by the limit and by the driver. A tape case checks that a gradient of -0.0 inputs reads +0.0 in the set, as on the CPU, and that two sign flips inside one lane of the parameter digest are still `Stale`.
 
-Cases of the tape: 21 graphs, each with its forward value, its gradients against the CPU tape, a second pass that must double them exactly and the return of every byte. They cover a parameter used twice by add and mul, broadcast of a row, a leading axis and a middle axis, sums with and without kept axes, an empty operand, 5000 elements summed into one gradient, constants that are transposed, sliced and broadcast, the same parameter uploaded twice, products of every supported layout (transposed, sliced, outer, empty inner axis, 128 by 256 by 64, a parameter by itself, a chain of two products) and a linear model with a transposed batch. Then five training steps against the CPU loop (weights within 2^-16), every refusal of the tape with its proof of no launch, no allocation and no gradient (including a stale or unknown parameter under a budget of zero extra bytes, and an edit outside the root's graph that is not refused), constants, and backward under budgets that make it fail (at least 4 times required, 24 on the recorded run), each followed by an exact return of memory. A missing device is covered by the context cases: `open(1)` and `open(2^32)` are `NoDevice`.
+Cases of the tape: 25 graphs, each with its forward value, its gradients against the CPU tape, a second pass that must double them exactly and the return of every byte. They cover a parameter used twice by add and mul, broadcast of a row, a leading axis and a middle axis, sums with and without kept axes, an empty operand, 5000 elements summed into one gradient, constants that are transposed, sliced and broadcast, the same parameter uploaded twice, products of every supported layout (transposed, sliced, outer, empty inner axis, 128 by 256 by 64, a parameter by itself, a chain of two products) and a linear model with a transposed batch. Then five training steps against the CPU loop (weights within 2^-16), every refusal of the tape with its proof of no launch, no allocation and no gradient (including a stale or unknown parameter under a budget of zero extra bytes, and an edit outside the root's graph that is not refused), constants, and backward under budgets that make it fail (at least 4 times required, 24 on the recorded run), each followed by an exact return of memory. A missing device is covered by the context cases: `open(1)` and `open(2^32)` are `NoDevice`.
 
 ## Measuring
 
@@ -181,11 +202,11 @@ Not part of CI and not a check. It writes the raw timing windows (`windows.csv`)
 
 ## Evidence
 
-The [#98 profile](../benchmarks/cuda-loss-98/README.md) records the
+Before the later cancellation and overflow safeguards, the [#98 profile](../benchmarks/cuda-loss-98/README.md) records the
 resident scalar sum and complete forward pass before and after splitting
 the reduction, including a noisy repeat.
 
-Verified on one RTX 3090 (sm_86), driver 621.14, CUDA 13 toolchain, device index 0. All 208 cases passed with zero live bytes at close. See the folder the script writes. Nine hand mutations of the tape in a scratch copy (swapped operands of the product rule, a matrix product without its transpose, gradients for constants, no edit-count check, no cleanup, no accumulation, no sum rule, no unbroadcast, no seed check) were each caught.
+Verified on one RTX 3090 (sm_86), driver 621.14, CUDA 13 toolchain, device index 0. All 228 cases passed with zero live bytes at close. See the folder the script writes. Nine hand mutations of the tape in a scratch copy (swapped operands of the product rule, a matrix product without its transpose, gradients for constants, no edit-count check, no cleanup, no accumulation, no sum rule, no unbroadcast, no seed check) were each caught.
 
 Unverified:
 
