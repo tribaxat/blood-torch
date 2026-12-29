@@ -460,10 +460,10 @@ fn memory(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda, 
     for v in hz.values() { if v.to_bits() != 0 { allzero = false } }
     note(mut t,"zeros clears a block that was reused from the cache",allzero,"none")?
     bloodtorch.CudaTensor.release(mut c,move zeroed)?
-    // Blocks of 100 different sizes pass through the cache, which holds at most 32 MiB.
+    // Blocks of 100 different sizes, 4 MiB each, pass through the cache, which holds at most 32 MiB: without the byte limit 64 of them would stay (256 MiB).
     let free3 = c.free_bytes()?
     for i in 0..100 {
-        let big = bloodtorch.CudaTensor.zeros(mut c,[262144+i*64],.F32)?
+        let big = bloodtorch.CudaTensor.zeros(mut c,[1048576+i*64],.F32)?
         bloodtorch.CudaTensor.release(mut c,move big)?
     }
     let free4 = c.free_bytes()?
@@ -677,13 +677,27 @@ fn gcase(mut t: Tally, mut c: bloodtorch.CudaContext, name: str, g: G, l: u64)
         if g.steps[k] == 3 && !empty { wants_mm = true }
         k = k+5
     }
+    // A node with two consumers takes a sum of two gradients, which needs an add kernel.
+    let uses = Vec.new<u64>()
+    for i in 0..g.params.len()+g.ins.len()+g.steps.len()/5 { uses.push(0) }
+    let wants_add = false
+    k = 0
+    while k < g.steps.len() {
+        let op = g.steps[k]
+        if op <= 3 {
+            uses[g.steps[k+1]] = uses[g.steps[k+1]]+1
+            if op != 2 { uses[g.steps[k+2]] = uses[g.steps[k+2]]+1 }
+        }
+        k = k+5
+    }
+    for i in 0..uses.len() { if uses[i] > 1 && (i < g.params.len() || i >= g.params.len()+g.ins.len()) { wants_add = true } }
     let via = "backward".clone()
     if da { via = "$via+add_f32" }
     if dm { via = "$via+mul_f32" }
     if ds { via = "$via+sum_f32" }
     if dx { via = "$via+cublasSgemm_v2" }
     // Some device work ran, unless an empty tensor leaves nothing to compute. A first contribution to a gradient is no longer added to zeros, so an add kernel is not always needed.
-    note(mut t,"grad $name",ok && (da || dm || ds || dx || empty) && (!wants_mul || dm) && (!wants_mm || dx),via)?
+    note(mut t,"grad $name",ok && (da || dm || ds || dx || empty) && (!wants_add || da || empty) && (!wants_mul || dm) && (!wants_mm || dx),via)?
     let first = Vec.new<bloodtorch.Tensor>()
     for i in 0..ids.len() { first.push(ps.grad(ids[i]).to_owned()) }
     bloodtorch.CudaTape.backward_with(mut c,tape,mut ps,root,make_seed(fwd.layout().shape(),false)?)?
@@ -937,6 +951,23 @@ fn tape_refusals(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch
     let wo = other.add(data([3,3],402)?)?
     let digest = try { bloodtorch.CudaTape.backward(mut c,tape2,mut other,r2)?; false } catch { bloodtorch.TapeError.Stale { param } => param == wo, _ => false }
     note(mut t,"a replaced set with equal edit count is TapeError.Stale",digest && same(other.grad(wo),zero) && c.live() == live2 && hits(c) == h2,"none")?
+    // Two sign flips in one lane of the digest must not cancel (elements 1 and 5 share a lane).
+    let ps6 = bloodtorch.ParamSet.new()
+    let w6 = ps6.add(data([8],403)?)?
+    let tape6 = bloodtorch.CudaTape.new()
+    let v6 = bloodtorch.CudaTape.param(mut c,mut tape6,ps6,w6)?
+    let r6 = bloodtorch.CudaTape.reduce(mut c,mut tape6,v6,[0],false,.Sum)?
+    let flipped = bloodtorch.Tensor.zeros([8])?
+    let fv = flipped.values_mut()
+    let ov = ps6.value(w6).values()
+    for i in 0..8 { fv[i] = ov[i] }
+    fv[1] = -fv[1]
+    fv[5] = -fv[5]
+    let ps7 = bloodtorch.ParamSet.new()
+    let w7 = ps7.add(flipped)?
+    let paired = try { bloodtorch.CudaTape.backward(mut c,tape6,mut ps7,r6)?; false } catch { bloodtorch.TapeError.Stale { param } => param == w7, _ => false }
+    bloodtorch.CudaTape.clear(mut c,mut tape6)?
+    note(mut t,"two sign flips in one digest lane are TapeError.Stale",paired,"none")?
     c.limit(c.live())
     let unk_p = try { bloodtorch.CudaTape.backward(mut c,tape2,mut bloodtorch.ParamSet.new(),r2)?; false } catch { bloodtorch.TapeError.UnknownParam => true, _ => false }
     c.limit(std.u64.MAX)

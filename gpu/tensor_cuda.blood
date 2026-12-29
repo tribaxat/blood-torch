@@ -250,8 +250,13 @@ priv fn CudaContext.alloc(mut c: CudaContext, elems: u64) -> u64 needs { Cuda } 
     let out = Vec.filled<u64>(1,0)
     let status = Cuda.device_alloc(mut out,elems*4)
     if status != 0 && c.held > 0 {
-        let _ = c.flush()
+        let freed = c.flush()
         status = Cuda.device_alloc(mut out,elems*4)
+        // A failed free is reported, as by the call that would have freed the block, and the new block is given back.
+        if freed != 0 {
+            if status == 0 { let _ = Cuda.device_free(out[0]) }
+            fail CudaError.Driver { call: .Free, status: freed }
+        }
     }
     if status != 0 { fail CudaError.OutOfMemory { bytes: elems*4, status } }
     c.live = c.live+elems*4
@@ -277,25 +282,27 @@ priv fn CudaContext.flush(mut c: CudaContext) -> i32 needs { Cuda } {
     bad
 }
 
-// Takes a block back, which the caller has already taken out of `live`. It goes to the cache
+// Takes a block back (returning the first failing status of an eviction), which the caller has already taken out of `live`. It goes to the cache
 // when it fits, the oldest blocks making room, else to the driver.
 priv fn CudaContext.recycle(mut c: CudaContext, ptr: u64, elems: u64) -> i32 needs { Cuda } {
     let bytes = elems*4
     if bytes > CUDA_CACHE_BYTES { return Cuda.device_free(ptr) }
+    let bad: i32 = 0
     let at = CUDA_SLOTS
     for i in 0..CUDA_SLOTS { if at == CUDA_SLOTS && c.cptr[i] == 0 { at = i } }
     for round in 0..CUDA_SLOTS {
         if at == CUDA_SLOTS || c.held+bytes > CUDA_CACHE_BYTES {
             let v = c.cursor
             c.cursor = (c.cursor+1) % CUDA_SLOTS
-            let _ = c.evict(v)
+            let s = c.evict(v)
+            if s != 0 && bad == 0 { bad = s }
             if at == CUDA_SLOTS { at = v }
         }
     }
     c.cptr[at] = ptr
     c.cbytes[at] = bytes
     c.held = c.held+bytes
-    0
+    bad
 }
 
 // For the tape file, which cannot call a private method of this one.
