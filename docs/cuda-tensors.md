@@ -181,6 +181,10 @@ Not part of CI and not a check. It writes the raw timing windows (`windows.csv`)
 
 ## Evidence
 
+The [#98 profile](../benchmarks/cuda-loss-98/README.md) records the
+resident scalar sum and complete forward pass before and after splitting
+the reduction, including a noisy repeat.
+
 Verified on one RTX 3090 (sm_86), driver 621.14, CUDA 13 toolchain, device index 0. All 208 cases passed with zero live bytes at close. See the folder the script writes. Nine hand mutations of the tape in a scratch copy (swapped operands of the product rule, a matrix product without its transpose, gradients for constants, no edit-count check, no cleanup, no accumulation, no sum rule, no unbroadcast, no seed check) were each caught.
 
 Unverified:

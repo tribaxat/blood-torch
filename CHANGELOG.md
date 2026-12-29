@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [#98](https://github.com/tribaxat/blood-torch/issues/98) splits large contiguous scalar sums over 16 CUDA blocks with the original FP64 addition order. The [RTX 3090 profile](benchmarks/cuda-loss-98/README.md) measured 193.71 µs before and 63.98 µs after for 262,144 elements. Each call still waits for its kernel.
 - [#92](https://github.com/tribaxat/blood-torch/issues/92) avoids zeroing a large parallel arithmetic output by reusing one 1 MiB block. The [eight-worker profile](benchmarks/elementwise-92/README.md) measured large addition at 7.56 ms after the change and 8.37 ms before. The smaller case still uses the previous path and measured 0.228 ms after and 0.219 ms before.
 - [#91](https://github.com/tribaxat/blood-torch/issues/91) blocked CPU matrix products and shared packed right operands across workers. In the [large matrix profile](benchmarks/matmul-91/README.md), single-thread medians fell from 22.84–29.85 ms to 10.73–12.75 ms across four layouts on one Ryzen 7 5700X.
 - [#103](https://github.com/tribaxat/blood-torch/issues/103) keeps scratch sources under `runs/` out of the [root build](docs/stack.md#components). The distribution check rejects invalid UTF-8 in tracked text and reports the file name.

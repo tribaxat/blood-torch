@@ -1,0 +1,2875 @@
+{
+  "meta": {
+    "revision": "1c4cc2492a1fc40dfbc46f67e0e386ad6a185792",
+    "dirty": true,
+    "started_utc": "2026-12-29T15:33:16.6234765Z",
+    "gpu": "NVIDIA GeForce RTX 3090, 621.14, 24576 MiB, 948 MiB, 8.6, 210 MHz, 2130 MHz, 21.55 W, 37.97",
+    "gpu_columns": "name, driver_version, memory.total, memory.used, compute_cap, clocks.sm, clocks.max.sm, power.draw, temperature.gpu",
+    "gpu_load_before": [
+      0,
+      0,
+      0,
+      0
+    ],
+    "other_compute_processes_before": 24,
+    "cuda_toolkit": "cu13",
+    "blood": "blood 0.0.25 (#02fef4fd, store vintage #e480e909)",
+    "clang": "clang version 23.1.8 (https://github.com/llvm/llvm-project.git 8bd1f7f0e77138b8a5a310dd1d74e74510aa32a3)",
+    "os": "Microsoft Windows NT 10.0.26300.0",
+    "cpu": "AMD Ryzen 7 5700X 8-Core Processor",
+    "logical_cores": 16,
+    "memory_bytes": 68638019584,
+    "build": "blood build --release, default CPU target. The PTX is assembled by the driver, target sm_86. The CPU variants run the library as the CPU worker does, on one thread.",
+    "cpu_load_percent_before": 7.0,
+    "guards": "before timing the program asserts that z is bit-identical to the CPU, that the loss agrees within 1e-5 relative and that both gradients agree within 1e-4 of the largest CPU gradient",
+    "program_sha256": "E52BEE73E34F2429B76C7B143354C65DE72993048EB7F7B7AD470E2FA7D02461",
+    "library_sha256": "9EFA4EB0380C78D19073117C1B2EB73917BAAA55D315034A034C659CFBCCCB5D",
+    "tape_sha256": "B29AE9EDB2D5EA5040AD12E1EB1DFABBB8D79266E4FFBF374D6F64A622291A23",
+    "dtype": "fp32",
+    "warmup_windows": 2,
+    "sample_windows": 5,
+    "timing_boundary": "Cuda.sync(0) with its status checked, then now_ns, reps of one case, Cuda.sync(0), now_ns. Device calls also wait for their own kernel.",
+    "run_seconds": 2.0,
+    "gpu_after": "948 MiB, 1725 MHz, 121.95 W, 43.03",
+    "cpu_load_percent_after": 3.0,
+    "finished_utc": "2026-12-29T15:33:25.5332264Z"
+  },
+  "windows": [
+    {
+      "geometry": "small",
+      "case": "upload",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 200,
+      "ns": 2575600,
+      "ns_per_call": 12878.0
+    },
+    {
+      "geometry": "small",
+      "case": "upload",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 200,
+      "ns": 120100,
+      "ns_per_call": 600.0
+    },
+    {
+      "geometry": "small",
+      "case": "upload",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 200,
+      "ns": 116500,
+      "ns_per_call": 582.0
+    },
+    {
+      "geometry": "small",
+      "case": "upload",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 200,
+      "ns": 2636700,
+      "ns_per_call": 13184.0
+    },
+    {
+      "geometry": "small",
+      "case": "upload",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 200,
+      "ns": 2649700,
+      "ns_per_call": 13248.0
+    },
+    {
+      "geometry": "small",
+      "case": "upload",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 200,
+      "ns": 117500,
+      "ns_per_call": 588.0
+    },
+    {
+      "geometry": "small",
+      "case": "upload",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 200,
+      "ns": 116700,
+      "ns_per_call": 584.0
+    },
+    {
+      "geometry": "small",
+      "case": "upload",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 200,
+      "ns": 2562400,
+      "ns_per_call": 12812.0
+    },
+    {
+      "geometry": "small",
+      "case": "upload",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 200,
+      "ns": 2676300,
+      "ns_per_call": 13382.0
+    },
+    {
+      "geometry": "small",
+      "case": "upload",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 200,
+      "ns": 117900,
+      "ns_per_call": 590.0
+    },
+    {
+      "geometry": "small",
+      "case": "upload",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 200,
+      "ns": 116200,
+      "ns_per_call": 581.0
+    },
+    {
+      "geometry": "small",
+      "case": "upload",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 200,
+      "ns": 2676400,
+      "ns_per_call": 13382.0
+    },
+    {
+      "geometry": "small",
+      "case": "upload",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 200,
+      "ns": 2766700,
+      "ns_per_call": 13834.0
+    },
+    {
+      "geometry": "small",
+      "case": "upload",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 200,
+      "ns": 131300,
+      "ns_per_call": 656.0
+    },
+    {
+      "geometry": "small",
+      "case": "download",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 200,
+      "ns": 2815300,
+      "ns_per_call": 14076.0
+    },
+    {
+      "geometry": "small",
+      "case": "download",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 200,
+      "ns": 127500,
+      "ns_per_call": 638.0
+    },
+    {
+      "geometry": "small",
+      "case": "download",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 200,
+      "ns": 126500,
+      "ns_per_call": 632.0
+    },
+    {
+      "geometry": "small",
+      "case": "download",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 200,
+      "ns": 2959200,
+      "ns_per_call": 14796.0
+    },
+    {
+      "geometry": "small",
+      "case": "download",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 200,
+      "ns": 3048100,
+      "ns_per_call": 15240.0
+    },
+    {
+      "geometry": "small",
+      "case": "download",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 200,
+      "ns": 127800,
+      "ns_per_call": 639.0
+    },
+    {
+      "geometry": "small",
+      "case": "download",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 200,
+      "ns": 127600,
+      "ns_per_call": 638.0
+    },
+    {
+      "geometry": "small",
+      "case": "download",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 200,
+      "ns": 2828700,
+      "ns_per_call": 14144.0
+    },
+    {
+      "geometry": "small",
+      "case": "download",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 200,
+      "ns": 2765000,
+      "ns_per_call": 13825.0
+    },
+    {
+      "geometry": "small",
+      "case": "download",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 200,
+      "ns": 134600,
+      "ns_per_call": 673.0
+    },
+    {
+      "geometry": "small",
+      "case": "download",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 200,
+      "ns": 127100,
+      "ns_per_call": 636.0
+    },
+    {
+      "geometry": "small",
+      "case": "download",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 200,
+      "ns": 2644000,
+      "ns_per_call": 13220.0
+    },
+    {
+      "geometry": "small",
+      "case": "download",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 200,
+      "ns": 2614700,
+      "ns_per_call": 13074.0
+    },
+    {
+      "geometry": "small",
+      "case": "download",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 200,
+      "ns": 128200,
+      "ns_per_call": 641.0
+    },
+    {
+      "geometry": "small",
+      "case": "add_bcast",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 200,
+      "ns": 3598600,
+      "ns_per_call": 17993.0
+    },
+    {
+      "geometry": "small",
+      "case": "add_bcast",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 200,
+      "ns": 394300,
+      "ns_per_call": 1972.0
+    },
+    {
+      "geometry": "small",
+      "case": "add_bcast",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 200,
+      "ns": 401300,
+      "ns_per_call": 2006.0
+    },
+    {
+      "geometry": "small",
+      "case": "add_bcast",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 200,
+      "ns": 3475800,
+      "ns_per_call": 17379.0
+    },
+    {
+      "geometry": "small",
+      "case": "add_bcast",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 200,
+      "ns": 3504300,
+      "ns_per_call": 17522.0
+    },
+    {
+      "geometry": "small",
+      "case": "add_bcast",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 200,
+      "ns": 393400,
+      "ns_per_call": 1967.0
+    },
+    {
+      "geometry": "small",
+      "case": "add_bcast",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 200,
+      "ns": 390900,
+      "ns_per_call": 1954.0
+    },
+    {
+      "geometry": "small",
+      "case": "add_bcast",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 200,
+      "ns": 3571700,
+      "ns_per_call": 17858.0
+    },
+    {
+      "geometry": "small",
+      "case": "add_bcast",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 200,
+      "ns": 4019200,
+      "ns_per_call": 20096.0
+    },
+    {
+      "geometry": "small",
+      "case": "add_bcast",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 200,
+      "ns": 393900,
+      "ns_per_call": 1970.0
+    },
+    {
+      "geometry": "small",
+      "case": "add_bcast",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 200,
+      "ns": 406200,
+      "ns_per_call": 2031.0
+    },
+    {
+      "geometry": "small",
+      "case": "add_bcast",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 200,
+      "ns": 3534100,
+      "ns_per_call": 17670.0
+    },
+    {
+      "geometry": "small",
+      "case": "add_bcast",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 200,
+      "ns": 3310200,
+      "ns_per_call": 16551.0
+    },
+    {
+      "geometry": "small",
+      "case": "add_bcast",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 200,
+      "ns": 393300,
+      "ns_per_call": 1966.0
+    },
+    {
+      "geometry": "small",
+      "case": "mul",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 200,
+      "ns": 3790400,
+      "ns_per_call": 18952.0
+    },
+    {
+      "geometry": "small",
+      "case": "mul",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 200,
+      "ns": 455300,
+      "ns_per_call": 2276.0
+    },
+    {
+      "geometry": "small",
+      "case": "mul",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 200,
+      "ns": 396400,
+      "ns_per_call": 1982.0
+    },
+    {
+      "geometry": "small",
+      "case": "mul",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 200,
+      "ns": 3898400,
+      "ns_per_call": 19492.0
+    },
+    {
+      "geometry": "small",
+      "case": "mul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 200,
+      "ns": 3565100,
+      "ns_per_call": 17826.0
+    },
+    {
+      "geometry": "small",
+      "case": "mul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 200,
+      "ns": 398200,
+      "ns_per_call": 1991.0
+    },
+    {
+      "geometry": "small",
+      "case": "mul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 200,
+      "ns": 401000,
+      "ns_per_call": 2005.0
+    },
+    {
+      "geometry": "small",
+      "case": "mul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 200,
+      "ns": 3596900,
+      "ns_per_call": 17984.0
+    },
+    {
+      "geometry": "small",
+      "case": "mul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 200,
+      "ns": 3685600,
+      "ns_per_call": 18428.0
+    },
+    {
+      "geometry": "small",
+      "case": "mul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 200,
+      "ns": 497000,
+      "ns_per_call": 2485.0
+    },
+    {
+      "geometry": "small",
+      "case": "mul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 200,
+      "ns": 495600,
+      "ns_per_call": 2478.0
+    },
+    {
+      "geometry": "small",
+      "case": "mul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 200,
+      "ns": 3669300,
+      "ns_per_call": 18346.0
+    },
+    {
+      "geometry": "small",
+      "case": "mul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 200,
+      "ns": 3477700,
+      "ns_per_call": 17388.0
+    },
+    {
+      "geometry": "small",
+      "case": "mul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 200,
+      "ns": 398600,
+      "ns_per_call": 1993.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_axis0",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 200,
+      "ns": 3669300,
+      "ns_per_call": 18346.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_axis0",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 200,
+      "ns": 236200,
+      "ns_per_call": 1181.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_axis0",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 200,
+      "ns": 238000,
+      "ns_per_call": 1190.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_axis0",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 200,
+      "ns": 3761600,
+      "ns_per_call": 18808.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_axis0",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 200,
+      "ns": 3878200,
+      "ns_per_call": 19391.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_axis0",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 200,
+      "ns": 233500,
+      "ns_per_call": 1168.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_axis0",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 200,
+      "ns": 237700,
+      "ns_per_call": 1188.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_axis0",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 200,
+      "ns": 3761300,
+      "ns_per_call": 18806.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_axis0",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 200,
+      "ns": 3763500,
+      "ns_per_call": 18818.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_axis0",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 200,
+      "ns": 234000,
+      "ns_per_call": 1170.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_axis0",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 200,
+      "ns": 233200,
+      "ns_per_call": 1166.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_axis0",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 200,
+      "ns": 3803000,
+      "ns_per_call": 19015.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_axis0",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 200,
+      "ns": 3719200,
+      "ns_per_call": 18596.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_axis0",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 200,
+      "ns": 238900,
+      "ns_per_call": 1194.0
+    },
+    {
+      "geometry": "small",
+      "case": "matmul",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 200,
+      "ns": 3409500,
+      "ns_per_call": 17048.0
+    },
+    {
+      "geometry": "small",
+      "case": "matmul",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 200,
+      "ns": 8394600,
+      "ns_per_call": 41973.0
+    },
+    {
+      "geometry": "small",
+      "case": "matmul",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 200,
+      "ns": 8276100,
+      "ns_per_call": 41380.0
+    },
+    {
+      "geometry": "small",
+      "case": "matmul",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 200,
+      "ns": 3529700,
+      "ns_per_call": 17648.0
+    },
+    {
+      "geometry": "small",
+      "case": "matmul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 200,
+      "ns": 3438700,
+      "ns_per_call": 17194.0
+    },
+    {
+      "geometry": "small",
+      "case": "matmul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 200,
+      "ns": 8269900,
+      "ns_per_call": 41350.0
+    },
+    {
+      "geometry": "small",
+      "case": "matmul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 200,
+      "ns": 8448600,
+      "ns_per_call": 42243.0
+    },
+    {
+      "geometry": "small",
+      "case": "matmul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 200,
+      "ns": 3645600,
+      "ns_per_call": 18228.0
+    },
+    {
+      "geometry": "small",
+      "case": "matmul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 200,
+      "ns": 3940200,
+      "ns_per_call": 19701.0
+    },
+    {
+      "geometry": "small",
+      "case": "matmul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 200,
+      "ns": 8575300,
+      "ns_per_call": 42876.0
+    },
+    {
+      "geometry": "small",
+      "case": "matmul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 200,
+      "ns": 8266800,
+      "ns_per_call": 41334.0
+    },
+    {
+      "geometry": "small",
+      "case": "matmul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 200,
+      "ns": 3471900,
+      "ns_per_call": 17360.0
+    },
+    {
+      "geometry": "small",
+      "case": "matmul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 200,
+      "ns": 3345100,
+      "ns_per_call": 16726.0
+    },
+    {
+      "geometry": "small",
+      "case": "matmul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 200,
+      "ns": 8266600,
+      "ns_per_call": 41333.0
+    },
+    {
+      "geometry": "small",
+      "case": "forward",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 100,
+      "ns": 12212000,
+      "ns_per_call": 122120.0
+    },
+    {
+      "geometry": "small",
+      "case": "forward",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 100,
+      "ns": 5704700,
+      "ns_per_call": 57047.0
+    },
+    {
+      "geometry": "small",
+      "case": "forward",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 100,
+      "ns": 8490100,
+      "ns_per_call": 84901.0
+    },
+    {
+      "geometry": "small",
+      "case": "forward",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 100,
+      "ns": 14717600,
+      "ns_per_call": 147176.0
+    },
+    {
+      "geometry": "small",
+      "case": "forward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 100,
+      "ns": 11047500,
+      "ns_per_call": 110475.0
+    },
+    {
+      "geometry": "small",
+      "case": "forward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 100,
+      "ns": 5624200,
+      "ns_per_call": 56242.0
+    },
+    {
+      "geometry": "small",
+      "case": "forward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 100,
+      "ns": 5609600,
+      "ns_per_call": 56096.0
+    },
+    {
+      "geometry": "small",
+      "case": "forward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 100,
+      "ns": 14528400,
+      "ns_per_call": 145284.0
+    },
+    {
+      "geometry": "small",
+      "case": "forward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 100,
+      "ns": 12544800,
+      "ns_per_call": 125448.0
+    },
+    {
+      "geometry": "small",
+      "case": "forward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 100,
+      "ns": 5623700,
+      "ns_per_call": 56237.0
+    },
+    {
+      "geometry": "small",
+      "case": "forward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 100,
+      "ns": 5694300,
+      "ns_per_call": 56943.0
+    },
+    {
+      "geometry": "small",
+      "case": "forward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 100,
+      "ns": 11634800,
+      "ns_per_call": 116348.0
+    },
+    {
+      "geometry": "small",
+      "case": "forward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 100,
+      "ns": 11293900,
+      "ns_per_call": 112939.0
+    },
+    {
+      "geometry": "small",
+      "case": "forward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 100,
+      "ns": 5664700,
+      "ns_per_call": 56647.0
+    },
+    {
+      "geometry": "small",
+      "case": "backward",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 50,
+      "ns": 8338300,
+      "ns_per_call": 166766.0
+    },
+    {
+      "geometry": "small",
+      "case": "backward",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 50,
+      "ns": 2968100,
+      "ns_per_call": 59362.0
+    },
+    {
+      "geometry": "small",
+      "case": "backward",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 50,
+      "ns": 2993600,
+      "ns_per_call": 59872.0
+    },
+    {
+      "geometry": "small",
+      "case": "backward",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 50,
+      "ns": 8282100,
+      "ns_per_call": 165642.0
+    },
+    {
+      "geometry": "small",
+      "case": "backward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 50,
+      "ns": 8340400,
+      "ns_per_call": 166808.0
+    },
+    {
+      "geometry": "small",
+      "case": "backward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 50,
+      "ns": 2926600,
+      "ns_per_call": 58532.0
+    },
+    {
+      "geometry": "small",
+      "case": "backward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 50,
+      "ns": 2923600,
+      "ns_per_call": 58472.0
+    },
+    {
+      "geometry": "small",
+      "case": "backward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 50,
+      "ns": 8459500,
+      "ns_per_call": 169190.0
+    },
+    {
+      "geometry": "small",
+      "case": "backward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 50,
+      "ns": 8043900,
+      "ns_per_call": 160878.0
+    },
+    {
+      "geometry": "small",
+      "case": "backward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 50,
+      "ns": 2940500,
+      "ns_per_call": 58810.0
+    },
+    {
+      "geometry": "small",
+      "case": "backward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 50,
+      "ns": 2923800,
+      "ns_per_call": 58476.0
+    },
+    {
+      "geometry": "small",
+      "case": "backward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 50,
+      "ns": 8098500,
+      "ns_per_call": 161970.0
+    },
+    {
+      "geometry": "small",
+      "case": "backward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 50,
+      "ns": 8058300,
+      "ns_per_call": 161166.0
+    },
+    {
+      "geometry": "small",
+      "case": "backward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 50,
+      "ns": 3074500,
+      "ns_per_call": 61490.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_all",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 100,
+      "ns": 2531900,
+      "ns_per_call": 25319.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_all",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 100,
+      "ns": 541300,
+      "ns_per_call": 5413.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_all",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 100,
+      "ns": 544200,
+      "ns_per_call": 5442.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_all",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 100,
+      "ns": 3110300,
+      "ns_per_call": 31103.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_all",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 100,
+      "ns": 3026700,
+      "ns_per_call": 30267.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_all",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 100,
+      "ns": 541200,
+      "ns_per_call": 5412.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_all",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 100,
+      "ns": 540800,
+      "ns_per_call": 5408.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_all",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 100,
+      "ns": 2560400,
+      "ns_per_call": 25604.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_all",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 100,
+      "ns": 2333000,
+      "ns_per_call": 23330.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_all",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 100,
+      "ns": 541300,
+      "ns_per_call": 5413.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_all",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 100,
+      "ns": 540700,
+      "ns_per_call": 5407.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_all",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 100,
+      "ns": 2662300,
+      "ns_per_call": 26623.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_all",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 100,
+      "ns": 2336400,
+      "ns_per_call": 23364.0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_all",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 100,
+      "ns": 546000,
+      "ns_per_call": 5460.0
+    },
+    {
+      "geometry": "large",
+      "case": "upload",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 10,
+      "ns": 1410000,
+      "ns_per_call": 141000.0
+    },
+    {
+      "geometry": "large",
+      "case": "upload",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 10,
+      "ns": 3444600,
+      "ns_per_call": 344460.0
+    },
+    {
+      "geometry": "large",
+      "case": "upload",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 10,
+      "ns": 3488700,
+      "ns_per_call": 348870.0
+    },
+    {
+      "geometry": "large",
+      "case": "upload",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 10,
+      "ns": 1686100,
+      "ns_per_call": 168610.0
+    },
+    {
+      "geometry": "large",
+      "case": "upload",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 10,
+      "ns": 1701300,
+      "ns_per_call": 170130.0
+    },
+    {
+      "geometry": "large",
+      "case": "upload",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 10,
+      "ns": 3756900,
+      "ns_per_call": 375690.0
+    },
+    {
+      "geometry": "large",
+      "case": "upload",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 10,
+      "ns": 3327600,
+      "ns_per_call": 332760.0
+    },
+    {
+      "geometry": "large",
+      "case": "upload",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 10,
+      "ns": 1640600,
+      "ns_per_call": 164060.0
+    },
+    {
+      "geometry": "large",
+      "case": "upload",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 10,
+      "ns": 1655100,
+      "ns_per_call": 165510.0
+    },
+    {
+      "geometry": "large",
+      "case": "upload",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 10,
+      "ns": 3463900,
+      "ns_per_call": 346390.0
+    },
+    {
+      "geometry": "large",
+      "case": "upload",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 10,
+      "ns": 3501200,
+      "ns_per_call": 350120.0
+    },
+    {
+      "geometry": "large",
+      "case": "upload",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 10,
+      "ns": 1967400,
+      "ns_per_call": 196740.0
+    },
+    {
+      "geometry": "large",
+      "case": "upload",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 10,
+      "ns": 1656900,
+      "ns_per_call": 165690.0
+    },
+    {
+      "geometry": "large",
+      "case": "upload",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 10,
+      "ns": 3324400,
+      "ns_per_call": 332440.0
+    },
+    {
+      "geometry": "large",
+      "case": "download",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 10,
+      "ns": 3260100,
+      "ns_per_call": 326010.0
+    },
+    {
+      "geometry": "large",
+      "case": "download",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 10,
+      "ns": 2158100,
+      "ns_per_call": 215810.0
+    },
+    {
+      "geometry": "large",
+      "case": "download",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 10,
+      "ns": 1942300,
+      "ns_per_call": 194230.0
+    },
+    {
+      "geometry": "large",
+      "case": "download",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 10,
+      "ns": 2822100,
+      "ns_per_call": 282210.0
+    },
+    {
+      "geometry": "large",
+      "case": "download",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 10,
+      "ns": 2788400,
+      "ns_per_call": 278840.0
+    },
+    {
+      "geometry": "large",
+      "case": "download",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 10,
+      "ns": 1806600,
+      "ns_per_call": 180660.0
+    },
+    {
+      "geometry": "large",
+      "case": "download",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 10,
+      "ns": 1816900,
+      "ns_per_call": 181690.0
+    },
+    {
+      "geometry": "large",
+      "case": "download",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 10,
+      "ns": 2867400,
+      "ns_per_call": 286740.0
+    },
+    {
+      "geometry": "large",
+      "case": "download",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 10,
+      "ns": 2827400,
+      "ns_per_call": 282740.0
+    },
+    {
+      "geometry": "large",
+      "case": "download",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 10,
+      "ns": 1844100,
+      "ns_per_call": 184410.0
+    },
+    {
+      "geometry": "large",
+      "case": "download",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 10,
+      "ns": 1821200,
+      "ns_per_call": 182120.0
+    },
+    {
+      "geometry": "large",
+      "case": "download",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 10,
+      "ns": 2804400,
+      "ns_per_call": 280440.0
+    },
+    {
+      "geometry": "large",
+      "case": "download",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 10,
+      "ns": 2922000,
+      "ns_per_call": 292200.0
+    },
+    {
+      "geometry": "large",
+      "case": "download",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 10,
+      "ns": 1822300,
+      "ns_per_call": 182230.0
+    },
+    {
+      "geometry": "large",
+      "case": "add_bcast",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 10,
+      "ns": 229300,
+      "ns_per_call": 22930.0
+    },
+    {
+      "geometry": "large",
+      "case": "add_bcast",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 10,
+      "ns": 2225100,
+      "ns_per_call": 222510.0
+    },
+    {
+      "geometry": "large",
+      "case": "add_bcast",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 10,
+      "ns": 2052000,
+      "ns_per_call": 205200.0
+    },
+    {
+      "geometry": "large",
+      "case": "add_bcast",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 10,
+      "ns": 245900,
+      "ns_per_call": 24590.0
+    },
+    {
+      "geometry": "large",
+      "case": "add_bcast",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 10,
+      "ns": 203100,
+      "ns_per_call": 20310.0
+    },
+    {
+      "geometry": "large",
+      "case": "add_bcast",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 10,
+      "ns": 2080800,
+      "ns_per_call": 208080.0
+    },
+    {
+      "geometry": "large",
+      "case": "add_bcast",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 10,
+      "ns": 2056800,
+      "ns_per_call": 205680.0
+    },
+    {
+      "geometry": "large",
+      "case": "add_bcast",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 10,
+      "ns": 221300,
+      "ns_per_call": 22130.0
+    },
+    {
+      "geometry": "large",
+      "case": "add_bcast",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 10,
+      "ns": 241700,
+      "ns_per_call": 24170.0
+    },
+    {
+      "geometry": "large",
+      "case": "add_bcast",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 10,
+      "ns": 2076200,
+      "ns_per_call": 207620.0
+    },
+    {
+      "geometry": "large",
+      "case": "add_bcast",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 10,
+      "ns": 2066700,
+      "ns_per_call": 206670.0
+    },
+    {
+      "geometry": "large",
+      "case": "add_bcast",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 10,
+      "ns": 234000,
+      "ns_per_call": 23400.0
+    },
+    {
+      "geometry": "large",
+      "case": "add_bcast",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 10,
+      "ns": 187800,
+      "ns_per_call": 18780.0
+    },
+    {
+      "geometry": "large",
+      "case": "add_bcast",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 10,
+      "ns": 2061500,
+      "ns_per_call": 206150.0
+    },
+    {
+      "geometry": "large",
+      "case": "mul",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 10,
+      "ns": 210300,
+      "ns_per_call": 21030.0
+    },
+    {
+      "geometry": "large",
+      "case": "mul",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 10,
+      "ns": 2639400,
+      "ns_per_call": 263940.0
+    },
+    {
+      "geometry": "large",
+      "case": "mul",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 10,
+      "ns": 2386400,
+      "ns_per_call": 238640.0
+    },
+    {
+      "geometry": "large",
+      "case": "mul",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 10,
+      "ns": 225600,
+      "ns_per_call": 22560.0
+    },
+    {
+      "geometry": "large",
+      "case": "mul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 10,
+      "ns": 192900,
+      "ns_per_call": 19290.0
+    },
+    {
+      "geometry": "large",
+      "case": "mul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 10,
+      "ns": 2073300,
+      "ns_per_call": 207330.0
+    },
+    {
+      "geometry": "large",
+      "case": "mul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 10,
+      "ns": 2088000,
+      "ns_per_call": 208800.0
+    },
+    {
+      "geometry": "large",
+      "case": "mul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 10,
+      "ns": 213400,
+      "ns_per_call": 21340.0
+    },
+    {
+      "geometry": "large",
+      "case": "mul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 10,
+      "ns": 213000,
+      "ns_per_call": 21300.0
+    },
+    {
+      "geometry": "large",
+      "case": "mul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 10,
+      "ns": 2082400,
+      "ns_per_call": 208240.0
+    },
+    {
+      "geometry": "large",
+      "case": "mul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 10,
+      "ns": 2066600,
+      "ns_per_call": 206660.0
+    },
+    {
+      "geometry": "large",
+      "case": "mul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 10,
+      "ns": 255800,
+      "ns_per_call": 25580.0
+    },
+    {
+      "geometry": "large",
+      "case": "mul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 10,
+      "ns": 192400,
+      "ns_per_call": 19240.0
+    },
+    {
+      "geometry": "large",
+      "case": "mul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 10,
+      "ns": 2105900,
+      "ns_per_call": 210590.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_axis0",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 10,
+      "ns": 338200,
+      "ns_per_call": 33820.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_axis0",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 10,
+      "ns": 354700,
+      "ns_per_call": 35470.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_axis0",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 10,
+      "ns": 353600,
+      "ns_per_call": 35360.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_axis0",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 10,
+      "ns": 412700,
+      "ns_per_call": 41270.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_axis0",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 10,
+      "ns": 284100,
+      "ns_per_call": 28410.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_axis0",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 10,
+      "ns": 366800,
+      "ns_per_call": 36680.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_axis0",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 10,
+      "ns": 352900,
+      "ns_per_call": 35290.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_axis0",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 10,
+      "ns": 306700,
+      "ns_per_call": 30670.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_axis0",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 10,
+      "ns": 283800,
+      "ns_per_call": 28380.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_axis0",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 10,
+      "ns": 353700,
+      "ns_per_call": 35370.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_axis0",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 10,
+      "ns": 362500,
+      "ns_per_call": 36250.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_axis0",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 10,
+      "ns": 287800,
+      "ns_per_call": 28780.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_axis0",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 10,
+      "ns": 302100,
+      "ns_per_call": 30210.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_axis0",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 10,
+      "ns": 361600,
+      "ns_per_call": 36160.0
+    },
+    {
+      "geometry": "large",
+      "case": "matmul",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 3,
+      "ns": 188500,
+      "ns_per_call": 62833.0
+    },
+    {
+      "geometry": "large",
+      "case": "matmul",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 3,
+      "ns": 35338200,
+      "ns_per_call": 11779400.0
+    },
+    {
+      "geometry": "large",
+      "case": "matmul",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 3,
+      "ns": 35135300,
+      "ns_per_call": 11711767.0
+    },
+    {
+      "geometry": "large",
+      "case": "matmul",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 3,
+      "ns": 294500,
+      "ns_per_call": 98167.0
+    },
+    {
+      "geometry": "large",
+      "case": "matmul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 3,
+      "ns": 166600,
+      "ns_per_call": 55533.0
+    },
+    {
+      "geometry": "large",
+      "case": "matmul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 3,
+      "ns": 35123400,
+      "ns_per_call": 11707800.0
+    },
+    {
+      "geometry": "large",
+      "case": "matmul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 3,
+      "ns": 35097600,
+      "ns_per_call": 11699200.0
+    },
+    {
+      "geometry": "large",
+      "case": "matmul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 3,
+      "ns": 190000,
+      "ns_per_call": 63333.0
+    },
+    {
+      "geometry": "large",
+      "case": "matmul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 3,
+      "ns": 160300,
+      "ns_per_call": 53433.0
+    },
+    {
+      "geometry": "large",
+      "case": "matmul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 3,
+      "ns": 34999000,
+      "ns_per_call": 11666333.0
+    },
+    {
+      "geometry": "large",
+      "case": "matmul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 3,
+      "ns": 36174500,
+      "ns_per_call": 12058167.0
+    },
+    {
+      "geometry": "large",
+      "case": "matmul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 3,
+      "ns": 311700,
+      "ns_per_call": 103900.0
+    },
+    {
+      "geometry": "large",
+      "case": "matmul",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 3,
+      "ns": 258400,
+      "ns_per_call": 86133.0
+    },
+    {
+      "geometry": "large",
+      "case": "matmul",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 3,
+      "ns": 35568700,
+      "ns_per_call": 11856233.0
+    },
+    {
+      "geometry": "large",
+      "case": "forward",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 3,
+      "ns": 2044200,
+      "ns_per_call": 681400.0
+    },
+    {
+      "geometry": "large",
+      "case": "forward",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 3,
+      "ns": 40437900,
+      "ns_per_call": 13479300.0
+    },
+    {
+      "geometry": "large",
+      "case": "forward",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 3,
+      "ns": 38772700,
+      "ns_per_call": 12924233.0
+    },
+    {
+      "geometry": "large",
+      "case": "forward",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 3,
+      "ns": 3069000,
+      "ns_per_call": 1023000.0
+    },
+    {
+      "geometry": "large",
+      "case": "forward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 3,
+      "ns": 2566200,
+      "ns_per_call": 855400.0
+    },
+    {
+      "geometry": "large",
+      "case": "forward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 3,
+      "ns": 39699100,
+      "ns_per_call": 13233033.0
+    },
+    {
+      "geometry": "large",
+      "case": "forward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 3,
+      "ns": 39132100,
+      "ns_per_call": 13044033.0
+    },
+    {
+      "geometry": "large",
+      "case": "forward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 3,
+      "ns": 1931300,
+      "ns_per_call": 643767.0
+    },
+    {
+      "geometry": "large",
+      "case": "forward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 3,
+      "ns": 1748800,
+      "ns_per_call": 582933.0
+    },
+    {
+      "geometry": "large",
+      "case": "forward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 3,
+      "ns": 38350900,
+      "ns_per_call": 12783633.0
+    },
+    {
+      "geometry": "large",
+      "case": "forward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 3,
+      "ns": 38493200,
+      "ns_per_call": 12831067.0
+    },
+    {
+      "geometry": "large",
+      "case": "forward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 3,
+      "ns": 2277800,
+      "ns_per_call": 759267.0
+    },
+    {
+      "geometry": "large",
+      "case": "forward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 3,
+      "ns": 1864700,
+      "ns_per_call": 621567.0
+    },
+    {
+      "geometry": "large",
+      "case": "forward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 3,
+      "ns": 39131600,
+      "ns_per_call": 13043867.0
+    },
+    {
+      "geometry": "large",
+      "case": "backward",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 3,
+      "ns": 2755100,
+      "ns_per_call": 918367.0
+    },
+    {
+      "geometry": "large",
+      "case": "backward",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 3,
+      "ns": 44717400,
+      "ns_per_call": 14905800.0
+    },
+    {
+      "geometry": "large",
+      "case": "backward",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 3,
+      "ns": 43946700,
+      "ns_per_call": 14648900.0
+    },
+    {
+      "geometry": "large",
+      "case": "backward",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 3,
+      "ns": 2700900,
+      "ns_per_call": 900300.0
+    },
+    {
+      "geometry": "large",
+      "case": "backward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 3,
+      "ns": 2644300,
+      "ns_per_call": 881433.0
+    },
+    {
+      "geometry": "large",
+      "case": "backward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 3,
+      "ns": 43599700,
+      "ns_per_call": 14533233.0
+    },
+    {
+      "geometry": "large",
+      "case": "backward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 3,
+      "ns": 43796500,
+      "ns_per_call": 14598833.0
+    },
+    {
+      "geometry": "large",
+      "case": "backward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 3,
+      "ns": 4121400,
+      "ns_per_call": 1373800.0
+    },
+    {
+      "geometry": "large",
+      "case": "backward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 3,
+      "ns": 3290400,
+      "ns_per_call": 1096800.0
+    },
+    {
+      "geometry": "large",
+      "case": "backward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 3,
+      "ns": 43461500,
+      "ns_per_call": 14487167.0
+    },
+    {
+      "geometry": "large",
+      "case": "backward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 3,
+      "ns": 43654500,
+      "ns_per_call": 14551500.0
+    },
+    {
+      "geometry": "large",
+      "case": "backward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 3,
+      "ns": 4172300,
+      "ns_per_call": 1390767.0
+    },
+    {
+      "geometry": "large",
+      "case": "backward",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 3,
+      "ns": 3980900,
+      "ns_per_call": 1326967.0
+    },
+    {
+      "geometry": "large",
+      "case": "backward",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 3,
+      "ns": 43787700,
+      "ns_per_call": 14595900.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_all",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 100,
+      "ns": 12262800,
+      "ns_per_call": 122628.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_all",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 0,
+      "reps": 100,
+      "ns": 17312500,
+      "ns_per_call": 173125.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_all",
+      "variant": "cpu",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 100,
+      "ns": 17282700,
+      "ns_per_call": 172827.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_all",
+      "variant": "cuda",
+      "phase": "warmup",
+      "window": 1,
+      "reps": 100,
+      "ns": 12160000,
+      "ns_per_call": 121600.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_all",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 2,
+      "reps": 100,
+      "ns": 12230500,
+      "ns_per_call": 122305.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_all",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 2,
+      "reps": 100,
+      "ns": 17232300,
+      "ns_per_call": 172323.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_all",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 3,
+      "reps": 100,
+      "ns": 17678300,
+      "ns_per_call": 176783.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_all",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 3,
+      "reps": 100,
+      "ns": 6379300,
+      "ns_per_call": 63793.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_all",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 4,
+      "reps": 100,
+      "ns": 6310400,
+      "ns_per_call": 63104.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_all",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 4,
+      "reps": 100,
+      "ns": 17145600,
+      "ns_per_call": 171456.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_all",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 5,
+      "reps": 100,
+      "ns": 17071300,
+      "ns_per_call": 170713.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_all",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 5,
+      "reps": 100,
+      "ns": 6411900,
+      "ns_per_call": 64119.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_all",
+      "variant": "cuda",
+      "phase": "sample",
+      "window": 6,
+      "reps": 100,
+      "ns": 6320700,
+      "ns_per_call": 63207.0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_all",
+      "variant": "cpu",
+      "phase": "sample",
+      "window": 6,
+      "reps": 100,
+      "ns": 17142100,
+      "ns_per_call": 171421.0
+    }
+  ],
+  "dispatch": [
+    {
+      "geometry": "small",
+      "case": "upload",
+      "add": 0,
+      "mul": 0,
+      "sum": 0,
+      "matmul": 0
+    },
+    {
+      "geometry": "small",
+      "case": "download",
+      "add": 0,
+      "mul": 0,
+      "sum": 0,
+      "matmul": 0
+    },
+    {
+      "geometry": "small",
+      "case": "add_bcast",
+      "add": 1,
+      "mul": 0,
+      "sum": 0,
+      "matmul": 0
+    },
+    {
+      "geometry": "small",
+      "case": "mul",
+      "add": 0,
+      "mul": 1,
+      "sum": 0,
+      "matmul": 0
+    },
+    {
+      "geometry": "small",
+      "case": "sum_axis0",
+      "add": 0,
+      "mul": 0,
+      "sum": 1,
+      "matmul": 0
+    },
+    {
+      "geometry": "small",
+      "case": "matmul",
+      "add": 0,
+      "mul": 0,
+      "sum": 0,
+      "matmul": 1
+    },
+    {
+      "geometry": "small",
+      "case": "forward",
+      "add": 1,
+      "mul": 1,
+      "sum": 1,
+      "matmul": 1
+    },
+    {
+      "geometry": "small",
+      "case": "backward",
+      "add": 2,
+      "mul": 2,
+      "sum": 1,
+      "matmul": 1
+    },
+    {
+      "geometry": "small",
+      "case": "sum_all",
+      "add": 0,
+      "mul": 0,
+      "sum": 1,
+      "matmul": 0
+    },
+    {
+      "geometry": "large",
+      "case": "upload",
+      "add": 0,
+      "mul": 0,
+      "sum": 0,
+      "matmul": 0
+    },
+    {
+      "geometry": "large",
+      "case": "download",
+      "add": 0,
+      "mul": 0,
+      "sum": 0,
+      "matmul": 0
+    },
+    {
+      "geometry": "large",
+      "case": "add_bcast",
+      "add": 1,
+      "mul": 0,
+      "sum": 0,
+      "matmul": 0
+    },
+    {
+      "geometry": "large",
+      "case": "mul",
+      "add": 0,
+      "mul": 1,
+      "sum": 0,
+      "matmul": 0
+    },
+    {
+      "geometry": "large",
+      "case": "sum_axis0",
+      "add": 0,
+      "mul": 0,
+      "sum": 1,
+      "matmul": 0
+    },
+    {
+      "geometry": "large",
+      "case": "matmul",
+      "add": 0,
+      "mul": 0,
+      "sum": 0,
+      "matmul": 1
+    },
+    {
+      "geometry": "large",
+      "case": "forward",
+      "add": 1,
+      "mul": 1,
+      "sum": 1,
+      "matmul": 1
+    },
+    {
+      "geometry": "large",
+      "case": "backward",
+      "add": 2,
+      "mul": 2,
+      "sum": 1,
+      "matmul": 1
+    },
+    {
+      "geometry": "large",
+      "case": "sum_all",
+      "add": 0,
+      "mul": 0,
+      "sum": 1,
+      "matmul": 0
+    }
+  ],
+  "memory": [
+    {
+      "geometry": "small",
+      "point": "before_setup",
+      "live_bytes": 0,
+      "free_bytes": 24455938048
+    },
+    {
+      "geometry": "small",
+      "point": "after_setup",
+      "live_bytes": 328708,
+      "free_bytes": 24455938048
+    },
+    {
+      "geometry": "small",
+      "point": "after_guards",
+      "live_bytes": 328708,
+      "free_bytes": 24455938048
+    },
+    {
+      "geometry": "small",
+      "point": "after_dispatch",
+      "live_bytes": 328708,
+      "free_bytes": 24455938048
+    },
+    {
+      "geometry": "small",
+      "point": "after_upload",
+      "live_bytes": 328708,
+      "free_bytes": 24455938048
+    },
+    {
+      "geometry": "small",
+      "point": "after_download",
+      "live_bytes": 328708,
+      "free_bytes": 24455938048
+    },
+    {
+      "geometry": "small",
+      "point": "after_add_bcast",
+      "live_bytes": 328708,
+      "free_bytes": 24455938048
+    },
+    {
+      "geometry": "small",
+      "point": "after_mul",
+      "live_bytes": 328708,
+      "free_bytes": 24455938048
+    },
+    {
+      "geometry": "small",
+      "point": "after_sum_axis0",
+      "live_bytes": 328708,
+      "free_bytes": 24455938048
+    },
+    {
+      "geometry": "small",
+      "point": "after_matmul",
+      "live_bytes": 328708,
+      "free_bytes": 24455938048
+    },
+    {
+      "geometry": "small",
+      "point": "after_forward",
+      "live_bytes": 328708,
+      "free_bytes": 24455938048
+    },
+    {
+      "geometry": "small",
+      "point": "after_backward",
+      "live_bytes": 328708,
+      "free_bytes": 24455938048
+    },
+    {
+      "geometry": "small",
+      "point": "after_sum_all",
+      "live_bytes": 328708,
+      "free_bytes": 24455938048
+    },
+    {
+      "geometry": "small",
+      "point": "after_release",
+      "live_bytes": 0,
+      "free_bytes": 24455938048
+    },
+    {
+      "geometry": "large",
+      "point": "before_setup",
+      "live_bytes": 0,
+      "free_bytes": 24455938048
+    },
+    {
+      "geometry": "large",
+      "point": "after_setup",
+      "live_bytes": 12587012,
+      "free_bytes": 24443355136
+    },
+    {
+      "geometry": "large",
+      "point": "after_guards",
+      "live_bytes": 12587012,
+      "free_bytes": 24437063680
+    },
+    {
+      "geometry": "large",
+      "point": "after_dispatch",
+      "live_bytes": 12587012,
+      "free_bytes": 24434966528
+    },
+    {
+      "geometry": "large",
+      "point": "after_upload",
+      "live_bytes": 12587012,
+      "free_bytes": 24434966528
+    },
+    {
+      "geometry": "large",
+      "point": "after_download",
+      "live_bytes": 12587012,
+      "free_bytes": 24434966528
+    },
+    {
+      "geometry": "large",
+      "point": "after_add_bcast",
+      "live_bytes": 12587012,
+      "free_bytes": 24434966528
+    },
+    {
+      "geometry": "large",
+      "point": "after_mul",
+      "live_bytes": 12587012,
+      "free_bytes": 24434966528
+    },
+    {
+      "geometry": "large",
+      "point": "after_sum_axis0",
+      "live_bytes": 12587012,
+      "free_bytes": 24434966528
+    },
+    {
+      "geometry": "large",
+      "point": "after_matmul",
+      "live_bytes": 12587012,
+      "free_bytes": 24434966528
+    },
+    {
+      "geometry": "large",
+      "point": "after_forward",
+      "live_bytes": 12587012,
+      "free_bytes": 24434966528
+    },
+    {
+      "geometry": "large",
+      "point": "after_backward",
+      "live_bytes": 12587012,
+      "free_bytes": 24434966528
+    },
+    {
+      "geometry": "large",
+      "point": "after_sum_all",
+      "live_bytes": 12587012,
+      "free_bytes": 24434966528
+    },
+    {
+      "geometry": "large",
+      "point": "after_release",
+      "live_bytes": 0,
+      "free_bytes": 24434966528
+    }
+  ]
+}
