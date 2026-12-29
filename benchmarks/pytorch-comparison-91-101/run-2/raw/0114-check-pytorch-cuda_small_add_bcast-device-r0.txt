@@ -1,0 +1,3 @@
+info,cuda_small_add_bcast,threads,8
+check,cuda_small_add_bcast,result_vs_bloodtorch,0,0,pass
+info,cuda_small_add_bcast,device,NVIDIA GeForce RTX 3090

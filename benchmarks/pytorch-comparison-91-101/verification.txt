@@ -1,0 +1,59 @@
+[build]
+ok listed=0 picked=234 executed=234 passed=234 failed=0 skipped=0 refused=0
+[compatibility]
+rows 73 failed 0
+[cuda-tensors]
+summary cases=228 failed=0 live_bytes_at_close=0
+[gpu-small]
+cpu_loss=5.559721 gpu_loss=5.5597253 cpu_norm=3.934689 gpu_norm=3.9346893 max_grad_diff=4.4703484e-7 max_weight_diff=1.7501414e-5
+[gpu-medium]
+cpu_loss=5.5635395 gpu_loss=5.5635433 cpu_norm=9.914587 gpu_norm=9.914587 max_grad_diff=5.662441e-7 max_weight_diff=6.5885484e-5
+[gpu-large]
+cpu_loss=5.481331 gpu_loss=5.481333 cpu_norm=13.679024 gpu_norm=13.679028 max_grad_diff=4.7683716e-7 max_weight_diff=6.572611e-5
+[gpu-small-768-256]
+cpu_loss=6.6567984 gpu_loss=6.6567984 cpu_norm=0.65616035 gpu_norm=0.65616035 max_grad_diff=1.0244548e-7 max_weight_diff=4.6138186e-5
+[gpu-small-1024-512]
+cpu_loss=6.9389887 gpu_loss=6.938984 cpu_norm=0.5640324 gpu_norm=0.56403244 max_grad_diff=9.313226e-8 max_weight_diff=1.532305e-5
+[custom]
+cpu_loss=5.6624336 gpu_loss=5.6624346 cpu_norm=28.75301 gpu_norm=28.753029 max_grad_diff=4.7683716e-7 max_weight_diff=6.99989e-5
+[parity]
+layers=2 params=116544 loss=5.57781 logit_max_abs=4.76837e-07 loss_max_abs=4.76837e-07 gradient_max_abs=1.11759e-07 PASS
+layers=4 params=826240 loss=5.58544 logit_max_abs=7.15256e-07 loss_max_abs=4.76837e-07 gradient_max_abs=1.41561e-07 PASS
+layers=6 params=2718912 loss=5.56685 logit_max_abs=1.07288e-06 loss_max_abs=0 gradient_max_abs=2.70084e-07 PASS
+[v040-checkpoints]
+ok listed=0 picked=24 executed=24 passed=24 failed=0 skipped=0 refused=0
+tag=v0.4.0 commit=78e945f70a8cfef61e4a02e851f8f205cb92520f current=d5e579f2b4dbed140e53bdda714eeceea067b26b clean=True checks=30 mismatches=0
+[large-snapshot]
+Large parameters=44596192 bytes=535154368 sha256=F9B04BA40241EB2EC4BEE11C5228DE17CBF61699895D993248520AF22E6AE0FB
+Interrupted after 88342576 staged bytes. Previous file unchanged.
+[snapshot-writers]
+BT01 and BTR1 match the library byte for byte
+BT02 and BTR2 match the library byte for byte
+BT03 and BTR3 match the library byte for byte
+[large-stream]
+targets         : 135432122
+targets         : 135432122
+targets         : 135432122
+[ladder-gpu]
+10x512 8.32578467205319 -> 2.07772982605727, 47707 targets/s, replay delta 0
+12x672 8.17908415338104 -> 2.55369737534946, 25068 targets/s, replay delta 4.00000000233547E-07
+16x800 8.30258249533367 -> 3.51208840472453, 14463 targets/s, replay delta 0
+[profile-replay]
+CPU profiling refusal preserves the complete snapshot and next loss
+[comparison-negative]
+Driver and report rejected revision (Invalid comparison revision or checkout status)
+Driver and report rejected dirty (Invalid comparison revision or checkout status)
+Driver and report rejected finished_utc (Incomplete comparison run)
+Driver and report rejected dirty-measurement (Measured run has uncommitted changes)
+Driver and report rejected thread-count (Invalid thread record matmul_nn_s/all/0/pytorch/threads)
+Driver and report rejected worker-count (Missing thread record add_row_s/all/1/bloodtorch/workers_parallel)
+Driver and report rejected variant (Missing planned variant window add_row_s/all/1/bloodtorch/parallel/sample/2)
+Driver and report rejected check (Missing planned check add_row_s/all/0/bloodtorch:parallel_vs_library)
+Driver and report rejected parallel_vs_library (Check contradicts its bound matmul_nn_s/all/0/bloodtorch:parallel_vs_library)
+Driver and report rejected eager.clipping_active (Check contradicts its bound gpt_l2w64_r16_c32/1/0/pytorch:eager.clipping_active)
+Driver and report rejected duplicate (Unexpected, duplicate or invalid window matmul_nn_s/1/1/bloodtorch/library/warmup/0)
+Driver and report rejected widened (Check contradicts its bound gpt_l2w64_r16_c32/1/0/pytorch:eager_vs_composed.loss0)
+Driver and report rejected activity (Missing GPU activity cuda_small_mul/device/1/pytorch)
+One worker accepted and zero refused with std.Malformed
+GPT gradient checks retained finite ratios and rejected truncation, NaN and infinities
+Round median spreads of 1.6 and 1.600001 fall on the expected sides of the threshold

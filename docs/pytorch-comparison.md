@@ -198,6 +198,8 @@ Timing boundaries differ between the variants, and the report says so with the r
 
 ## Version 3
 
+The [two complete runs at d5e579f](../benchmarks/pytorch-comparison-91-101/README.md) include the raw activity traces, validation results and a comparison with all four earlier runs. The [dedicated CPU diagnostic](../benchmarks/pytorch-comparison-91-101/cpu/README.md) alternates two Blood builds separately from this protocol.
+
 The [two version 2 runs](../benchmarks/pytorch-comparison-87-90/README.md)
 showed large differences between rounds of some CUDA cases. Version 3 keeps
 the workloads, fixtures, call counts, timing boundaries, tolerances and

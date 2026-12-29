@@ -1,0 +1,10 @@
+info,sum_axis1_l,threads,1
+check,sum_axis1_l,result_vs_bloodtorch,0,0,pass
+check,sum_axis1_l,into_result_vs_bloodtorch,0,0,pass
+window,sum_axis1_l,library,warmup,0,5,6380200
+window,sum_axis1_l,library,warmup,1,5,5781000
+window,sum_axis1_l,library,sample,2,5,5479800
+window,sum_axis1_l,library,sample,3,5,5452500
+window,sum_axis1_l,library,sample,4,5,6005900
+window,sum_axis1_l,library,sample,5,5,5520700
+window,sum_axis1_l,library,sample,6,5,5497700

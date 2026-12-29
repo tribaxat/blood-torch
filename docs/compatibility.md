@@ -139,6 +139,12 @@ later regression tests.
 
 CI has no GPU, so no CUDA claim above is checked in CI.
 
+## Performance against PyTorch on the development branch
+
+[Two protocol v3 runs at d5e579f](../benchmarks/pytorch-comparison-91-101/README.md) agreed on all 152 verdicts. Of the 96 rows shared with v0.5.0, BloodTorch was faster on 11, equal on 3 and slower on 82. All 24 parallel CPU operators were slower. Of 32 caller-allocated rows, one was faster and one equal. Only BloodTorch allocated those outputs outside the timed window.
+
+The large CUDA linear model took 0.587 ms for forward in each run and 0.880 and 0.925 ms for backward. The small backward beat PyTorch in both runs, with [substantial variation in run 2](../benchmarks/pytorch-comparison-91-101/run-2/report.csv). The [v2 comparison](../benchmarks/pytorch-comparison-87-90/README.md) and the earlier CPU tape timings below describe different revisions.
+
 ## Performance against the baselines
 
 Every number below is copied from a file under `benchmarks/` and was not measured again for this page. Each is an estimate from one run on one machine (Ryzen 7 5700X, Windows 11, Blood 0.0.25, one thread for the CPU cases) and says so in its own report. The ratios are those the reports give.
@@ -208,12 +214,11 @@ Contiguous `add` and `mul` are slower than the plain loop, and `matmul` with bot
 
 ### Not measured
 
-- Any CUDA run of a GPT, a layer norm, a softmax or an optimizer. None exists on the device.
-- The composed GPT beyond the three cases above: other widths and depths, more than 512 positions, several threads, and the loss over many updates (the report says quality is the same by construction and does not measure it).
+- GPT training on the CUDA tensor tape. The specialized CUDA trainer uses a separate path.
+- The composed GPT beyond the recorded shapes, multiple CPU threads for that model, and its time to a fixed validation target.
 - The composed GPT on the CUDA trainer, and the CUDA trainer against the CUDA tape.
 - The classifier and the custom layer: the checks time nothing and no report records a time for them.
-- The final development branch against PyTorch. See the [earlier v2 comparison](../benchmarks/pytorch-comparison-87-90/README.md) for its own revision and the [v3 protocol](pytorch-comparison.md#version-3) for new measurements.
-- Other hardware than one Ryzen 7 5700X and one RTX 3090, and any run of the three reports on this revision.
+- Other hardware and a rerun of the original three single-run profiles at the v3 revision.
 
 ## Limits of this page
 

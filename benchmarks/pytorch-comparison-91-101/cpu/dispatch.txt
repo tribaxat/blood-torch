@@ -1,0 +1,81 @@
+4 x SGEMM(N,N,128,1024,128) threads=8
+1 x SGEMM(N,N,128,1024,257) threads=8
+4 x SGEMM(N,N,128,1024,384) threads=8
+4 x SGEMM(N,N,128,1024,512) threads=8
+1024 x SGEMM(N,N,32,32,128) threads=1
+4 x SGEMM(N,N,512,1024,128) threads=8
+4 x SGEMM(N,T,128,128,1024) threads=8
+1 x SGEMM(N,T,128,257,1024) threads=8
+4 x SGEMM(N,T,128,384,1024) threads=8
+4 x SGEMM(N,T,128,512,1024) threads=8
+1024 x SGEMM(N,T,32,128,32) threads=1
+4 x SGEMM(N,T,512,128,1024) threads=8
+4 x SGEMM(T,N,128,1024,128) threads=8
+4 x SGEMM(T,N,128,1024,512) threads=8
+1536 x SGEMM(T,N,128,32,32) threads=1
+1 x SGEMM(T,N,257,1024,128) threads=8
+4 x SGEMM(T,N,384,1024,128) threads=8
+4 x SGEMM(T,N,512,1024,128) threads=8
+onednn_verbose,v1,primitive,exec,cpu,eltwise,jit:avx2,forward_training,data:f32::blocked:abc::f0,attr-scratchpad:user,alg:eltwise_gelu_erf alpha:0 beta:0,8x128x512,0.3718
+onednn_verbose,v1,primitive,exec,cpu,eltwise,jit:avx2,forward_training,data:f32::blocked:abc::f0,attr-scratchpad:user,alg:eltwise_gelu_erf alpha:0 beta:0,8x128x512,0.3027
+onednn_verbose,v1,primitive,exec,cpu,eltwise,jit:avx2,forward_training,data:f32::blocked:abc::f0,attr-scratchpad:user,alg:eltwise_gelu_erf alpha:0 beta:0,8x128x512,0.2595
+onednn_verbose,v1,primitive,exec,cpu,eltwise,jit:avx2,forward_training,data:f32::blocked:abc::f0,attr-scratchpad:user,alg:eltwise_gelu_erf alpha:0 beta:0,8x128x512,0.327
+onednn_verbose,v1,primitive,exec,cpu,eltwise,jit:avx2,backward_data,data:f32::blocked:abc::f0 diff:f32::blocked:abc::f0,attr-scratchpad:user,alg:eltwise_gelu_erf alpha:0 beta:0,8x128x512,0.1352
+onednn_verbose,v1,primitive,exec,cpu,eltwise,jit:avx2,backward_data,data:f32::blocked:abc::f0 diff:f32::blocked:abc::f0,attr-scratchpad:user,alg:eltwise_gelu_erf alpha:0 beta:0,8x128x512,0.0808
+onednn_verbose,v1,primitive,exec,cpu,eltwise,jit:avx2,backward_data,data:f32::blocked:abc::f0 diff:f32::blocked:abc::f0,attr-scratchpad:user,alg:eltwise_gelu_erf alpha:0 beta:0,8x128x512,0.1712
+onednn_verbose,v1,primitive,exec,cpu,eltwise,jit:avx2,backward_data,data:f32::blocked:abc::f0 diff:f32::blocked:abc::f0,attr-scratchpad:user,alg:eltwise_gelu_erf alpha:0 beta:0,8x128x512,0.2604
+END NORMAL 7.238531112670898 6.896976947784424
+END ATEN 7.238531112670898 6.896976947784424
+aten._foreach_mul_.Tensor 1
+aten._foreach_norm.Scalar 1
+aten._local_scalar_dense.default 51
+aten._log_softmax.default 1
+aten._log_softmax_backward_data.default 1
+aten._scaled_dot_product_flash_attention_for_cpu.default 4
+aten._scaled_dot_product_flash_attention_for_cpu_backward.default 4
+aten._unsafe_view.default 25
+aten.add.Tensor 50
+aten.add_.Tensor 102
+aten.addcdiv_.default 51
+aten.addcmul_.default 51
+aten.addmm.default 16
+aten.arange.default 8
+aten.arange.start_step 8
+aten.clamp.default 1
+aten.clone.default 8
+aten.cos.default 16
+aten.detach.default 61
+aten.div.Tensor 67
+aten.embedding.default 1
+aten.embedding_dense_backward.default 1
+aten.gelu.default 4
+aten.gelu_backward.default 4
+aten.lerp_.Scalar 51
+aten.lift_fresh.default 51
+aten.linalg_vector_norm.default 1
+aten.mm.default 35
+aten.mul.Tensor 65
+aten.mul_.Tensor 102
+aten.native_layer_norm.default 9
+aten.native_layer_norm_backward.default 9
+aten.neg.default 8
+aten.nll_loss_backward.default 1
+aten.nll_loss_forward.default 1
+aten.ones_like.default 1
+aten.permute.default 10
+aten.pow.Scalar 8
+aten.reciprocal.default 1
+aten.select.int 16
+aten.sin.default 16
+aten.slice.Tensor 16
+aten.slice_backward.default 16
+aten.sqrt.default 51
+aten.stack.default 13
+aten.sub.Tensor 8
+aten.sum.dim_IntList 16
+aten.t.default 83
+aten.transpose.int 8
+aten.unbind.int 4
+aten.unsqueeze.default 8
+aten.view.default 94
+aten.zeros_like.default 102

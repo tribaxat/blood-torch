@@ -118,6 +118,12 @@ Small processed **1.35×** as many tokens per second as graph-optimized Python a
 
 These results cover one machine and one fixed workload. The [benchmark report](GPU.md) includes hardware, software, timing boundaries, loss comparisons, all 45 trials and instructions to rerun them. The optional Python and C++ programs in `verify/` serve only as comparison implementations.
 
+## Development branch against PyTorch
+
+In [two protocol v3 runs at d5e579f](benchmarks/pytorch-comparison-91-101/README.md) on a Ryzen 7 5700X, the four-layer CPU trainer took **54.77 and 52.97 ms** per update at defaults. PyTorch eager took 38.35 and 38.73 ms. The [paired CPU experiment](benchmarks/pytorch-comparison-91-101/cpu/README.md) found that reusing matrix tiles in backward reduced the complete step by 27–30% with exact replay.
+
+Both runs on the Ryzen and one RTX 3090 had 11 faster, 3 equal and 82 slower verdicts across the 96 common comparisons. The [six-way table](benchmarks/pytorch-comparison-91-101/before-after.csv) also covers the parallel and caller-allocated variants. These are fixed workloads. They do not measure time to a quality target.
+
 ## v0.5.0 tensor API against PyTorch
 
 For new runs use [protocol v3](docs/pytorch-comparison.md#version-3) and the matching report script. The v0.5.0 and #85–#86 runs used version 1. The #87–#90 runs used version 2.

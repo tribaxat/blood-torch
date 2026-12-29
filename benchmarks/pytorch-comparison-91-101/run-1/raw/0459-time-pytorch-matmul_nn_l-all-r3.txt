@@ -1,0 +1,10 @@
+info,matmul_nn_l,threads,8
+check,matmul_nn_l,result_vs_bloodtorch,0,0,pass
+check,matmul_nn_l,parallel_result_vs_bloodtorch,0,0,pass
+window,matmul_nn_l,library,warmup,0,2,2333800
+window,matmul_nn_l,library,warmup,1,2,2230100
+window,matmul_nn_l,library,sample,2,2,2215800
+window,matmul_nn_l,library,sample,3,2,2290800
+window,matmul_nn_l,library,sample,4,2,2382000
+window,matmul_nn_l,library,sample,5,2,2444500
+window,matmul_nn_l,library,sample,6,2,2526500

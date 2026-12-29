@@ -1,0 +1,10 @@
+info,cuda_large_sum_axis0,threads,8
+check,cuda_large_sum_axis0,result_vs_bloodtorch,0,0.0039608125,pass
+info,cuda_large_sum_axis0,device,NVIDIA GeForce RTX 3090
+window,cuda_large_sum_axis0,library,warmup,0,10,200800
+window,cuda_large_sum_axis0,library,warmup,1,10,205700
+window,cuda_large_sum_axis0,library,sample,2,10,195900
+window,cuda_large_sum_axis0,library,sample,3,10,198700
+window,cuda_large_sum_axis0,library,sample,4,10,200900
+window,cuda_large_sum_axis0,library,sample,5,10,199000
+window,cuda_large_sum_axis0,library,sample,6,10,169300

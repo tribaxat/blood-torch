@@ -59,3 +59,5 @@ more leaves. A larger pass can temporarily use more while reading gradients.
 [verify/cuda-tensors.ps1](../verify/cuda-tensors.ps1) checks the cache bound
 directly. Its separate 64 MiB allowance for changes in device-wide free
 memory covers other activity and does not increase the cache limit.
+
+At `d5e579f` the [CUDA checks](../benchmarks/pytorch-comparison-91-101/verification.txt) closed with zero live bytes. The [two v3 runs](../benchmarks/pytorch-comparison-91-101/README.md) time the linear model with this cache enabled. They do not estimate peak VRAM or isolate the effect of caching.

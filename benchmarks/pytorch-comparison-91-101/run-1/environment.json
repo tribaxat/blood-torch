@@ -1,0 +1,1619 @@
+{
+  "meta": {
+    "protocol_version": 3,
+    "cuda": true,
+    "plan": [
+      {
+        "case": "matmul_nn_s",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch"
+        ],
+        "reps": 100
+      },
+      {
+        "case": "matmul_nn_s",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch"
+        ],
+        "reps": 100
+      },
+      {
+        "case": "matmul_nt_s",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch"
+        ],
+        "reps": 100
+      },
+      {
+        "case": "matmul_nt_s",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch"
+        ],
+        "reps": 100
+      },
+      {
+        "case": "matmul_tn_s",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch"
+        ],
+        "reps": 100
+      },
+      {
+        "case": "matmul_tn_s",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch"
+        ],
+        "reps": 100
+      },
+      {
+        "case": "matmul_tt_s",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch"
+        ],
+        "reps": 100
+      },
+      {
+        "case": "matmul_tt_s",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch"
+        ],
+        "reps": 100
+      },
+      {
+        "case": "sum_axis0_s",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "sum_axis0_s",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "sum_axis1_s",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "sum_axis1_s",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "add_contiguous_s",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "add_contiguous_s",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "add_row_s",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "add_row_s",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "add_column_s",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "add_column_s",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "mul_contiguous_s",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "mul_contiguous_s",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "mul_row_s",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "mul_row_s",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "mul_column_s",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "mul_column_s",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "matmul_nn_l",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch"
+        ],
+        "reps": 2
+      },
+      {
+        "case": "matmul_nn_l",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch"
+        ],
+        "reps": 2
+      },
+      {
+        "case": "matmul_nt_l",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch"
+        ],
+        "reps": 2
+      },
+      {
+        "case": "matmul_nt_l",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch"
+        ],
+        "reps": 2
+      },
+      {
+        "case": "matmul_tn_l",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch"
+        ],
+        "reps": 2
+      },
+      {
+        "case": "matmul_tn_l",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch"
+        ],
+        "reps": 2
+      },
+      {
+        "case": "matmul_tt_l",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch"
+        ],
+        "reps": 2
+      },
+      {
+        "case": "matmul_tt_l",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch"
+        ],
+        "reps": 2
+      },
+      {
+        "case": "sum_axis0_l",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "sum_axis0_l",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "sum_axis1_l",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "sum_axis1_l",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "add_contiguous_l",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "add_contiguous_l",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "add_row_l",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "add_row_l",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "add_column_l",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "add_column_l",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "mul_contiguous_l",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "mul_contiguous_l",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "mul_row_l",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "mul_row_l",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "mul_column_l",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "mul_column_l",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "library",
+          "parallel",
+          "into"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "bloodtorch:parallel_vs_library",
+          "pytorch:parallel_result_vs_bloodtorch",
+          "bloodtorch:into_vs_library",
+          "pytorch:into_result_vs_bloodtorch"
+        ],
+        "reps": 5
+      },
+      {
+        "case": "gpt_l2w64_r16_c32",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "specialized",
+          "composed"
+        ],
+        "pytorch": [
+          "eager",
+          "compiled"
+        ],
+        "checks": [
+          "pytorch:eager.clipping_active",
+          "pytorch:eager_vs_specialized.loss0",
+          "pytorch:eager_vs_specialized.norm",
+          "pytorch:eager_vs_specialized.loss1",
+          "pytorch:eager_vs_specialized.norm1",
+          "pytorch:eager_vs_specialized.loss2",
+          "pytorch:eager_vs_specialized.norm2",
+          "pytorch:eager_vs_specialized.loss3",
+          "pytorch:eager_vs_specialized.norm3",
+          "pytorch:eager_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:eager_vs_composed.loss0",
+          "pytorch:eager_vs_composed.norm",
+          "pytorch:eager_vs_composed.loss1",
+          "pytorch:eager_vs_composed.norm1",
+          "pytorch:eager_vs_composed.loss2",
+          "pytorch:eager_vs_composed.norm2",
+          "pytorch:eager_vs_composed.loss3",
+          "pytorch:eager_vs_composed.norm3",
+          "pytorch:eager_vs_composed.gradient_per_parameter_max_ratio",
+          "pytorch:compiled.clipping_active",
+          "pytorch:compiled_vs_specialized.loss0",
+          "pytorch:compiled_vs_specialized.norm",
+          "pytorch:compiled_vs_specialized.loss1",
+          "pytorch:compiled_vs_specialized.norm1",
+          "pytorch:compiled_vs_specialized.loss2",
+          "pytorch:compiled_vs_specialized.norm2",
+          "pytorch:compiled_vs_specialized.loss3",
+          "pytorch:compiled_vs_specialized.norm3",
+          "pytorch:compiled_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:compiled_vs_composed.loss0",
+          "pytorch:compiled_vs_composed.norm",
+          "pytorch:compiled_vs_composed.loss1",
+          "pytorch:compiled_vs_composed.norm1",
+          "pytorch:compiled_vs_composed.loss2",
+          "pytorch:compiled_vs_composed.norm2",
+          "pytorch:compiled_vs_composed.loss3",
+          "pytorch:compiled_vs_composed.norm3",
+          "pytorch:compiled_vs_composed.gradient_per_parameter_max_ratio"
+        ],
+        "reps": 10
+      },
+      {
+        "case": "gpt_l2w64_r16_c32",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "specialized",
+          "composed"
+        ],
+        "pytorch": [
+          "eager",
+          "compiled"
+        ],
+        "checks": [
+          "pytorch:eager.clipping_active",
+          "pytorch:eager_vs_specialized.loss0",
+          "pytorch:eager_vs_specialized.norm",
+          "pytorch:eager_vs_specialized.loss1",
+          "pytorch:eager_vs_specialized.norm1",
+          "pytorch:eager_vs_specialized.loss2",
+          "pytorch:eager_vs_specialized.norm2",
+          "pytorch:eager_vs_specialized.loss3",
+          "pytorch:eager_vs_specialized.norm3",
+          "pytorch:eager_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:eager_vs_composed.loss0",
+          "pytorch:eager_vs_composed.norm",
+          "pytorch:eager_vs_composed.loss1",
+          "pytorch:eager_vs_composed.norm1",
+          "pytorch:eager_vs_composed.loss2",
+          "pytorch:eager_vs_composed.norm2",
+          "pytorch:eager_vs_composed.loss3",
+          "pytorch:eager_vs_composed.norm3",
+          "pytorch:eager_vs_composed.gradient_per_parameter_max_ratio",
+          "pytorch:compiled.clipping_active",
+          "pytorch:compiled_vs_specialized.loss0",
+          "pytorch:compiled_vs_specialized.norm",
+          "pytorch:compiled_vs_specialized.loss1",
+          "pytorch:compiled_vs_specialized.norm1",
+          "pytorch:compiled_vs_specialized.loss2",
+          "pytorch:compiled_vs_specialized.norm2",
+          "pytorch:compiled_vs_specialized.loss3",
+          "pytorch:compiled_vs_specialized.norm3",
+          "pytorch:compiled_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:compiled_vs_composed.loss0",
+          "pytorch:compiled_vs_composed.norm",
+          "pytorch:compiled_vs_composed.loss1",
+          "pytorch:compiled_vs_composed.norm1",
+          "pytorch:compiled_vs_composed.loss2",
+          "pytorch:compiled_vs_composed.norm2",
+          "pytorch:compiled_vs_composed.loss3",
+          "pytorch:compiled_vs_composed.norm3",
+          "pytorch:compiled_vs_composed.gradient_per_parameter_max_ratio"
+        ],
+        "reps": 10
+      },
+      {
+        "case": "gpt_l2w64_r16_c128",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "specialized",
+          "composed"
+        ],
+        "pytorch": [
+          "eager",
+          "compiled"
+        ],
+        "checks": [
+          "pytorch:eager.clipping_active",
+          "pytorch:eager_vs_specialized.loss0",
+          "pytorch:eager_vs_specialized.norm",
+          "pytorch:eager_vs_specialized.loss1",
+          "pytorch:eager_vs_specialized.norm1",
+          "pytorch:eager_vs_specialized.loss2",
+          "pytorch:eager_vs_specialized.norm2",
+          "pytorch:eager_vs_specialized.loss3",
+          "pytorch:eager_vs_specialized.norm3",
+          "pytorch:eager_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:eager_vs_composed.loss0",
+          "pytorch:eager_vs_composed.norm",
+          "pytorch:eager_vs_composed.loss1",
+          "pytorch:eager_vs_composed.norm1",
+          "pytorch:eager_vs_composed.loss2",
+          "pytorch:eager_vs_composed.norm2",
+          "pytorch:eager_vs_composed.loss3",
+          "pytorch:eager_vs_composed.norm3",
+          "pytorch:eager_vs_composed.gradient_per_parameter_max_ratio",
+          "pytorch:compiled.clipping_active",
+          "pytorch:compiled_vs_specialized.loss0",
+          "pytorch:compiled_vs_specialized.norm",
+          "pytorch:compiled_vs_specialized.loss1",
+          "pytorch:compiled_vs_specialized.norm1",
+          "pytorch:compiled_vs_specialized.loss2",
+          "pytorch:compiled_vs_specialized.norm2",
+          "pytorch:compiled_vs_specialized.loss3",
+          "pytorch:compiled_vs_specialized.norm3",
+          "pytorch:compiled_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:compiled_vs_composed.loss0",
+          "pytorch:compiled_vs_composed.norm",
+          "pytorch:compiled_vs_composed.loss1",
+          "pytorch:compiled_vs_composed.norm1",
+          "pytorch:compiled_vs_composed.loss2",
+          "pytorch:compiled_vs_composed.norm2",
+          "pytorch:compiled_vs_composed.loss3",
+          "pytorch:compiled_vs_composed.norm3",
+          "pytorch:compiled_vs_composed.gradient_per_parameter_max_ratio"
+        ],
+        "reps": 3
+      },
+      {
+        "case": "gpt_l2w64_r16_c128",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "specialized",
+          "composed"
+        ],
+        "pytorch": [
+          "eager",
+          "compiled"
+        ],
+        "checks": [
+          "pytorch:eager.clipping_active",
+          "pytorch:eager_vs_specialized.loss0",
+          "pytorch:eager_vs_specialized.norm",
+          "pytorch:eager_vs_specialized.loss1",
+          "pytorch:eager_vs_specialized.norm1",
+          "pytorch:eager_vs_specialized.loss2",
+          "pytorch:eager_vs_specialized.norm2",
+          "pytorch:eager_vs_specialized.loss3",
+          "pytorch:eager_vs_specialized.norm3",
+          "pytorch:eager_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:eager_vs_composed.loss0",
+          "pytorch:eager_vs_composed.norm",
+          "pytorch:eager_vs_composed.loss1",
+          "pytorch:eager_vs_composed.norm1",
+          "pytorch:eager_vs_composed.loss2",
+          "pytorch:eager_vs_composed.norm2",
+          "pytorch:eager_vs_composed.loss3",
+          "pytorch:eager_vs_composed.norm3",
+          "pytorch:eager_vs_composed.gradient_per_parameter_max_ratio",
+          "pytorch:compiled.clipping_active",
+          "pytorch:compiled_vs_specialized.loss0",
+          "pytorch:compiled_vs_specialized.norm",
+          "pytorch:compiled_vs_specialized.loss1",
+          "pytorch:compiled_vs_specialized.norm1",
+          "pytorch:compiled_vs_specialized.loss2",
+          "pytorch:compiled_vs_specialized.norm2",
+          "pytorch:compiled_vs_specialized.loss3",
+          "pytorch:compiled_vs_specialized.norm3",
+          "pytorch:compiled_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:compiled_vs_composed.loss0",
+          "pytorch:compiled_vs_composed.norm",
+          "pytorch:compiled_vs_composed.loss1",
+          "pytorch:compiled_vs_composed.norm1",
+          "pytorch:compiled_vs_composed.loss2",
+          "pytorch:compiled_vs_composed.norm2",
+          "pytorch:compiled_vs_composed.loss3",
+          "pytorch:compiled_vs_composed.norm3",
+          "pytorch:compiled_vs_composed.gradient_per_parameter_max_ratio"
+        ],
+        "reps": 3
+      },
+      {
+        "case": "gpt_l2w64_r4_c512",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "specialized",
+          "composed"
+        ],
+        "pytorch": [
+          "eager",
+          "compiled"
+        ],
+        "checks": [
+          "pytorch:eager.clipping_active",
+          "pytorch:eager_vs_specialized.loss0",
+          "pytorch:eager_vs_specialized.norm",
+          "pytorch:eager_vs_specialized.loss1",
+          "pytorch:eager_vs_specialized.norm1",
+          "pytorch:eager_vs_specialized.loss2",
+          "pytorch:eager_vs_specialized.norm2",
+          "pytorch:eager_vs_specialized.loss3",
+          "pytorch:eager_vs_specialized.norm3",
+          "pytorch:eager_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:eager_vs_composed.loss0",
+          "pytorch:eager_vs_composed.norm",
+          "pytorch:eager_vs_composed.loss1",
+          "pytorch:eager_vs_composed.norm1",
+          "pytorch:eager_vs_composed.loss2",
+          "pytorch:eager_vs_composed.norm2",
+          "pytorch:eager_vs_composed.loss3",
+          "pytorch:eager_vs_composed.norm3",
+          "pytorch:eager_vs_composed.gradient_per_parameter_max_ratio",
+          "pytorch:compiled.clipping_active",
+          "pytorch:compiled_vs_specialized.loss0",
+          "pytorch:compiled_vs_specialized.norm",
+          "pytorch:compiled_vs_specialized.loss1",
+          "pytorch:compiled_vs_specialized.norm1",
+          "pytorch:compiled_vs_specialized.loss2",
+          "pytorch:compiled_vs_specialized.norm2",
+          "pytorch:compiled_vs_specialized.loss3",
+          "pytorch:compiled_vs_specialized.norm3",
+          "pytorch:compiled_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:compiled_vs_composed.loss0",
+          "pytorch:compiled_vs_composed.norm",
+          "pytorch:compiled_vs_composed.loss1",
+          "pytorch:compiled_vs_composed.norm1",
+          "pytorch:compiled_vs_composed.loss2",
+          "pytorch:compiled_vs_composed.norm2",
+          "pytorch:compiled_vs_composed.loss3",
+          "pytorch:compiled_vs_composed.norm3",
+          "pytorch:compiled_vs_composed.gradient_per_parameter_max_ratio"
+        ],
+        "reps": 2
+      },
+      {
+        "case": "gpt_l2w64_r4_c512",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "specialized",
+          "composed"
+        ],
+        "pytorch": [
+          "eager",
+          "compiled"
+        ],
+        "checks": [
+          "pytorch:eager.clipping_active",
+          "pytorch:eager_vs_specialized.loss0",
+          "pytorch:eager_vs_specialized.norm",
+          "pytorch:eager_vs_specialized.loss1",
+          "pytorch:eager_vs_specialized.norm1",
+          "pytorch:eager_vs_specialized.loss2",
+          "pytorch:eager_vs_specialized.norm2",
+          "pytorch:eager_vs_specialized.loss3",
+          "pytorch:eager_vs_specialized.norm3",
+          "pytorch:eager_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:eager_vs_composed.loss0",
+          "pytorch:eager_vs_composed.norm",
+          "pytorch:eager_vs_composed.loss1",
+          "pytorch:eager_vs_composed.norm1",
+          "pytorch:eager_vs_composed.loss2",
+          "pytorch:eager_vs_composed.norm2",
+          "pytorch:eager_vs_composed.loss3",
+          "pytorch:eager_vs_composed.norm3",
+          "pytorch:eager_vs_composed.gradient_per_parameter_max_ratio",
+          "pytorch:compiled.clipping_active",
+          "pytorch:compiled_vs_specialized.loss0",
+          "pytorch:compiled_vs_specialized.norm",
+          "pytorch:compiled_vs_specialized.loss1",
+          "pytorch:compiled_vs_specialized.norm1",
+          "pytorch:compiled_vs_specialized.loss2",
+          "pytorch:compiled_vs_specialized.norm2",
+          "pytorch:compiled_vs_specialized.loss3",
+          "pytorch:compiled_vs_specialized.norm3",
+          "pytorch:compiled_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:compiled_vs_composed.loss0",
+          "pytorch:compiled_vs_composed.norm",
+          "pytorch:compiled_vs_composed.loss1",
+          "pytorch:compiled_vs_composed.norm1",
+          "pytorch:compiled_vs_composed.loss2",
+          "pytorch:compiled_vs_composed.norm2",
+          "pytorch:compiled_vs_composed.loss3",
+          "pytorch:compiled_vs_composed.norm3",
+          "pytorch:compiled_vs_composed.gradient_per_parameter_max_ratio"
+        ],
+        "reps": 2
+      },
+      {
+        "case": "gpt_l4w128_r8_c128",
+        "config": "1",
+        "device": "cpu",
+        "bloodtorch": [
+          "specialized",
+          "composed"
+        ],
+        "pytorch": [
+          "eager",
+          "compiled"
+        ],
+        "checks": [
+          "pytorch:eager.clipping_active",
+          "pytorch:eager_vs_specialized.loss0",
+          "pytorch:eager_vs_specialized.norm",
+          "pytorch:eager_vs_specialized.loss1",
+          "pytorch:eager_vs_specialized.norm1",
+          "pytorch:eager_vs_specialized.loss2",
+          "pytorch:eager_vs_specialized.norm2",
+          "pytorch:eager_vs_specialized.loss3",
+          "pytorch:eager_vs_specialized.norm3",
+          "pytorch:eager_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:eager_vs_composed.loss0",
+          "pytorch:eager_vs_composed.norm",
+          "pytorch:eager_vs_composed.loss1",
+          "pytorch:eager_vs_composed.norm1",
+          "pytorch:eager_vs_composed.loss2",
+          "pytorch:eager_vs_composed.norm2",
+          "pytorch:eager_vs_composed.loss3",
+          "pytorch:eager_vs_composed.norm3",
+          "pytorch:eager_vs_composed.gradient_per_parameter_max_ratio",
+          "pytorch:compiled.clipping_active",
+          "pytorch:compiled_vs_specialized.loss0",
+          "pytorch:compiled_vs_specialized.norm",
+          "pytorch:compiled_vs_specialized.loss1",
+          "pytorch:compiled_vs_specialized.norm1",
+          "pytorch:compiled_vs_specialized.loss2",
+          "pytorch:compiled_vs_specialized.norm2",
+          "pytorch:compiled_vs_specialized.loss3",
+          "pytorch:compiled_vs_specialized.norm3",
+          "pytorch:compiled_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:compiled_vs_composed.loss0",
+          "pytorch:compiled_vs_composed.norm",
+          "pytorch:compiled_vs_composed.loss1",
+          "pytorch:compiled_vs_composed.norm1",
+          "pytorch:compiled_vs_composed.loss2",
+          "pytorch:compiled_vs_composed.norm2",
+          "pytorch:compiled_vs_composed.loss3",
+          "pytorch:compiled_vs_composed.norm3",
+          "pytorch:compiled_vs_composed.gradient_per_parameter_max_ratio"
+        ],
+        "reps": 2
+      },
+      {
+        "case": "gpt_l4w128_r8_c128",
+        "config": "all",
+        "device": "cpu",
+        "bloodtorch": [
+          "specialized",
+          "composed"
+        ],
+        "pytorch": [
+          "eager",
+          "compiled"
+        ],
+        "checks": [
+          "pytorch:eager.clipping_active",
+          "pytorch:eager_vs_specialized.loss0",
+          "pytorch:eager_vs_specialized.norm",
+          "pytorch:eager_vs_specialized.loss1",
+          "pytorch:eager_vs_specialized.norm1",
+          "pytorch:eager_vs_specialized.loss2",
+          "pytorch:eager_vs_specialized.norm2",
+          "pytorch:eager_vs_specialized.loss3",
+          "pytorch:eager_vs_specialized.norm3",
+          "pytorch:eager_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:eager_vs_composed.loss0",
+          "pytorch:eager_vs_composed.norm",
+          "pytorch:eager_vs_composed.loss1",
+          "pytorch:eager_vs_composed.norm1",
+          "pytorch:eager_vs_composed.loss2",
+          "pytorch:eager_vs_composed.norm2",
+          "pytorch:eager_vs_composed.loss3",
+          "pytorch:eager_vs_composed.norm3",
+          "pytorch:eager_vs_composed.gradient_per_parameter_max_ratio",
+          "pytorch:compiled.clipping_active",
+          "pytorch:compiled_vs_specialized.loss0",
+          "pytorch:compiled_vs_specialized.norm",
+          "pytorch:compiled_vs_specialized.loss1",
+          "pytorch:compiled_vs_specialized.norm1",
+          "pytorch:compiled_vs_specialized.loss2",
+          "pytorch:compiled_vs_specialized.norm2",
+          "pytorch:compiled_vs_specialized.loss3",
+          "pytorch:compiled_vs_specialized.norm3",
+          "pytorch:compiled_vs_specialized.gradient_per_parameter_max_ratio",
+          "pytorch:compiled_vs_composed.loss0",
+          "pytorch:compiled_vs_composed.norm",
+          "pytorch:compiled_vs_composed.loss1",
+          "pytorch:compiled_vs_composed.norm1",
+          "pytorch:compiled_vs_composed.loss2",
+          "pytorch:compiled_vs_composed.norm2",
+          "pytorch:compiled_vs_composed.loss3",
+          "pytorch:compiled_vs_composed.norm3",
+          "pytorch:compiled_vs_composed.gradient_per_parameter_max_ratio"
+        ],
+        "reps": 2
+      },
+      {
+        "case": "cuda_small_add_bcast",
+        "config": "device",
+        "device": "cuda",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "cuda_small_mul",
+        "config": "device",
+        "device": "cuda",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "cuda_small_sum_axis0",
+        "config": "device",
+        "device": "cuda",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "cuda_small_matmul",
+        "config": "device",
+        "device": "cuda",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "pytorch:random_pytorch_vs_float64",
+          "pytorch:random_bloodtorch_vs_float64"
+        ],
+        "reps": 200
+      },
+      {
+        "case": "cuda_small_forward",
+        "config": "device",
+        "device": "cuda",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library",
+          "compiled"
+        ],
+        "checks": [
+          "pytorch:loss_vs_bloodtorch",
+          "pytorch:compiled.loss_vs_bloodtorch"
+        ],
+        "reps": 100
+      },
+      {
+        "case": "cuda_small_backward",
+        "config": "device",
+        "device": "cuda",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library",
+          "compiled"
+        ],
+        "checks": [
+          "pytorch:loss_vs_bloodtorch",
+          "pytorch:grad_w_vs_bloodtorch",
+          "pytorch:grad_b_vs_bloodtorch",
+          "pytorch:compiled.loss_vs_bloodtorch",
+          "pytorch:compiled.grad_w_vs_bloodtorch",
+          "pytorch:compiled.grad_b_vs_bloodtorch"
+        ],
+        "reps": 50
+      },
+      {
+        "case": "cuda_large_add_bcast",
+        "config": "device",
+        "device": "cuda",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch"
+        ],
+        "reps": 10
+      },
+      {
+        "case": "cuda_large_mul",
+        "config": "device",
+        "device": "cuda",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch"
+        ],
+        "reps": 10
+      },
+      {
+        "case": "cuda_large_sum_axis0",
+        "config": "device",
+        "device": "cuda",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch"
+        ],
+        "reps": 10
+      },
+      {
+        "case": "cuda_large_matmul",
+        "config": "device",
+        "device": "cuda",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library"
+        ],
+        "checks": [
+          "pytorch:result_vs_bloodtorch",
+          "pytorch:random_pytorch_vs_float64",
+          "pytorch:random_bloodtorch_vs_float64"
+        ],
+        "reps": 10
+      },
+      {
+        "case": "cuda_large_forward",
+        "config": "device",
+        "device": "cuda",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library",
+          "compiled"
+        ],
+        "checks": [
+          "pytorch:loss_vs_bloodtorch",
+          "pytorch:compiled.loss_vs_bloodtorch"
+        ],
+        "reps": 3
+      },
+      {
+        "case": "cuda_large_backward",
+        "config": "device",
+        "device": "cuda",
+        "bloodtorch": [
+          "library"
+        ],
+        "pytorch": [
+          "library",
+          "compiled"
+        ],
+        "checks": [
+          "pytorch:loss_vs_bloodtorch",
+          "pytorch:grad_w_vs_bloodtorch",
+          "pytorch:grad_b_vs_bloodtorch",
+          "pytorch:compiled.loss_vs_bloodtorch",
+          "pytorch:compiled.grad_w_vs_bloodtorch",
+          "pytorch:compiled.grad_b_vs_bloodtorch"
+        ],
+        "reps": 3
+      }
+    ],
+    "gpu_sample_interval_ms": 10,
+    "smoke": false,
+    "revision": "d5e579f2b4dbed140e53bdda714eeceea067b26b",
+    "dirty": false,
+    "bloodtorch_version": "0.5.0",
+    "started_utc": "2026-12-29T19:18:52.8965261Z",
+    "os": "Microsoft Windows NT 10.0.26300.0",
+    "cpu": "AMD Ryzen 7 5700X 8-Core Processor",
+    "physical_cores": 8,
+    "logical_cores": 16,
+    "memory_bytes": 68638019584,
+    "power_plan": "Balanced",
+    "gpu": "NVIDIA GeForce RTX 3090, 621.14, 24576 MiB, 948 MiB, 8.6, 210 MHz, 2130 MHz, 21.62 W, 36.34",
+    "gpu_columns": "name, driver_version, memory.total, memory.used, compute_cap, clocks.sm, clocks.max.sm, power.draw, temperature.gpu",
+    "driver_cuda_version": "13.5",
+    "cuda_toolkit_of_bloodtorch": "cu13",
+    "cublas_of_bloodtorch": "130401 (file version 6,14,11,1341)",
+    "cublas_of_torch": "130401",
+    "mkl_library_of_torch": "Intel(R) oneAPI Math Kernel Library Version 2026.2-Product Build 20260915 for Intel(R) 64 architecture applications",
+    "blood": "blood 0.0.25 (#02fef4fd, store vintage #e480e909)",
+    "clang": "clang version 23.1.8 (https://github.com/llvm/llvm-project.git 8bd1f7f0e77138b8a5a310dd1d74e74510aa32a3)",
+    "msvc": "14.44.35207",
+    "windows_sdk": "10.0.26100.0",
+    "msvc_cl_for_torch_compile": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35229 for x64",
+    "python": "3.14.6",
+    "torch": "2.16.0+cu132",
+    "torch_cuda": "13.2",
+    "cudnn": "92801",
+    "triton": "3.9.0",
+    "torch_default_threads": "8",
+    "torch_mkl": "True",
+    "torch_openmp": "True",
+    "torch_float32_matmul_precision": "highest",
+    "torch_tf32_matmul": "False",
+    "parallel_workers": 8,
+    "bloodtorch_variants": "BloodTorch variant parallel (all only): the _parallel operator with workers = parallel_workers (the physical cores). Variant into (both settings): add_into, mul_into and sum_into into one result allocated before the windows, one thread, timing the call only",
+    "thread_settings": "one thread: BloodTorch operators and composed GPT as always, the specialized trainer with gradient() on one thread, PyTorch with torch.set_num_threads(1), set_num_interop_threads(1), OMP_NUM_THREADS=1 and MKL_NUM_THREADS=1. all: BloodTorch operators and composed GPT unchanged on one thread, the specialized trainer with parallel_gradient over min(rows, 8) task groups, PyTorch with its default thread count (torch_default_threads)",
+    "blood_build": "blood build --release, default CPU target; the PTX of CUDA is assembled by the driver",
+    "scale": "full",
+    "rounds": 3,
+    "warmup_windows": 2,
+    "sample_windows": 5,
+    "machine_guards": "Check competing process names before each side. Sample CPU before each paired job and GPU for CUDA jobs. Four samples 250 ms apart must be below 25% CPU and 40% GPU. Retry every 2 s for up to 30 s. CPU load only warns during smoke.",
+    "compile_environment": "MSVC cl on the path with INCLUDE and LIB set for the compiled PyTorch cases; TORCHINDUCTOR_CACHE_DIR inside the run folder",
+    "program_sha256": {
+      "cpu": "256CF45355FFF3988AE6F8006A6C476150DC3640FBB5E65C645E2A6A60AF1A1B",
+      "cuda": "78D8D493A8D4FD57031A4FFBF0BF217E919DE0002F383CEF503615DF4D8B1B7F",
+      "pytorch": "7B5E8AC4750764F57251161EFFE1144BB73C728206976787270589058BC50EF5",
+      "model_definition": "181EFF235DE3C559FCCA372EF903019F58FCF104D5315B4C0B54075EBA138201",
+      "plan_script": "17DC9B429BDB9650D803E8292B8B6C4B1FD4BEC571339A327605D9469D07E02D",
+      "driver_script": "5CDE23A9BF635508A52A4FD1CD1C7D26B5925202C1600ECF7EFEFA683E8B8BCB"
+    },
+    "source_sha256": {
+      "tensor": "7D7B27F95FDFF28511D1E0783936D00CD0B5658AD26042781861187739C0ABF4",
+      "views": "7751DE84A797D7B55FAA0CA7AC28B33F0A301FEFB8DFE52D4D485055A4DCA9FF",
+      "operators": "F437904B2D96447080556AEFA8757F817F1201611F384CF75FAD7B319A6A94E4",
+      "params": "6D5B905876DCAE5E2229D7A0B55413DFE0E61727813F29478C0A76500B8233B4",
+      "tape": "2CF61783AF2ED8231C3DBF129E2665113F7761F74312C80EF3080DC2DE2F44A3",
+      "tape_ops": "50D873A137AB349BD91000C46499DAABD8E5D0F438C3371029A56DB7C21FE1AB",
+      "tape_views": "BC1A71AB6CBDA81CEC430F3CA413B5452602B8B9CE22592B03B35BEA9903DFA0",
+      "layers": "5806859DD7989079C82964CF938349946E5F9F4B9C38D86C4CCD3CD51514AC8D",
+      "attention_ops": "838DBD4175824C8AD63AF68D91DAE024954EA803DD4728FFEBEC206AF1D5D6C7",
+      "gpt_tape": "C3C412F2C8C7B503F40C3C0F2F1759DDE1BFB60F88837624DA03A99E2DE172FE",
+      "optimizers": "23D9E859DBD1DDB38034D3944ACB09E095C5EB841A9ECE7B3D19F1A8B6BF2C61",
+      "adamw": "D5EBF2D6B4C405442923BE8CD17085689D89AB23C231813B1D00F28D04F5FBC8",
+      "gpt": "9B45E261D0A846B57EAF8866EDB3434A4E744626F18ECE63F1722D252C7616C8",
+      "kernels": "851BADFC05DCC1AB45EB0B368CB94C482BBF9DB3132E0E7DF8F9DE7ACA2F21C2",
+      "training": "971A1F44F0A2AAEB74C9FCE35F517443F8FA4D8A9CA7B4EAE01EC6A6E040B07A",
+      "tensor_cuda": "7B410B33129A89B9087B74B3D163E8738D3C359AEF6E42E2F87723B1CE505CCB",
+      "tensor_cuda_tape": "F5D011D05AAB5E6646340D95FE4568ECB482863B105EDFF9C9CD5FE3FD0E79FD"
+    },
+    "cpu_load_percent_before": [
+      4,
+      3,
+      9,
+      6
+    ],
+    "other_processes_before": [
+      "pwsh:3",
+      "python:28"
+    ],
+    "run_seconds": 2172.1,
+    "cpu_load_percent_after": [
+      5,
+      4,
+      2,
+      7
+    ],
+    "gpu_after": "948 MiB, 210 MHz, 23.33 W, 48.78",
+    "finished_utc": "2026-12-29T20:11:02.1060197Z",
+    "idle_guard_retries": 7
+  }
+}

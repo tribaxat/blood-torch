@@ -1,0 +1,5 @@
+info,cuda_large_forward,threads,8
+check,cuda_large_forward,loss_vs_bloodtorch,0,6061.40032,pass
+check,cuda_large_forward,compiled.loss_vs_bloodtorch,0,6061.40032,pass
+info,cuda_large_forward,compile_and_check_seconds,6.3
+info,cuda_large_forward,device,NVIDIA GeForce RTX 3090

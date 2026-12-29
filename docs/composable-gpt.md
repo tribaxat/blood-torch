@@ -147,6 +147,8 @@ pwsh -NoProfile -File verify/tensor.ps1
 
 ## Measuring
 
+On the four-layer, width-128 model with eight rows of 128, [protocol v3 at d5e579f](../benchmarks/pytorch-comparison-91-101/README.md) measured 237.08 and 237.53 ms for one composed update on one thread, against 270.62 and 270.42 ms for the dedicated trainer on one thread. At defaults only the dedicated trainer splits rows across groups. It took 54.77 and 52.97 ms. See the [matched rows](../benchmarks/pytorch-comparison-91-101/before-after.csv) for the earlier [#88 revision](../benchmarks/pytorch-comparison-87-90/README.md). The timing includes AdamW and excludes evaluation.
+
 The [combined branch at 4e80dcb](../benchmarks/composable-gpt-88/README.md)
 took 0.65–0.72 times the specialized update time across the three
 single-thread cases. The composed model still had more heap traffic

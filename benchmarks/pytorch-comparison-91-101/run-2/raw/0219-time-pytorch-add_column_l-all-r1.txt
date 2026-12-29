@@ -1,0 +1,11 @@
+info,add_column_l,threads,8
+check,add_column_l,result_vs_bloodtorch,0,0,pass
+check,add_column_l,parallel_result_vs_bloodtorch,0,0,pass
+check,add_column_l,into_result_vs_bloodtorch,0,0,pass
+window,add_column_l,library,warmup,0,5,11070000
+window,add_column_l,library,warmup,1,5,8140200
+window,add_column_l,library,sample,2,5,8605800
+window,add_column_l,library,sample,3,5,8202800
+window,add_column_l,library,sample,4,5,9299200
+window,add_column_l,library,sample,5,5,18761000
+window,add_column_l,library,sample,6,5,9191500

@@ -44,7 +44,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Pilot](pilot.md) | Repeat the 10M-class run |
 | [Ladder](ladder.md) | Repeat the 32M, 64M and 125M-class runs |
 | [Matched comparison](matched.md) | Compare a worker with PyTorch at equal quality |
-| [PyTorch comparison](pytorch-comparison.md) | Repeat or read the v0.5 tensor API against PyTorch on CPU and CUDA, case by case (0.5.0) |
+| [PyTorch comparison](pytorch-comparison.md) | Repeat CPU and CUDA workloads and read the [two v3 runs at d5e579f](../benchmarks/pytorch-comparison-91-101/README.md) or the v0.5.0 baseline |
 | [GPU comparison](../GPU.md) | Set up CUDA or repeat the v0.2 comparison |
 
 ## Project

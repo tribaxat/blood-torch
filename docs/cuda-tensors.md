@@ -208,9 +208,11 @@ the reduction, including a noisy repeat.
 
 Verified on one RTX 3090 (sm_86), driver 621.14, CUDA 13 toolchain, device index 0. All 228 cases passed with zero live bytes at close. See the folder the script writes. Nine hand mutations of the tape in a scratch copy (swapped operands of the product rule, a matrix product without its transpose, gradients for constants, no edit-count check, no cleanup, no accumulation, no sum rule, no unbroadcast, no seed check) were each caught.
 
+The [v0.5-era CPU and CUDA tape comparison](../benchmarks/cuda-tensors/README.md) used the earlier implementation. The [#87–#90 v2 results](../benchmarks/pytorch-comparison-87-90/README.md) and [two v3 runs at d5e579f](../benchmarks/pytorch-comparison-91-101/README.md) compare the CUDA linear model with PyTorch. In v3 the large forward pass took 0.587 ms in both runs, faster than PyTorch's library. The large backward took 0.880 and 0.925 ms, 1.70× and 1.60× the library time. The small backward was faster in both runs, with a 3.40× spread between round medians in [run 2](../benchmarks/pytorch-comparison-91-101/run-2/report.csv). Calls still synchronize to report errors. These measurements include transfers and do not isolate the cost of waiting.
+
 Unverified:
 
-- Timing beyond one run. One run on a quiet machine is recorded in [benchmarks/cuda-tensors](../benchmarks/cuda-tensors/README.md). At the large size the device backward was about 8 times as fast as the CPU tape. At the small size it was about 3 times as slow, because every device call waits for its kernel.
+- A fresh comparison of CUDA tensors with the CPU tape at the v3 revision.
 - Writes past the end of a result. The driver pads allocations, so a one-element overrun is invisible to this check. It needs `compute-sanitizer`, which the toolkit here lacks.
 - The busy-GPU refusal of the scripts: it was not triggered.
 - Any other GPU, driver or device index other than 0 and the missing device 1.

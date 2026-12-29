@@ -1,0 +1,3 @@
+info,mul_column_l,threads,1
+check,mul_column_l,result_vs_bloodtorch,0,0,pass
+check,mul_column_l,into_result_vs_bloodtorch,0,0,pass
