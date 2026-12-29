@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 469" width="960" height="469" role="img" aria-labelledby="title desc">
+<title id="title">Four-layer GPT training on CPU</title>
+<desc id="desc">Median milliseconds per update on a Ryzen 7 5700X. BloodTorch and eager PyTorch took 94.28 and 40.47 ms at baseline, 54.77 and 38.35 ms in the first new run, and 52.97 and 38.73 ms in the second.</desc>
+<!-- Source: benchmarks/pytorch-comparison-91-101/before-after.csv, gpt_l4w128_r8_c128, all, specialized vs eager. Bar lengths use unrounded medians. -->
+<rect width="960" height="469" rx="16" fill="#101922"/>
+<g font-family="Segoe UI,Arial,sans-serif" fill="#F5F7FA">
+  <text x="34" y="51" font-size="31" font-weight="700">Four-layer GPT training on CPU</text>
+  <text x="35" y="83" font-size="18" fill="#B5C8D8">Ryzen 7 5700X · 8 sequences × 128 tokens · Width 128</text>
+  <text x="924" y="51" font-size="28" fill="#80E3CD" font-weight="700" text-anchor="end">42–44% less time</text>
+  <text x="924" y="82" font-size="17" fill="#B5C8D8" text-anchor="end">BloodTorch vs v0.5.0</text>
+  <path d="M36 105L924 105" stroke="#334453"/>
+  <rect x="36" y="128" width="15" height="15" rx="3" fill="#FF9288"/>
+  <text x="61" y="141" font-size="19" font-weight="600">BloodTorch</text>
+  <rect x="218" y="128" width="15" height="15" rx="3" fill="#84C5FF"/>
+  <text x="243" y="141" font-size="19" font-weight="600">PyTorch eager</text>
+  <text x="924" y="141" font-size="18" fill="#B5C8D8" text-anchor="end">Median ms per step · Lower is better</text>
+  <path d="M184 162L184 366" stroke="#6D8498"/>
+  <text x="184" y="391" font-size="17" fill="#B5C8D8" text-anchor="middle">0</text>
+  <path d="M345 162L345 366" stroke="#334453" stroke-dasharray="4 5"/>
+  <text x="345" y="391" font-size="17" fill="#B5C8D8" text-anchor="middle">25</text>
+  <path d="M506 162L506 366" stroke="#334453" stroke-dasharray="4 5"/>
+  <text x="506" y="391" font-size="17" fill="#B5C8D8" text-anchor="middle">50</text>
+  <path d="M667 162L667 366" stroke="#334453" stroke-dasharray="4 5"/>
+  <text x="667" y="391" font-size="17" fill="#B5C8D8" text-anchor="middle">75</text>
+  <path d="M828 162L828 366" stroke="#334453" stroke-dasharray="4 5"/>
+  <text x="828" y="391" font-size="17" fill="#B5C8D8" text-anchor="middle">100</text>
+  <text x="36" y="187" font-size="22" font-weight="650">v0.5.0</text>
+  <text x="36" y="212" font-size="17" fill="#B5C8D8">Baseline</text>
+  <rect x="184" y="171" width="607.183" height="19" rx="3" fill="#FF9288"/>
+  <text x="804.183" y="187" font-size="21" font-weight="600">94.28</text>
+  <rect x="184" y="196" width="260.645" height="19" rx="3" fill="#84C5FF"/>
+  <text x="457.645" y="212" font-size="21" font-weight="600">40.47</text>
+  <text x="36" y="263" font-size="22" font-weight="650">v0.6.0</text>
+  <text x="36" y="288" font-size="17" fill="#B5C8D8">Run 1</text>
+  <rect x="184" y="247" width="352.709" height="19" rx="3" fill="#FF9288"/>
+  <text x="549.709" y="263" font-size="21" font-weight="600">54.77</text>
+  <rect x="184" y="272" width="246.991" height="19" rx="3" fill="#84C5FF"/>
+  <text x="443.991" y="288" font-size="21" font-weight="600">38.35</text>
+  <text x="36" y="339" font-size="22" font-weight="650">v0.6.0</text>
+  <text x="36" y="364" font-size="17" fill="#B5C8D8">Run 2</text>
+  <rect x="184" y="323" width="341.116" height="19" rx="3" fill="#FF9288"/>
+  <text x="538.116" y="339" font-size="21" font-weight="600">52.97</text>
+  <rect x="184" y="348" width="249.438" height="19" rx="3" fill="#84C5FF"/>
+  <text x="446.438" y="364" font-size="21" font-weight="600">38.73</text>
+  <path d="M36 412L924 412" stroke="#334453"/>
+  <text x="35" y="447" font-size="17" fill="#B5C8D8">Default CPU settings · 15 sample windows per run</text>
+  <text x="924" y="447" font-size="17" fill="#B5C8D8" font-weight="600" text-anchor="end">v0.6.0 code at d5e579f</text>
+</g>
+</svg>

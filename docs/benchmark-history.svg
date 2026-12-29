@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 475" width="960" height="475" role="img" aria-labelledby="title desc">
+<title id="title">BloodTorch vs PyTorch</title>
+<desc id="desc">BloodTorch faster, equal and slower counts for six reports. v0.5.0: 2, 3, 91. Issues 85–86: 3, 2, 91. Issues 87–90: 9, 0, 87 and 9, 2, 85. The two latest runs each recorded 11, 3, 82.</desc>
+<!-- Source: verdict in the six benchmarks/pytorch-comparison-*/report.csv files, excluding parallel and into. Each band is 4.5 units per comparison. -->
+<rect width="960" height="475" rx="16" fill="#101922"/>
+<g font-family="Segoe UI,Arial,sans-serif" fill="#F5F7FA">
+  <text x="34" y="51" font-size="31" font-weight="700">BloodTorch vs PyTorch</text>
+  <text x="35" y="83" font-size="18" fill="#B5C8D8">Same 96 comparisons in every report · CPU and CUDA</text>
+  <text x="924" y="51" font-size="28" fill="#80E3CD" font-weight="700" text-anchor="end">2 → 11 wins</text>
+  <text x="924" y="82" font-size="17" fill="#B5C8D8" text-anchor="end">v0.5.0 to v0.6.0</text>
+  <path d="M36 105L924 105" stroke="#334453"/>
+  <text x="36" y="142" font-size="18" fill="#B5C8D8" font-weight="600">Report</text>
+  <text x="194" y="142" font-size="18" fill="#B5C8D8" font-weight="600">Share of 96 comparisons</text>
+  <rect x="648" y="130" width="12" height="12" rx="2" fill="#80E3CD"/>
+  <text x="667" y="142" font-size="18" font-weight="600">Faster</text>
+  <rect x="743" y="130" width="12" height="12" rx="2" fill="#FFD186"/>
+  <text x="762" y="142" font-size="18" font-weight="600">Equal</text>
+  <rect x="838" y="130" width="12" height="12" rx="2" fill="#617F99"/>
+  <text x="857" y="142" font-size="18" font-weight="600">Slower</text>
+  <text x="36" y="186" font-size="20">v0.5.0</text>
+  <rect x="194" y="167" width="9" height="23" fill="#80E3CD"/>
+  <text x="692" y="186" font-size="22" font-weight="500" text-anchor="middle">2</text>
+  <rect x="203" y="167" width="13.5" height="23" fill="#FFD186"/>
+  <text x="787" y="186" font-size="22" font-weight="500" text-anchor="middle">3</text>
+  <rect x="216.5" y="167" width="409.5" height="23" fill="#617F99"/>
+  <text x="882" y="186" font-size="22" font-weight="500" text-anchor="middle">91</text>
+  <text x="36" y="229" font-size="20">#85–86</text>
+  <rect x="194" y="210" width="13.5" height="23" fill="#80E3CD"/>
+  <text x="692" y="229" font-size="22" font-weight="500" text-anchor="middle">3</text>
+  <rect x="207.5" y="210" width="9" height="23" fill="#FFD186"/>
+  <text x="787" y="229" font-size="22" font-weight="500" text-anchor="middle">2</text>
+  <rect x="216.5" y="210" width="409.5" height="23" fill="#617F99"/>
+  <text x="882" y="229" font-size="22" font-weight="500" text-anchor="middle">91</text>
+  <text x="36" y="272" font-size="20">#87–90 · A</text>
+  <rect x="194" y="253" width="40.5" height="23" fill="#80E3CD"/>
+  <text x="692" y="272" font-size="22" font-weight="500" text-anchor="middle">9</text>
+  <text x="787" y="272" font-size="22" font-weight="500" text-anchor="middle">0</text>
+  <rect x="234.5" y="253" width="391.5" height="23" fill="#617F99"/>
+  <text x="882" y="272" font-size="22" font-weight="500" text-anchor="middle">87</text>
+  <text x="36" y="315" font-size="20">#87–90 · B</text>
+  <rect x="194" y="296" width="40.5" height="23" fill="#80E3CD"/>
+  <text x="692" y="315" font-size="22" font-weight="500" text-anchor="middle">9</text>
+  <rect x="234.5" y="296" width="9" height="23" fill="#FFD186"/>
+  <text x="787" y="315" font-size="22" font-weight="500" text-anchor="middle">2</text>
+  <rect x="243.5" y="296" width="382.5" height="23" fill="#617F99"/>
+  <text x="882" y="315" font-size="22" font-weight="500" text-anchor="middle">85</text>
+  <path d="M36 328L924 328" stroke="#334453"/>
+  <text x="36" y="358" font-size="20" font-weight="650">v0.6.0 · A</text>
+  <rect x="194" y="339" width="49.5" height="23" fill="#80E3CD"/>
+  <text x="692" y="358" font-size="22" fill="#80E3CD" font-weight="700" text-anchor="middle">11</text>
+  <rect x="243.5" y="339" width="13.5" height="23" fill="#FFD186"/>
+  <text x="787" y="358" font-size="22" font-weight="700" text-anchor="middle">3</text>
+  <rect x="257" y="339" width="369" height="23" fill="#617F99"/>
+  <text x="882" y="358" font-size="22" font-weight="700" text-anchor="middle">82</text>
+  <text x="36" y="401" font-size="20" font-weight="650">v0.6.0 · B</text>
+  <rect x="194" y="382" width="49.5" height="23" fill="#80E3CD"/>
+  <text x="692" y="401" font-size="22" fill="#80E3CD" font-weight="700" text-anchor="middle">11</text>
+  <rect x="243.5" y="382" width="13.5" height="23" fill="#FFD186"/>
+  <text x="787" y="401" font-size="22" font-weight="700" text-anchor="middle">3</text>
+  <rect x="257" y="382" width="369" height="23" fill="#617F99"/>
+  <text x="882" y="401" font-size="22" font-weight="700" text-anchor="middle">82</text>
+  <path d="M36 418L924 418" stroke="#334453"/>
+  <text x="35" y="453" font-size="17" fill="#B5C8D8">A and B are separate runs · Excludes parallel and caller-allocated variants</text>
+  <text x="924" y="453" font-size="17" fill="#B5C8D8" font-weight="600" text-anchor="end">v0.6.0 code at d5e579f</text>
+</g>
+</svg>

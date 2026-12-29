@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 542" width="960" height="542" role="img" aria-labelledby="title desc">
+<title id="title">GPT training on one RTX 3090</title>
+<desc id="desc">Median milliseconds per update with CUDA Graphs, in order of BloodTorch, PyTorch and LibTorch. Small: 0.811, 1.097, 1.078. Medium: 2.529, 2.983, 3.031. Large: 6.072, 6.290, 6.503.</desc>
+<!-- Sources: benchmarks/rtx3090/summary.csv (blood, graph) and python.csv (median of graph-fused MedianMs by parameter count). -->
+<rect width="960" height="542" rx="16" fill="#101922"/>
+<g font-family="Segoe UI,Arial,sans-serif" fill="#F5F7FA">
+  <text x="34" y="51" font-size="31" font-weight="700">GPT training on one RTX 3090</text>
+  <text x="35" y="83" font-size="18" fill="#B5C8D8">Standalone trainer · FP32 · 2,048 targets per update</text>
+  <text x="924" y="51" font-size="28" fill="#80E3CD" font-weight="700" text-anchor="end">v0.2.0</text>
+  <text x="924" y="82" font-size="17" fill="#B5C8D8" text-anchor="end">Historical benchmark</text>
+  <path d="M36 105L924 105" stroke="#334453"/>
+  <rect x="36" y="128" width="15" height="15" rx="3" fill="#FF9288"/>
+  <text x="61" y="141" font-size="19" font-weight="600">BloodTorch</text>
+  <rect x="206" y="128" width="15" height="15" rx="3" fill="#84C5FF"/>
+  <text x="231" y="141" font-size="19" font-weight="600">PyTorch</text>
+  <rect x="346" y="128" width="15" height="15" rx="3" fill="#80E3CD"/>
+  <text x="371" y="141" font-size="19" font-weight="600">LibTorch</text>
+  <text x="924" y="141" font-size="18" fill="#B5C8D8" text-anchor="end">Median ms per step · Lower is better</text>
+  <path d="M184 162L184 441" stroke="#6D8498"/>
+  <text x="184" y="466" font-size="17" fill="#B5C8D8" text-anchor="middle">0</text>
+  <path d="M276 162L276 441" stroke="#334453" stroke-dasharray="4 5"/>
+  <text x="276" y="466" font-size="17" fill="#B5C8D8" text-anchor="middle">1</text>
+  <path d="M368 162L368 441" stroke="#334453" stroke-dasharray="4 5"/>
+  <text x="368" y="466" font-size="17" fill="#B5C8D8" text-anchor="middle">2</text>
+  <path d="M460 162L460 441" stroke="#334453" stroke-dasharray="4 5"/>
+  <text x="460" y="466" font-size="17" fill="#B5C8D8" text-anchor="middle">3</text>
+  <path d="M552 162L552 441" stroke="#334453" stroke-dasharray="4 5"/>
+  <text x="552" y="466" font-size="17" fill="#B5C8D8" text-anchor="middle">4</text>
+  <path d="M644 162L644 441" stroke="#334453" stroke-dasharray="4 5"/>
+  <text x="644" y="466" font-size="17" fill="#B5C8D8" text-anchor="middle">5</text>
+  <path d="M736 162L736 441" stroke="#334453" stroke-dasharray="4 5"/>
+  <text x="736" y="466" font-size="17" fill="#B5C8D8" text-anchor="middle">6</text>
+  <path d="M828 162L828 441" stroke="#334453" stroke-dasharray="4 5"/>
+  <text x="828" y="466" font-size="17" fill="#B5C8D8" text-anchor="middle">7</text>
+  <text x="36" y="203" font-size="22" font-weight="650">Small</text>
+  <text x="36" y="229" font-size="17" fill="#B5C8D8">116,544</text>
+  <rect x="184" y="171" width="74.608" height="19" rx="3" fill="#FF9288"/>
+  <text x="271.608" y="187" font-size="21" font-weight="600">0.811</text>
+  <rect x="184" y="196" width="100.948" height="19" rx="3" fill="#84C5FF"/>
+  <text x="297.948" y="212" font-size="21" font-weight="600">1.097</text>
+  <rect x="184" y="221" width="99.216" height="19" rx="3" fill="#80E3CD"/>
+  <text x="296.216" y="237" font-size="21" font-weight="600">1.078</text>
+  <text x="36" y="299" font-size="22" font-weight="650">Medium</text>
+  <text x="36" y="325" font-size="17" fill="#B5C8D8">826,240</text>
+  <rect x="184" y="267" width="232.69" height="19" rx="3" fill="#FF9288"/>
+  <text x="429.69" y="283" font-size="21" font-weight="600">2.529</text>
+  <rect x="184" y="292" width="274.467" height="19" rx="3" fill="#84C5FF"/>
+  <text x="471.467" y="308" font-size="21" font-weight="600">2.983</text>
+  <rect x="184" y="317" width="278.859" height="19" rx="3" fill="#80E3CD"/>
+  <text x="475.859" y="333" font-size="21" font-weight="600">3.031</text>
+  <text x="36" y="395" font-size="22" font-weight="650">Large</text>
+  <text x="36" y="421" font-size="17" fill="#B5C8D8">2,718,912</text>
+  <rect x="184" y="363" width="558.648" height="19" rx="3" fill="#FF9288"/>
+  <text x="755.648" y="379" font-size="21" font-weight="600">6.072</text>
+  <rect x="184" y="388" width="578.663" height="19" rx="3" fill="#84C5FF"/>
+  <text x="775.663" y="404" font-size="21" font-weight="600">6.290</text>
+  <rect x="184" y="413" width="598.27" height="19" rx="3" fill="#80E3CD"/>
+  <text x="795.27" y="429" font-size="21" font-weight="600">6.503</text>
+  <path d="M36 485L924 485" stroke="#334453"/>
+  <text x="35" y="520" font-size="17" fill="#B5C8D8">All three use CUDA Graphs · Model sizes show parameter counts</text>
+  <text x="924" y="520" font-size="17" fill="#B5C8D8" font-weight="600" text-anchor="end">PyTorch uses fused AdamW</text>
+</g>
+</svg>

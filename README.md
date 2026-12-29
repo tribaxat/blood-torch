@@ -49,6 +49,8 @@ The dedicated GPT trainer can split a CPU batch across eight task groups. It mer
 
 ## Benchmarks
 
+![Four-layer GPT on a Ryzen 7 5700X. BloodTorch dropped from 94.28 ms per step to 54.77 and 52.97 ms. Eager PyTorch took 40.47, 38.35 and 38.73 ms respectively.](docs/cpu-training.svg)
+
 **Four-layer CPU training fell from 94.28 ms per step in v0.5.0 to 52.97–54.77 ms.** On the same workload eager PyTorch still took less time. BloodTorch was faster on short sequences and tied on the intermediate case under the [comparison rules](docs/pytorch-comparison.md).
 
 These are local measurements from 28–29 December 2026 on a Ryzen 7 5700X and one RTX 3090. The [latest pair](benchmarks/pytorch-comparison-91-101/README.md) used Blood 0.0.25 and PyTorch 2.16.0+cu132 at clean commit `d5e579f`. Both runs passed 1,968 checks and agreed on all 152 verdicts.
@@ -84,6 +86,13 @@ The next CPU loss and full resume snapshot matched byte for byte. A separate one
 ### How the results changed
 
 The same 96 comparisons appear in all six reports. Each row compares BloodTorch with the PyTorch build measured alongside it. Equal requires overlapping sample ranges and a median ratio between 0.95 and 1.05 inclusive.
+
+<details>
+<summary>Compare wins, ties and losses across all six runs</summary>
+
+![Of 96 shared comparisons, BloodTorch went from 2 faster, 3 equal and 91 slower than PyTorch in v0.5.0 to 11 faster, 3 equal and 82 slower in each v0.6.0 run.](docs/benchmark-history.svg)
+
+</details>
 
 | Measurement | Faster | Equal | Slower |
 | --- | ---: | ---: | ---: |
@@ -374,6 +383,8 @@ The first releases measured complete CUDA training programs and workers. Their t
 <summary>v0.2.0 · Standalone GPT training against Python and LibTorch</summary>
 
 The [first benchmark](GPU.md) ran identical FP32 weights and batches on an RTX 3090, with 2,048 training targets per update. Median milliseconds per update are shown below. Each graph implementation replays captured CUDA work.
+
+![Historical v0.2.0 CUDA Graphs comparison on an RTX 3090. BloodTorch had the lowest median step time at all three sizes. On small it took 0.811 ms versus 1.097 ms for PyTorch and 1.078 ms for LibTorch.](docs/gpu-training.svg)
 
 | GPT | BloodTorch | PyTorch eager | PyTorch graph | LibTorch eager | LibTorch graph |
 | --- | ---: | ---: | ---: | ---: | ---: |
