@@ -1,0 +1,161 @@
+# PyTorch comparison protocol
+
+Protocol for [issue #84](https://github.com/tribaxat/blood-torch/issues/84): where the v0.5 tensor API is faster than PyTorch, about equal or slower, on the same workloads, on CPU and CUDA. This file is written and committed before the first measurement. A change to a case, size, bound, count or rule after a measured run needs a new version of this protocol and a new run. Results go in a new directory under `benchmarks/` with their own README, as the [benchmark guide](../benchmarks/AGENTS.md) requires. They are not in this file.
+
+PyTorch is a comparison tool here, never a dependency. Nothing in this protocol runs in CI, and no required check depends on Python. See [Matched comparison](matched.md) for the older CUDA comparison at equal quality, which this protocol does not replace.
+
+## What is compared
+
+| Side | What runs |
+| --- | --- |
+| BloodTorch | The v0.5 CPU [operators](operators.md), the composed GPT of [`gpt_tape.blood`](composable-gpt.md) and the specialized trainer of `gpt.blood`, and the [CUDA tensors](cuda-tensors.md) |
+| PyTorch | Eager tensors and autograd. For the GPT also `torch.compile` of the model. For CUDA, PyTorch CUDA tensors and autograd |
+
+The versions of every component are recorded with each run (see [Record](#record)). Only the combination named in a result applies to it.
+
+## Cases
+
+Sizes are fixed. FP32 throughout. PyTorch keeps `torch.set_float32_matmul_precision("highest")`, so there is no TF32 or reduced precision on either side.
+
+### CPU operators
+
+Case names are `<operation>_<variant>_<size>`, with size `s` (small) or `l` (large).
+
+| Operation | Variants | Small | Large |
+| --- | --- | --- | --- |
+| `matmul` | `nn`, `nt`, `tn`, `tt` (`t` is a transposed view of the stored operand, not a copy) | 128 x 256 times 256 x 128 | 512 x 1024 times 1024 x 512 |
+| `sum` | `axis0` (first axis, result of 1024 or 2048 values), `axis1` (last axis) | 256 x 1024 | 4096 x 2048 |
+| `add`, `mul` | `contiguous` (same shape), `row` (second operand 1 x C), `column` (second operand R x 1) | 256 x 1024 | 4096 x 2048 |
+
+That is 4 matrix cases, 2 reduction cases and 6 elementwise cases per size, 24 in all. Calls per window: elementwise and reductions 200 (small) and 5 (large), matrix products 100 (small) and 2 (large). Each case runs once with one thread and once with all threads (see [Threads](#threads)).
+
+### GPT training update
+
+One update is forward, mean cross-entropy over all targets, backward, global gradient clipping at 1.0 and one AdamW step. Rate 0.003, decay 0.05, betas 0.9 and 0.95, epsilon 1e-8, constant rate. The model is the byte GPT of `gpt.blood`: vocabulary 257, rotary positions, heads of 32 channels, causal attention, LayerNorm epsilon 1e-5, exact (erf) GELU, a 4x MLP, residuals, no biases on the head, and the head tied to the embedding table. PyTorch uses `GPT` of `verify/python_gpu.py`, the same model that [matched.md](matched.md) uses, which reads parameters in the order of the flat vector of `GPT.init`.
+
+| Case | Layers | Width | Rows | Context | Calls per window |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `gpt_l2w64_r16_c32` | 2 | 64 | 16 | 32 | 10 |
+| `gpt_l2w64_r16_c128` | 2 | 64 | 16 | 128 | 3 |
+| `gpt_l2w64_r4_c512` | 2 | 64 | 4 | 512 | 2 |
+| `gpt_l4w128_r8_c128` | 4 | 128 | 8 | 128 | 2 |
+
+| Variant | What it is |
+| --- | --- |
+| BloodTorch `composed` | `GptTape` with `GradTape`, layers, `ParamSet` and `Optimizer`: public parts only |
+| BloodTorch `specialized` | `gradient` (one thread) or `parallel_gradient` (see Threads), then `AdamW.update` |
+| PyTorch `eager` | The model run eagerly, `torch.optim.AdamW` and `clip_grad_norm_` |
+| PyTorch `compiled` | `torch.compile(model)` with default settings. The loss, backward through AOTAutograd, clipping and the optimizer step run as in `eager`. Compilation happens before timing. If it fails, the case is reported unavailable with the reason |
+
+Each report row pairs one BloodTorch variant with one PyTorch variant, so each GPT case yields four rows per thread setting.
+
+### CUDA
+
+The model of [CUDA tensors](cuda-tensors.md): `z = x*w + b`, `loss = sum(z*z)`, with `x` of B by K, `w` of K by N and `b` of N.
+
+| Geometry | B | K | N |
+| --- | ---: | ---: | ---: |
+| `small` | 64 | 128 | 128 |
+| `large` | 512 | 1024 | 512 |
+
+Cases are `cuda_<geometry>_<name>`: `add_bcast` (`z + b` on resident tensors), `mul` (`z*z`), `sum_axis0` (`z.sum(0)`), `matmul` (`x*w`), `forward` and `backward`. Operators work on tensors already on the device, and the result is released inside the window. `forward` copies `w`, `b` and `x` from the host, records the loss and releases the tape. `backward` replays backward on a loss recorded once and copies the gradients of `w` and `b` back to the host. That is 12 cases, in calls per window: small 200 for the operators, 100 for forward and 50 for backward. Large 10, 3 and 3.
+
+The CUDA programs of this protocol have no BloodTorch GPT case: the CUDA tape of v0.5 has no GPT. The specialized CUDA trainer is the subject of the [matched comparison](matched.md).
+
+## Fixtures
+
+One generator writes every input. The BloodTorch program `fixtures` mode writes the files, the PyTorch program only reads them, and each side reads the same bytes. The generator is a 64-bit linear congruential generator (`s = s*6364136223846793005 + 1442695040888963407`, wrapping) seeded from the file's position in its list.
+
+- Operator and CUDA inputs: little-endian FP32 files `<name>.f32`, each element `k/4` with `k` an integer from -8 to 8, so values in [-2, 2] in steps of 0.25.
+- GPT weights: `GPT.init(7)` of the BloodTorch library with the fixed rescaling of `verify/gpt-benchmark.blood.txt`, written as the flat parameter vector in FP32, `<case>.weights.f32`. PyTorch loads it into the model by parameter order. Tokens and targets: four batches per case of `(i*i*7 + i*13 + salt*5 + 3) mod 257`, little-endian U32 files `<case>.ids.u32` and `<case>.targets.u32`. These are synthetic.
+
+The SHA-256 of every file, its size and the generator program's hash go in the record. Fixtures on a lattice make every sum and product of the operator cases exact in FP32 in any order: the largest operator sum has at most 4096 terms of at most 4 in magnitude, in steps of 1/16, which needs fewer than 24 bits. That is why those results can be required bit-equal.
+
+## Correctness before timing
+
+A case is not timed unless its check passes, and no case is timed until every check of the run has passed. The driver runs the BloodTorch side first, which writes its results to files, then the PyTorch side, which reads them and compares. Each timed process repeats its own check and stops before its first window if it fails.
+
+| Case | Compared | Bound |
+| --- | --- | --- |
+| Operators on the CPU | Whole result, element by element | Equal, so `max |a - b| = 0` (`-0.0` equals `0.0`) |
+| CUDA `add_bcast`, `mul`, `matmul` | Whole result | Equal. Add and multiply are single correctly rounded operations, and every product and partial sum of the matrix product fits in FP32 exactly |
+| CUDA `sum_axis0` | Whole result | `max |a - b| <= 1e-6 * max |b|`. The large geometry can leave the exact range of FP32 in a column sum, so the order of additions may matter |
+| CUDA `forward`, `backward` | The loss | `|a - b| <= 1e-5 * |b|`, about 100 times the rounding of a sum in a different order |
+| CUDA `backward` | Gradients of `w` and `b` | `max |a - b| <= 1e-4 * max |b|`, as in `verify/cuda-tensors-benchmark.ps1` |
+| GPT | Loss of update 0 | `|a - b| <= 1e-4` |
+| GPT | Global gradient norm of update 0, before clipping | `|a - b| <= 1e-4 * |b|` |
+| GPT | Gradient of every parameter, before the update | `max |a - b| <= 1e-4 * max |b|` of the same parameter |
+| GPT | Loss of update 1, on batch 1 after update 0 | `|a - b| <= 1e-3`. AdamW's first step is a sign-like step, so the weights after it can differ by about the rate where a gradient is near zero. The loss is what must agree |
+
+The GPT bounds come from [Composable GPT](composable-gpt.md), which tests the composed model against the specialized one at 1e-5 for the loss and 1e-4 for gradients. Both BloodTorch variants and both PyTorch variants are compared. A failed check stops the run. Do not widen a bound to get a pass.
+
+## Threads
+
+BloodTorch's tensor operators and the composed GPT run on one thread, whatever the machine offers. The specialized trainer can split a batch by sequences. So each case runs under two settings:
+
+| Setting | BloodTorch | PyTorch |
+| --- | --- | --- |
+| `1` | Operators and composed GPT as always. Specialized: `gradient` on one thread | `torch.set_num_threads(1)`, `torch.set_num_interop_threads(1)`, `OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1` |
+| `all` | Operators and composed GPT unchanged, still one thread. Specialized: `parallel_gradient` over `min(rows, 8)` task groups. The worker caps groups at 8 | PyTorch's default thread count. The record states it, which is the physical core count on the test machine |
+
+So in the `all` rows BloodTorch uses one thread for every operator and for the composed GPT, and PyTorch uses many. That is the honest comparison of what each library does by default. It does not say what a multithreaded BloodTorch operator would do. The CUDA cases have no thread setting, and PyTorch runs with its default. The thread counts actually in force are written to the output (`info` lines).
+
+## Timing
+
+- One process per case, per thread setting and per side. The driver alternates which side runs first, by round, and runs 3 rounds. A round is one process per side.
+- In each process: 2 warmup windows, then 5 sample windows. A window times a fixed number of consecutive calls (the table of its case). The case's call counts are the same on both sides. Time per call is the window time divided by the number of calls.
+- A case's sample is the 5 sample windows of each of the 3 rounds: 15 windows per side. Warmup windows are recorded and not used. Nothing is dropped, and slow windows stay in.
+- Inside the timed region: the call, the allocation of its result, the creation of the transposed views, and the release of the result. For the GPT: forward, loss, backward, clipping and the optimizer step, with the tape and the gradient buffers. Outside: reading fixtures, building the model, and `torch.compile`, which finishes before the first window by running one update and then restoring the starting weights and a fresh optimizer. BloodTorch also starts timing from fresh weights and optimizer state.
+- GPT batches rotate through the four batches by window and call index, the same way on both sides.
+- Clock: `std.perf.now_ns` in BloodTorch and `time.perf_counter_ns` in PyTorch, both inside the process around the calls.
+- CUDA: both sides call `Cuda.sync(0)` or `torch.cuda.synchronize()` before the clock starts and before it stops, and every window ends with that wait. BloodTorch's device calls also wait for their own kernel and free their result to the device, while PyTorch's calls are asynchronous and its allocator keeps freed blocks. The CUDA numbers therefore include that known difference. It is part of what the two libraries do, and the report does not remove it.
+- Operator results are not read inside the window, except that BloodTorch adds the first and last element of each result to a sink so the call is not dead code. PyTorch makes the same calls eagerly and cannot skip them.
+- The machine must be idle. The driver refuses to start if a process named `bloodtorch-cpu`, `bloodtorch-cuda`, `bloodtorch-gpu`, `bloodtorch`, `check` or `torch_gpu` runs, if CPU load is 25% or more in any of four samples 250 ms apart, or if GPU utilization is 40% or more. It repeats the process check before every process. A measured run is done with nothing else building.
+
+## Verdicts
+
+For one case under one thread setting, with BloodTorch variant `B` against PyTorch variant `P`:
+
+- `t(B)` and `t(P)` are the sets of time per call of the 15 sample windows of each side.
+- `ratio = median t(B) / median t(P)`. Below 1, BloodTorch takes less time.
+- **equal**: `ratio` from 0.95 to 1.05, **and** the min to max ranges of `t(B)` and `t(P)` overlap.
+- **faster**: not equal and `ratio` below 1. **slower**: not equal and `ratio` above 1.
+- A faster or slower verdict whose ranges overlap carries the note `ranges overlap`. It is a consistent shift that is not separated from the noise by every window, and it is not hidden.
+
+The band of 5% is chosen before measuring: it is wider than the usual run-to-run spread of repeated windows on an idle machine and narrower than any difference worth acting on. The overlap rule stops a lucky median from calling noise equal. A ratio of 0.96 whose windows do not overlap is reported as faster.
+
+The report script of the driver computes exactly this. It computes no mean, no confidence interval and no other statistic. If a result needs one, the protocol changes first.
+
+## Report
+
+Every case is reported with its verdict, including slower ones, with its raw windows in the record. Unavailable variants are listed with the reason (a missing compiler, a missing package). The README states which BloodTorch version produced each BloodTorch number and which PyTorch version produced each PyTorch number. A number is never carried over to another version, device, size or thread setting. Quality is reported next to speed in the form of the correctness figures: this protocol times equal updates from equal weights and does not train to a quality target. The [matched comparison](matched.md) does.
+
+## Record
+
+A run folder under `runs/` has, and the evidence directory under `benchmarks/` keeps:
+
+- `environment.json`: revision and whether the checkout was clean, BloodTorch version, Blood and clang versions, MSVC and Windows SDK versions, CPU, cores, memory, OS, power plan, GPU name, driver and driver CUDA version, BloodTorch's CUDA toolkit, Python, PyTorch, its CUDA and cuDNN versions, Triton if present, default threads, hash of every program and of the library sources used, the guards, rounds and window counts.
+- `fixtures.csv`: name, size and SHA-256 of every fixture file.
+- `windows.csv`: every window of every process: side, thread setting, round, case, variant, phase, window index, calls, nanoseconds, nanoseconds per call.
+- `checks.csv` and `unavailable.csv`: every correctness check with its bound and result, and every variant that could not run, with the reason.
+- `info.csv` and `raw/`: thread counts in force and the output of every process.
+- `report.csv` and `report.md`: the table, made by the report script.
+
+The run folder has no usernames or local paths. Compilation messages are reduced to one line with paths removed.
+
+## Known asymmetries
+
+- BloodTorch's operators are one thread of Blood-generated code. PyTorch's call into MKL and its own kernels. The `all` rows compare one thread with many.
+- PyTorch attention uses the fused `scaled_dot_product_attention`. BloodTorch composes scores, mask, softmax and mixing from tape operations. That is what each library offers for this model.
+- `torch.compile` here uses MSVC `cl` as its C++ compiler, with a cache inside the run folder. Its first compile is slow and is outside the windows.
+- A smoke run (`-Smoke`) makes one call per window and one round. It checks that every script and case works and its folder says it is not for publication.
+
+## Running it
+
+```powershell
+pwsh -NoProfile -File verify/pytorch-comparison.ps1 -Smoke    # checks only, nothing to publish
+pwsh -NoProfile -File verify/pytorch-comparison.ps1           # measured run, on an idle machine
+pwsh -NoProfile -File verify/pytorch-comparison-report.ps1 -Run runs/<folder>
+```
+
+The driver builds its own two BloodTorch programs inside the run folder. It needs the PyTorch reference environment at `.tools/torch-reference` (or `-ReferencePython`), and for the CUDA cases a CUDA 13 toolkit and an NVIDIA GPU, as in [GPU.md](../GPU.md#gpu-setup). `-NoCuda` runs the CPU cases only. CI never runs it.
