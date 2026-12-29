@@ -1,6 +1,9 @@
 #Requires -Version 7.4
 # Run after a local -Smoke. Test copies only, leaving the original run intact.
-param([Parameter(Mandatory)][string]$Run)
+param(
+    [Parameter(Mandatory)][string]$Run,
+    [string]$ReferencePython = "$PSScriptRoot\..\.tools\torch-reference\Scripts\python.exe"
+)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 . "$PSScriptRoot/pytorch-comparison-plan.ps1"
@@ -18,27 +21,30 @@ if (!$meta.smoke -or $meta.protocol_version -ne 3 -or !(Test-Path "$dir/NOT-FOR-
 }
 $work = (New-Item -ItemType Directory -Path "$root/runs/comparison-tests-$([guid]::NewGuid())").FullName
 Write-Host "Smoke checks in runs/$(Split-Path $work -Leaf)"
-$files = 'windows.csv','checks.csv','unavailable.csv','gpu-activity.csv','environment.json','NOT-FOR-PUBLICATION.txt'
+$files = 'windows.csv','checks.csv','unavailable.csv','gpu-activity.csv','info.csv','environment.json','NOT-FOR-PUBLICATION.txt'
 foreach ($file in $files) { Copy-Item -LiteralPath "$dir/$file" -Destination $work }
 $checks = @(Import-Csv "$work/checks.csv")
 $windows = @(Import-Csv "$work/windows.csv")
 $missing = @(Import-Csv "$work/unavailable.csv")
 $activity = @(Import-Csv "$work/gpu-activity.csv")
-Assert-ComparisonPlan $meta $checks $missing $windows $activity
+$info = @(Import-Csv "$work/info.csv")
+Assert-ComparisonPlan $meta $checks $missing $windows $activity $info
 & pwsh -NoProfile -File "$PSScriptRoot/pytorch-comparison-report.ps1" -Run $work *> "$work/control.log"
 if ($LASTEXITCODE -or !(Select-String -Path "$work/report.md" -SimpleMatch 'SMOKE RUN') -or
     @(Import-Csv "$work/report.csv").Count -ne $(if ($meta.cuda) { 152 } else { 136 })) { throw 'Smoke report control failed' }
 
-function Test-PlanRefusal($Name, $Expected, $BadChecks, $BadWindows, $BadActivity) {
+function Test-PlanRefusal($Name, $Expected, $BadChecks, $BadWindows, $BadActivity, $BadInfo=$info, $BadMeta=$meta) {
     $copy = (New-Item -ItemType Directory -Path "$work/$Name").FullName
-    foreach ($file in 'environment.json','unavailable.csv','NOT-FOR-PUBLICATION.txt') {
+    foreach ($file in 'unavailable.csv','NOT-FOR-PUBLICATION.txt') {
         Copy-Item -LiteralPath "$work/$file" -Destination $copy
     }
+    [ordered]@{meta=$BadMeta} | ConvertTo-Json -Depth 8 | Set-Content "$copy/environment.json"
+    $BadInfo | Export-Csv "$copy/info.csv" -NoTypeInformation
     $BadChecks | Export-Csv "$copy/checks.csv" -NoTypeInformation
     $BadWindows | Export-Csv "$copy/windows.csv" -NoTypeInformation
     $BadActivity | Export-Csv "$copy/gpu-activity.csv" -NoTypeInformation
     $refusal = $null
-    try { Assert-ComparisonPlan $meta $BadChecks $missing $BadWindows $BadActivity }
+    try { Assert-ComparisonPlan $BadMeta $BadChecks $missing $BadWindows $BadActivity $BadInfo }
     catch { $refusal = $_.Exception.Message }
     if ($refusal -notlike "*$Expected*") { throw "Wrong driver refusal for $Name ($refusal)" }
     & pwsh -NoProfile -File "$PSScriptRoot/pytorch-comparison-report.ps1" -Run $copy *> "$copy/rejection.log"
@@ -46,6 +52,19 @@ function Test-PlanRefusal($Name, $Expected, $BadChecks, $BadWindows, $BadActivit
         (Test-Path "$copy/report.csv") -or (Test-Path "$copy/report.md")) { throw "Wrong report refusal for $Name" }
     Write-Host "Driver and report rejected $Name ($refusal)"
 }
+
+foreach ($field in 'revision','dirty','finished_utc') {
+    $bad = (Get-Content "$work/environment.json" -Raw | ConvertFrom-Json).meta
+    $bad.PSObject.Properties.Remove($field)
+    $expected = if ($field -eq 'finished_utc') { 'Incomplete comparison run' } else { 'Invalid comparison revision' }
+    Test-PlanRefusal $field $expected $checks $windows $activity -BadMeta $bad
+}
+$bad = @(Import-Csv "$work/info.csv")
+$change = $bad | Where-Object { $_.side -eq 'pytorch' -and $_.config -eq 'all' -and $_.name -eq 'threads' } | Select-Object -First 1
+$change.value = [int]$change.value+1
+Test-PlanRefusal thread-count 'Invalid thread record' $checks $windows $activity -BadInfo $bad
+$partial = @($info | Where-Object { !($_.case -eq 'add_row_s' -and $_.name -eq 'workers_parallel' -and $_.round -eq '1') })
+Test-PlanRefusal worker-count 'Missing thread record' $checks $windows $activity -BadInfo $partial
 
 $partial = @($windows | Where-Object { !($_.case -eq 'add_row_s' -and $_.variant -eq 'parallel') })
 Test-PlanRefusal variant 'Missing planned variant window' $checks $partial $activity
@@ -79,6 +98,28 @@ if ($LASTEXITCODE -or !(Select-String -Path "$work/one.log" -SimpleMatch 'check,
 if ($LASTEXITCODE -ne 1 -or !(Select-String -Path "$work/zero.log" -SimpleMatch 'blood failure: std.Malformed') -or
     (Select-String -Path "$work/zero.log" -Pattern '^(check|sink|window),')) { throw 'Zero workers did not produce the expected typed refusal' }
 Write-Host 'One worker accepted and zero refused with std.Malformed'
+
+# Keep these checks on the CPU. A nonfinite value in one parameter must fail
+# even if another parameter already supplied the largest finite error.
+$probe = @'
+import math, runpy, sys
+import torch
+ratio = runpy.run_path(sys.argv[1])["gradient_max_ratio"]
+def cpu(values):
+    return torch.tensor(values, dtype=torch.float32, device="cpu")
+grads = [cpu([2.5]), cpu([1.0, 1.0])]
+assert ratio(grads, cpu([2.0, 1.0, 1.0])) == 0.25
+assert math.isinf(ratio(grads, cpu([2.0, 1.0])))
+for value in (math.nan, math.inf, -math.inf):
+    assert math.isinf(ratio(grads, cpu([2.0, value, 1.0])))
+    assert math.isinf(ratio([grads[0], cpu([value, 1.0])], cpu([2.0, 1.0, 1.0])))
+print("gradient controls passed")
+'@
+& $ReferencePython -I -B -c $probe "$PSScriptRoot/pytorch-comparison.py" *> "$work/gradient.log"
+if ($LASTEXITCODE -or !(Select-String -Path "$work/gradient.log" -SimpleMatch 'gradient controls passed')) {
+    throw "Invalid gradient checks. See $work/gradient.log"
+}
+Write-Host 'GPT gradient checks retained finite ratios and rejected truncation, NaN and infinities'
 
 foreach ($high in 1600000,1600001) {
     $samples = foreach ($round in 1..3) {

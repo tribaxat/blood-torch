@@ -181,6 +181,24 @@ class Trainer:
         return loss.item(), grads
 
 
+def gradient_max_ratio(grads, flat):
+    """Largest error relative to each parameter's own scale, or infinity for invalid data."""
+    offset = 0
+    worst = 0.0
+    for g in grads:
+        ref = flat[offset:offset + g.numel()]
+        if ref.numel() != g.numel():
+            return math.inf
+        offset += g.numel()
+        diff = (g.flatten() - ref).abs().max().item()
+        scale = ref.abs().max().item()
+        # max(finite, nan) returns finite. Reject nonfinite operands before aggregating.
+        if not math.isfinite(diff) or not math.isfinite(scale):
+            return math.inf
+        worst = max(worst, diff / max(scale, 1e-30))
+    return worst if offset == flat.numel() else math.inf
+
+
 def check_gpt(case, variant, tr, out, x, y):
     """Update 0's loss, norm and gradients, then the loss and norm of updates 1 to 3, against both BloodTorch trainers."""
     global failed
@@ -205,13 +223,8 @@ def check_gpt(case, variant, tr, out, x, y):
         for b in range(1, BATCHES):
             compare(case, f"{name}.loss{b}", torch.tensor([losses[b]]), scalars[2 * b:2 * b + 1], 1e-3, False)
             compare(case, f"{name}.norm{b}", torch.tensor([norms[b]]), scalars[2 * b + 1:2 * b + 2], 1e-3, True)
-        offset = 0
-        worst = 0.0
-        for g in grads:
-            ref = flat[offset:offset + g.numel()]
-            offset += g.numel()
-            worst = max(worst, (g.flatten() - ref).abs().max().item() / max(ref.abs().max().item(), 1e-30))
-        ok = offset == flat.numel() and worst <= 1e-4
+        worst = gradient_max_ratio(grads, flat)
+        ok = worst <= 1e-4
         emit("check", case, f"{name}.gradient_per_parameter_max_ratio", f"{worst:.9g}", "0.0001", "pass" if ok else "fail")
         failed = failed or not ok
     tr.reset()

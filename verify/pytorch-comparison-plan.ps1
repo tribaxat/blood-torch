@@ -78,13 +78,31 @@ function Get-ComparisonPlan([bool]$HaveCuda, [bool]$Smoke) {
     }
 }
 
-function Assert-ComparisonPlan($Meta, $Checks, $Unavailable, $Windows, $Activity, [switch]$BeforeTiming) {
+function Get-ComparisonTree([string]$Root, [switch]$Smoke, [string]$ExpectedRevision) {
+    $revision = git -C $Root rev-parse HEAD
+    if ($LASTEXITCODE -or $revision -cnotmatch '^[a-f0-9]{40}$') { throw 'Cannot identify comparison revision' }
+    if ($ExpectedRevision -and $revision -cne $ExpectedRevision) { throw 'Comparison revision changed' }
+    $dirty = [bool](git -C $Root status --porcelain)
+    if ($LASTEXITCODE) { throw 'Cannot establish comparison checkout status' }
+    if (!$Smoke -and $dirty) { throw 'A measured comparison requires a clean checkout' }
+    [pscustomobject]@{ revision = $revision; dirty = $dirty }
+}
+
+function Assert-ComparisonPlan($Meta, $Checks, $Unavailable, $Windows, $Activity, $Info, [switch]$BeforeTiming) {
     if ($Meta.protocol_version -ne 3) { throw 'Expected protocol version 3 with a verifiable plan' }
+    if ($Meta.dirty -isnot [bool] -or $Meta.revision -isnot [string] -or $Meta.revision -cnotmatch '^[a-f0-9]{40}$') {
+        throw 'Invalid comparison revision or checkout status'
+    }
+    if (!$BeforeTiming -and (!$Meta.started_utc -or !$Meta.finished_utc -or
+        [datetimeoffset]$Meta.finished_utc -le [datetimeoffset]$Meta.started_utc -or
+        ![double]::IsFinite([double]$Meta.run_seconds) -or [double]$Meta.run_seconds -le 0 -or
+        "$($Meta.idle_guard_retries)" -notmatch '^\d+$')) { throw 'Incomplete comparison run' }
     if ($Meta.smoke -isnot [bool] -or $Meta.cuda -isnot [bool] -or $Meta.gpu_sample_interval_ms -ne 10 -or
         $Meta.rounds -ne $(if ($Meta.smoke) { 1 } else { 3 }) -or
         $Meta.warmup_windows -ne $(if ($Meta.smoke) { 1 } else { 2 }) -or
         $Meta.sample_windows -ne $(if ($Meta.smoke) { 2 } else { 5 }) -or
-        $Meta.parallel_workers -lt 1 -or $Meta.parallel_workers -ne $Meta.physical_cores) {
+        "$($Meta.torch_default_threads)" -notmatch '^[1-9]\d*$' -or
+        "$($Meta.parallel_workers)" -notmatch '^[1-9]\d*$' -or $Meta.parallel_workers -ne $Meta.physical_cores) {
         throw 'Invalid protocol counts or worker configuration'
     }
     $plan = @(Get-ComparisonPlan $Meta.cuda $Meta.smoke)
@@ -104,11 +122,21 @@ function Assert-ComparisonPlan($Meta, $Checks, $Unavailable, $Windows, $Activity
     $expectedChecks = [hashtable]::new([StringComparer]::Ordinal)
     $expectedWindows = [hashtable]::new([StringComparer]::Ordinal)
     $expectedActivity = [hashtable]::new([StringComparer]::Ordinal)
+    $expectedThreads = [hashtable]::new([StringComparer]::Ordinal)
     foreach ($job in $plan) {
         $id = "$($job.case)/$($job.config)"
         $skip = $missing.ContainsKey("$id/0")
         foreach ($round in 0..$rounds) {
             $key = "$id/$round"
+            $one = $job.config -eq '1'
+            $expectedThreads["$key/pytorch/threads"] = if ($one) { 1 } else { $Meta.torch_default_threads }
+            if ($job.case -like 'gpt_*') {
+                $expectedThreads["$key/bloodtorch/threads_composed"] = 1
+                $expectedThreads["$key/bloodtorch/threads_specialized"] = if ($one) { 1 } elseif ($job.case -like '*_r4_*') { 4 } else { 8 }
+            } elseif ($job.device -eq 'cpu') {
+                $expectedThreads["$key/bloodtorch/threads"] = 1
+                if (!$one) { $expectedThreads["$key/bloodtorch/workers_parallel"] = $Meta.parallel_workers }
+            }
             if ($skip -and 'compiled' -in $job.pytorch) {
                 if (!$missing.ContainsKey($key)) { throw "Partial compiled availability $key" }
                 $missing.Remove($key)
@@ -131,6 +159,14 @@ function Assert-ComparisonPlan($Meta, $Checks, $Unavailable, $Windows, $Activity
         }
     }
     if ($missing.Count) { throw "Unexpected unavailable variant $($missing.Keys | Select-Object -First 1)" }
+    foreach ($row in $Info) {
+        if ($row.name -notin 'threads','threads_composed','threads_specialized','workers_parallel') { continue }
+        $key = "$($row.case)/$($row.config)/$($row.round)/$($row.side)/$($row.name)"
+        if (!$expectedThreads.ContainsKey($key) -or "$($row.value)" -cne "$($expectedThreads[$key])" -or
+            $row.phase -cne $(if ($row.round -eq '0') { 'check' } else { 'time' })) { throw "Invalid thread record $key" }
+        $expectedThreads.Remove($key)
+    }
+    if ($expectedThreads.Count) { throw "Missing thread record $($expectedThreads.Keys | Select-Object -First 1)" }
     foreach ($row in $Checks) {
         $key = "$($row.case)/$($row.config)/$($row.round)/$($row.side):$($row.what)"
         if (!$expectedChecks.ContainsKey($key) -or $row.result -cne 'pass' -or

@@ -115,7 +115,7 @@ So in the `all` rows BloodTorch uses one thread for every operator and for the c
 - CUDA: both sides call `Cuda.sync(0)` or `torch.cuda.synchronize()` before the clock starts and before it stops, and every window ends with that wait. BloodTorch's device calls also wait for their own kernel and free their result to the device, while PyTorch's calls are asynchronous and its allocator keeps freed blocks. The CUDA numbers therefore include that known difference. It is part of what the two libraries do, and the report does not remove it.
 - GPU clocks are not controlled. Each CUDA case runs in a fresh process, so the first windows may run before the GPU leaves its idle clock. The two warmup windows are meant to absorb the ramp-up, and a case whose warmup is too short to do so shows as spread in its sample windows. The record has the SM clock at the start of every timed CUDA process (`info.csv`, `gpu_sm_clock_mhz_at_start`), and the side that goes first alternates by round so that neither side always inherits the warm clock.
 - Operator results are not read inside the window, except that BloodTorch adds the first and last element of each result to a sink so the call is not dead code. PyTorch makes the same calls eagerly and cannot skip them.
-- The machine must be idle. The driver refuses to start if a process named `bloodtorch-cpu`, `bloodtorch-cuda`, `bloodtorch-gpu`, `bloodtorch`, `check` or `torch_gpu` runs, if CPU load is 25% or more in any of four samples 250 ms apart, or if GPU utilization is 40% or more. It repeats these checks before every process. A busy set of samples is taken again every 2 s for up to 30 s, because the process the run started last can leave a few seconds of load behind, and the run stops only if no set within 30 s is quiet. The number of retries is in `environment.json` (`idle_guard_retries`). A measured run is done with nothing else building.
+- The machine must be idle. The driver refuses to start if a process named `bloodtorch-cpu`, `bloodtorch-cuda`, `bloodtorch-gpu`, `bloodtorch`, `check` or `torch_gpu` runs, if CPU load is 25% or more in any of four samples 250 ms apart, or if GPU utilization is 40% or more. It samples load before each pair of processes, using CPU readings for every case and GPU readings for CUDA cases. It checks the competing process names before each side. A busy set of samples is taken again every 2 s for up to 30 s, because the process the run started last can leave a few seconds of load behind, and the run stops only if no set within 30 s is quiet. The number of retries is in `environment.json` (`idle_guard_retries`). A measured run is done with nothing else building.
 
 ## Verdicts
 
@@ -153,7 +153,7 @@ The run folder has no usernames or local paths. Compilation messages are reduced
 - BloodTorch's operators are one thread of Blood-generated code. PyTorch's call into MKL and its own kernels. The `all` rows compare one thread with many.
 - PyTorch attention uses the fused `scaled_dot_product_attention`. BloodTorch composes scores, mask, softmax and mixing from tape operations. That is what each library offers for this model.
 - `torch.compile` here uses MSVC `cl` as its C++ compiler, with a cache inside the run folder. Its first compile is slow and is outside the windows.
-- The driver refuses a measured run with other than 3 rounds, warns about a dirty checkout and records it, and the report script says at the top of `report.md` when rounds, windows or the checkout differ from this protocol. A smoke run (`-Smoke`) makes one call per window and one round. It checks that every script and case works and its folder says it is not for publication.
+- The driver refuses a measured run with other than 3 rounds. Earlier drivers warned about a dirty checkout and recorded it. Version 3 requires a clean checkout for measurement. A smoke run (`-Smoke`) makes one call per window and one round. It checks that every script and case works and its folder says it is not for publication.
 
 ## Running it
 
@@ -207,6 +207,12 @@ same 30-second retry budget. Preserve refused attempts and retry logs.
 
 ### Plan and validation
 
+Record the full Git revision and checkout status before building. Measured
+runs require the same clean revision before timing and at completion.
+The report requires a revision, a boolean dirty flag, start and finish
+times, a positive timing duration and a retry count. Smoke runs can use
+a dirty checkout and remain labelled as smoke.
+
 Before running cases, write `protocol_version` 3 and the plan to
 `environment.json`. A full run has 56 CPU case and thread combinations
 plus 12 CUDA cases. `-NoCuda` omits only the latter. For each combination,
@@ -220,6 +226,12 @@ partial availability. Preserve failed attempts and all diagnostics.
 The report independently reconstructs the plan from these rules and
 compares it with the recorded plan, checks and windows before writing
 verdicts. Reject missing, duplicate, unexpected or failed records.
+Check each side's thread and worker records in `info.csv` against its
+setting for the initial checks and all timed rounds. The PyTorch version
+probe clears the same `OMP_NUM_THREADS` and `MKL_NUM_THREADS` overrides
+as the default-thread jobs. A nonfinite GPT gradient difference or
+reference magnitude fails the comparison before taking the maximum
+across parameters.
 Use the corresponding historical revision to report version 1 or 2 data.
 The version 3 reporter refuses those folders.
 
@@ -239,7 +251,9 @@ call across the sample windows of each round. Divide the largest round
 median by the smallest. **Flag a spread strictly greater than 1.6** on
 every affected report row, naming the side. Use the unrounded spread for
 this decision. Keep all windows, the original pooled verdict and any
-overlap or allocation note. A flag calls for investigation and stays
+overlap or allocation note. As in version 2, the pooled verdict uses
+window times per call rounded to 0.1 ns. The spread uses raw nanoseconds
+divided by calls. A flag calls for investigation and stays
 visible even if a later run is stable.
 
 ### Smoke checks
@@ -257,7 +271,9 @@ pwsh -NoProfile -File verify/pytorch-comparison-tests.ps1 -Run runs/<smoke-folde
 ```
 
 The [negative tests](../verify/pytorch-comparison-tests.ps1) need the
-locally built smoke executable and fixture directory. They write the
+locally built smoke executable, fixture directory and PyTorch reference
+environment (or `-ReferencePython`). They test nonfinite gradients on
+the CPU, missing run metadata and incorrect thread records. They write the
 control and damaged copies under a new `runs/comparison-tests-*` folder.
 Keep stderr logs local if they contain machine paths.
 

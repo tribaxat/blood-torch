@@ -23,11 +23,11 @@ $root = Split-Path -Parent $PSScriptRoot
 if ($Smoke) { $Rounds = 1 }
 if ($Rounds -lt 1) { throw 'Rounds must be at least 1' }
 if (!$Smoke -and $Rounds -ne 3) { throw 'The protocol fixes 3 rounds. Change docs/pytorch-comparison.md first, or use -Smoke.' }
-if (!$Smoke -and (git -C $root status --porcelain)) { Write-Warning 'The checkout has uncommitted changes. The run is recorded as dirty and the report says it is not a protocol run.' }
 $scale = if ($Smoke) { 'smoke' } else { 'full' }
 $python = (Resolve-Path -LiteralPath $ReferencePython -ErrorAction Stop).Path
 . "$root/scripts/windows.ps1"
 . "$PSScriptRoot/pytorch-comparison-plan.ps1"
+$tree = Get-ComparisonTree $root -Smoke:$Smoke
 
 # ---------------------------------------------------------------- guards
 $names = 'bloodtorch-cpu','bloodtorch-cuda','bloodtorch-gpu','bloodtorch','check','torch_gpu'
@@ -268,14 +268,25 @@ function Read-Lines($lines, [string]$Side, [object]$Job, [string]$Mode, [int]$Ro
             if ($case -cne $Job.case) { throw "Unavailable record for another case: $line" }
             $unavailable.Add([pscustomobject]@{ side = $Side; phase = $Mode; round = $Round; config = $Job.config; case = $f[1]; variant = $f[2]; reason = ($f[3..($f.Count-1)] -join ',') })
         } elseif ($f[0] -eq 'info') {
+            if ($f[2] -in 'threads','threads_composed','threads_specialized','workers_parallel' -and $case -cne $Job.case) {
+                throw "Thread record for another case: $line"
+            }
             $infos.Add([pscustomobject]@{ side = $Side; phase = $Mode; round = $Round; config = $Job.config; case = $f[1]; name = $f[2]; value = ($f[3..($f.Count-1)] -join ',') })
         } elseif ($f[0] -ne 'sink') { throw "Unexpected output line from ${Side}: $line" }
     }
 }
 
 # ---------------------------------------------------------------- environment record
-$versionLines = @(& $python -B "$PSScriptRoot/pytorch-comparison.py" versions 2>$null)
-if ($LASTEXITCODE) { throw 'The PyTorch environment does not start' }
+# Use the same thread environment as the PyTorch 'all' jobs.
+$oldOmp,$oldMkl = $env:OMP_NUM_THREADS,$env:MKL_NUM_THREADS
+try {
+    $env:OMP_NUM_THREADS = $null
+    $env:MKL_NUM_THREADS = $null
+    $versionLines = @(& $python -B "$PSScriptRoot/pytorch-comparison.py" versions 2>$null)
+    if ($LASTEXITCODE) { throw 'The PyTorch environment does not start' }
+} finally {
+    $env:OMP_NUM_THREADS,$env:MKL_NUM_THREADS = $oldOmp,$oldMkl
+}
 $pt = @{}; foreach ($l in $versionLines) { $f = $l -split ','; $pt[$f[2]] = ($f[3..($f.Count-1)] -join ',') }
 # cublasGetVersion of the cuBLAS DLL that BloodTorch loads, asked in a separate process with the same call as for PyTorch.
 $cublasBlood = if ($haveCuda) {
@@ -291,8 +302,8 @@ $meta = [ordered]@{
     plan = $jobs
     gpu_sample_interval_ms = 10
     smoke = [bool]$Smoke
-    revision = git -C $root rev-parse HEAD
-    dirty = [bool](git -C $root status --porcelain)
+    revision = $tree.revision
+    dirty = $tree.dirty
     bloodtorch_version = ((Get-Content "$root/package.blood" | Select-String 'version:').Line -replace '.*"(.*)".*','$1')
     started_utc = [datetime]::UtcNow.ToString('o')
     os = [Environment]::OSVersion.VersionString
@@ -331,7 +342,7 @@ $meta = [ordered]@{
     rounds = $Rounds
     warmup_windows = if ($Smoke) { 1 } else { 2 }
     sample_windows = if ($Smoke) { 2 } else { 5 }
-    machine_guards = 'no process named bloodtorch-cpu, bloodtorch-cuda, bloodtorch-gpu, bloodtorch, check or torch_gpu; CPU load below 25% and GPU utilization below 40% in four samples 250 ms apart (CPU load only warns in a smoke run); a busy sample set is taken again every 2 s for up to 30 s; the checks repeat before every process'
+    machine_guards = 'Check competing process names before each side. Sample CPU before each paired job and GPU for CUDA jobs. Four samples 250 ms apart must be below 25% CPU and 40% GPU. Retry every 2 s for up to 30 s. CPU load only warns during smoke.'
     compile_environment = 'MSVC cl on the path with INCLUDE and LIB set for the compiled PyTorch cases; TORCHINDUCTOR_CACHE_DIR inside the run folder'
     program_sha256 = [ordered]@{
         cpu = (Get-FileHash "$PSScriptRoot/pytorch-comparison.blood.txt").Hash
@@ -358,7 +369,8 @@ foreach ($j in $jobs) {
     $l = Invoke-Side 'pytorch' $j 'check' 0
     Read-Lines $l 'pytorch' $j 'check' 0
 }
-Assert-ComparisonPlan $meta $checks $unavailable $windows $activity -BeforeTiming
+Assert-ComparisonPlan $meta $checks $unavailable $windows $activity $infos -BeforeTiming
+if (!$Smoke) { $null = Get-ComparisonTree $root -ExpectedRevision $tree.revision }
 Write-Host "All $($checks.Count) correctness checks passed"
 
 # ---------------------------------------------------------------- timing, alternating the side that goes first
@@ -385,7 +397,8 @@ $windows | Export-Csv "$dir/windows.csv" -NoTypeInformation
 $checks | Export-Csv "$dir/checks.csv" -NoTypeInformation
 $unavailable | Export-Csv "$dir/unavailable.csv" -NoTypeInformation
 $infos | Export-Csv "$dir/info.csv" -NoTypeInformation
-Assert-ComparisonPlan $meta $checks $unavailable $windows $activity
+Assert-ComparisonPlan $meta $checks $unavailable $windows $activity $infos
+if (!$Smoke) { $null = Get-ComparisonTree $root -ExpectedRevision $tree.revision }
 [ordered]@{ meta = $meta } | ConvertTo-Json -Depth 8 | Set-Content "$dir/environment.json"
 # The files BloodTorch wrote for the checks are large and reproducible from the fixtures.
 Remove-Item "$dir/out" -Recurse -Force

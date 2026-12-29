@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 # Turns a folder written by verify/pytorch-comparison.ps1 into the faster, equal or slower table of
-# docs/pytorch-comparison.md ("Verdicts"). It reads windows.csv, unavailable.csv and environment.json
-# and writes report.csv and report.md next to them. The rules are the protocol's, fixed before the
+# docs/pytorch-comparison.md ("Verdicts"). It validates the run metadata, checks, thread settings,
+# GPU activity and windows before writing report.csv and report.md. The rules are fixed before the
 # first measurement:
 #   time per call of a window = ns / reps; a case sample is every sample-phase window of every round
 #   ratio   = median(BloodTorch) / median(PyTorch)       below 1 means BloodTorch takes less time
@@ -18,10 +18,12 @@ $allWindows = @(Import-Csv "$dir/windows.csv")
 $checks = @(Import-Csv "$dir/checks.csv")
 $unavailable = @(Import-Csv "$dir/unavailable.csv")
 $activity = @(Import-Csv "$dir/gpu-activity.csv")
-Assert-ComparisonPlan $meta $checks $unavailable $allWindows $activity
+$info = @(Import-Csv "$dir/info.csv")
+Assert-ComparisonPlan $meta $checks $unavailable $allWindows $activity $info
 $windows = @($allWindows | Where-Object phase -eq 'sample')
 
 function Get-Stat($rows) {
+    # Preserve the v2 verdict convention. Only the spread uses unrounded time per call.
     $x = @($rows | ForEach-Object { [double]$_.ns_per_call } | Sort-Object)
     if (!$x.Count) { return $null }
     $mid = [int][math]::Floor($x.Count/2)
