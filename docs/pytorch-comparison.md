@@ -195,3 +195,56 @@ Timing boundaries differ between the variants, and the report says so with the r
 
 - `parallel` times what `library` times: the call, the allocation of its result and its release, with the worker tasks inside.
 - `into` times only the call. Its result exists before the first window and is reused by every call. PyTorch's operator allocates its result inside the window, and PyTorch's own `out=` form is not timed. So an `into` row is not like for like with PyTorch `library`. It shows what a caller who owns the result can save, which includes the page faults of a fresh large result. It carries the note `result allocated outside the window` and must not be quoted without it.
+
+## Version 3
+
+The [two version 2 runs](../benchmarks/pytorch-comparison-87-90/README.md)
+showed large differences between rounds of some CUDA cases. Version 3 keeps
+the workloads, fixtures, call counts, timing boundaries, tolerances and
+verdict rules above. Both sides use the same additional monitoring on CUDA.
+Keep the existing idle guard and retry policy. Preserve refused attempts.
+
+### Plan and validation
+
+Before running cases, write `protocol_version` 3 and the plan to
+`environment.json`. A full run has 56 CPU case and thread combinations
+plus 12 CUDA cases. `-NoCuda` omits only the latter. For each combination,
+record both sides' expected variants, named checks and calls per window.
+Require each check once before timing and once per timed round. Require all
+warmup and sample indexes exactly once per side, variant and round.
+Only PyTorch `compiled` can be unavailable. It must have an explicit
+reason in the check phase and every round, with no timed windows. Reject
+partial availability. Preserve failed attempts and all diagnostics.
+
+The report independently reconstructs the plan from these rules and
+compares it with the recorded plan, checks and windows before writing
+verdicts. Reject missing, duplicate, unexpected or failed records.
+Use the corresponding historical revision to report version 1 or 2 data.
+The version 3 reporter refuses those folders.
+
+### Activity and variation
+
+For every timed CUDA process, sample device 0 with `nvidia-smi` at a
+requested interval of 10 ms. Record the timestamp, GPU utilization and
+SM clock in `gpu-activity.csv` with case, side and round. Retain the
+initial clock in `info.csv`. Require at least one in-process sample.
+Sampling spans setup and timed windows. Actual intervals depend on the
+driver and OS. Device-wide utilization can cover several windows or
+repeat between samples. It cannot identify competing processes or
+attribute a delay to a particular kernel.
+
+For each case, thread setting, side and variant, take the median time per
+call across the sample windows of each round. Divide the largest round
+median by the smallest. **Flag a spread strictly greater than 1.6** on
+every affected report row, naming the side. Use the unrounded spread for
+this decision. Keep all windows, the original pooled verdict and any
+overlap or allocation note. A flag calls for investigation and stays
+visible even if a later run is stable.
+
+### Smoke checks
+
+Run the driver with `-Smoke` and then the report as above. Use a copy of
+the smoke records to demonstrate refusal of a missing variant and a missing
+check. Exercise the Blood program with a valid worker count and with zero.
+Test the 1.6 boundary and an above-threshold spread with synthetic data.
+One smoke round tests the tools only and supplies no performance evidence.
