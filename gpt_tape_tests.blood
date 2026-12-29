@@ -618,3 +618,96 @@ test "a matrix shared by a batch gets the sum over the batch as its gradient, fr
     for t in 0..3 { first = first+qs.value(a).values()[t*4+1]*seed.values()[t*5+2] }
     assert qs.grad(b).values()[1*5+2] == first
 }
+
+// The fused nodes of gpt_tape.blood (attention of a layer, GELU, loss) against the operations they replaced.
+
+priv fn gt_scaled(shape: [u64], salt: u64, k: f32) -> Tensor fails { TensorError } {
+    let t = gt_fill(shape,salt)?
+    let w = t.values_mut()
+    for i in 0..w.len() { w[i] = w[i]*k }
+    t
+}
+
+priv fn gt_split(mut t: GradTape, ps: ParamSet, five: Var, part: u64, rotate: bool) -> Var fails { TapeError } {
+    let s = t.slice(ps,five,2,part,part+1)?
+    let h = t.permute(ps,s,[0,2,3,1,4])?
+    if rotate { t.rotary(ps,h,32)? } else { h }
+}
+
+// The attention of a layer as it was composed from tape operations before it became one node.
+priv fn gt_composed_attention(mut t: GradTape, ps: ParamSet, qkv: Var, rows: u64, time: u64, heads: u64) -> Var fails { TapeError, TensorError } {
+    let mask = Tensor.zeros([time,time])?
+    let mw = mask.values_mut()
+    for i in 0..time { for j in (i+1)..time { mw[i*time+j] = std.f32.NEG_INFINITY } }
+    let scale = Tensor.zeros([])?
+    scale.set([],1.0/std.f32.sqrt(32.0))
+    let mask_var = t.input(move mask)
+    let scale_var = t.input(move scale)
+    let five = t.reshape(ps,qkv,[rows,time,3,heads,32])?
+    let q = gt_split(mut t,ps,five,0,true)?
+    let k = gt_split(mut t,ps,five,1,true)?
+    let v = gt_split(mut t,ps,five,2,false)?
+    let scores = t.matmul(ps,q,t.transpose(ps,k,3,4)?)?
+    let probs = t.softmax(ps,t.add(ps,t.mul(ps,scores,scale_var)?,mask_var)?)?
+    t.reshape(ps,t.permute(ps,t.matmul(ps,probs,v)?,[0,3,1,2,4])?,[rows,time,heads*32])?
+}
+
+// A weighted sum of one node of the parameter in slot 0, plus the sum of squares of the parameter, so it is used twice.
+// kind 0: fused attention, 1: its composition, 2: fused GELU, 3: GradTape.gelu, 4: fused loss, 5: GradTape.cross_entropy.
+priv fn gt_node_run(mut ps: ParamSet, grad: bool, kind: u64, rows: u64, time: u64, heads: u64) -> f32 fails { TapeError, TensorError } {
+    let t = GradTape.new(grad)
+    let x = t.param(ps,ParamId { at: 0 })?
+    let labels = [3u64,0,5,5,1,2]
+    let y = match kind {
+        0 => gpt_tape_attention(mut t,ps,x,rows,time,heads)?,
+        1 => gt_composed_attention(mut t,ps,x,rows,time,heads)?,
+        2 => gpt_tape_gelu(mut t,ps,x)?,
+        3 => t.gelu(ps,x)?,
+        4 => gpt_tape_loss(mut t,ps,x,labels)?,
+        _ => t.cross_entropy(ps,x,labels)?,
+    }
+    let axes = [0u64,1,2]
+    let weighted = if kind < 4 { t.sum(ps,t.mul(ps,y,t.input(gt_scaled(t.value(ps,y).layout().shape(),5,1.0)?))?,axes[0..t.value(ps,y).layout().rank],false)? } else { y }
+    let squares = t.sum(ps,t.mul(ps,x,x)?,axes[0..t.value(ps,x).layout().rank],false)?
+    let total = t.add(ps,weighted,t.mul(ps,squares,t.input(gt_nums([0.01],[])?))?)?
+    let v = t.value(ps,total).values()[0]
+    if grad { t.backward(mut ps,total)? }
+    v
+}
+
+// Both kinds from the same values: the loss and every gradient agree to `tol` of the largest gradient (a node adds its gradient after the others where the old rule added in place, so a rounding differs).
+priv fn gt_nodes_agree(shape: [u64], k: f32, a: u64, b: u64, rows: u64, time: u64, heads: u64, tol: f32) -> bool fails { TapeError, TensorError } {
+    let p = ParamSet.new()
+    let q = ParamSet.new()
+    let ia = p.add(gt_scaled(shape,3,k)?)?
+    let ib = q.add(gt_scaled(shape,3,k)?)?
+    let va = gt_node_run(mut p,true,a,rows,time,heads)?
+    let vb = gt_node_run(mut q,true,b,rows,time,heads)?
+    let big: f32 = 0.0
+    for g in q.grad(ib).values() { big = std.f32.max(big,std.f32.abs(g)) }
+    big > 0.05 && gt_near(va,vb,tol*(1.0+std.f32.abs(vb))) && gt_maxdiff(p.grad(ia).values(),q.grad(ib).values()) <= tol*big
+}
+
+test "the fused attention node equals the composition it replaced, in loss and gradient, and passes GradCheck" {
+    // Two rows, five tokens, two heads; one token alone; a context that is not a multiple of anything.
+    assert gt_nodes_agree([2,5,192],0.5,0,1,2,5,2,0.000002)?
+    assert gt_nodes_agree([1,1,96],0.5,0,1,1,1,1,0.000002)?
+    assert gt_nodes_agree([3,9,96],0.5,0,1,3,9,1,0.000002)?
+    let ps = ParamSet.new()
+    let _ = ps.add(gt_scaled([1,3,96],4,0.4)?)?
+    let r = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => gt_node_run(mut p,g,0,1,3,1) ?? std.f32.NAN })
+    assert r.ok() && r.checked == 288
+}
+
+test "the fused GELU and loss nodes equal the operations they replaced and pass GradCheck" {
+    assert gt_nodes_agree([2,3,4],1.0,2,3,0,0,0,0.000001)?
+    assert gt_nodes_agree([6,7],1.0,4,5,0,0,0,0.000001)?
+    let ps = ParamSet.new()
+    let _ = ps.add(gt_scaled([2,3,4],2,1.0)?)?
+    let r = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => gt_node_run(mut p,g,2,0,0,0) ?? std.f32.NAN })
+    assert r.ok() && r.checked == 24
+    let qs = ParamSet.new()
+    let _ = qs.add(gt_scaled([6,7],2,1.0)?)?
+    let s = (GradCheck {}).run(mut qs,{ (mut p: ParamSet, g: bool) -> f32 => gt_node_run(mut p,g,4,0,0,0) ?? std.f32.NAN })
+    assert s.ok() && s.checked == 42
+}

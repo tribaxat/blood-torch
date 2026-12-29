@@ -21,15 +21,26 @@ built.1.zero_grad()
 | Step | Calls |
 | --- | --- |
 | Embedding | `Embedding.forward`, reshaped to `[rows, time, width]` |
-| Attention input | `LayerNorm` `ln1`, `Linear` `qkv` to `[.., 3*width]`, reshaped to `[rows, time, 3, heads, 32]` |
-| Heads | `slice` and `permute` to `[rows, 1, heads, time, 32]` for q, k and v. Heads are 32 channels wide, as in `GPT.forward`. |
-| Rotary | `rotary(q, 32)` and `rotary(k, 32)`. Not v. |
-| Scores | `matmul(q, transpose(k))`, `mul` by the constant `1/sqrt(32)`, `add` of a `[time, time]` constant that is `-inf` above the diagonal (causal mask) |
-| Mixing | `softmax` over the last axis, `matmul` with v, `permute` and `reshape` back, `Linear` `out` |
+| Attention input | `LayerNorm` `ln1`, `Linear` `qkv` to `[rows, time, 3*width]`: q, k and v of every head side by side, heads 32 channels wide, as in `GPT.forward` |
+| Attention | One node of `gpt_tape.blood` for the whole step from `qkv` to the merged heads: rotary on q and k (not v), scores `q.k/sqrt(32)` of each head, causal softmax, weighted sum of v. See [the fused nodes](#the-fused-nodes). |
 | Residuals | `add` of the input to the attention output, and again to the MLP output |
-| MLP | `LayerNorm` `ln2`, `Linear` `up` to `4*width`, `gelu` (the exact erf form), `Linear` `down` |
+| MLP | `LayerNorm` `ln2`, `Linear` `up` to `4*width`, GELU (the exact erf form, one fused node), `Linear` `down` |
 
 After the last layer: `LayerNorm` `ln_f`, then `matmul` with the transpose of the embedding table. **The head is the embedding table**: one `ParamId` used by `t.param` twice, so its gradient is the sum of the embedding use and the head use, and the set counts it once. There is no head bias, no learned position table and no memory.
+
+## The fused nodes
+
+Three steps are one tape node each, recorded with `GradTape.custom` (a public call, so an external project could write them too; the functions are file-private in `gpt_tape.blood`). Each has its own backward rule that adds into the gradient, and each is covered by `GradCheck` and by a comparison with the composition it replaced (`gpt_tape_tests.blood`). The model matches the specialized trainer under the bounds below as before.
+
+| Node | Replaces | What it keeps for backward |
+| --- | --- | --- |
+| Attention of a layer | `reshape`, three `slice` and `permute`, two `rotary`, `transpose`, `matmul`, `mul`, `add` of a mask, `softmax`, `matmul`, `permute`, `reshape` (about 15 nodes and copies) | The copy of `qkv` with q and k rotated, and the probabilities of each head as the lower triangle only |
+| GELU | `GradTape.gelu`, whose backward computed the erf and the exponential again | The slope of every element, as the specialized trainer does |
+| Loss | `GradTape.cross_entropy`, whose backward computed the exponentials again | `exp(x-peak)` of every logit and `1/sum` of every row, the labels as f32 |
+
+The attention node visits only the pairs of a token and the tokens up to it. Per query it takes the scores in the order of the old matrix product, scales them, subtracts the peak, sums the exponentials in f64 and scales the probabilities once, so the forward values are the same bits as the composition gave (a masked entry was exactly 0 and added nothing). Backward computes `dp = g.v`, `ds = p*(dp - sum(p*dp))*scale` with that sum in f64, `dq += ds*k`, `dk += ds*q`, `dv += p*g`, then turns q and k back. It sums in another order than the composition, so a gradient differs by a rounding and the tests compare them to `2e-6` of the largest gradient. A tape that does not record keeps none of it.
+
+`softmax` and `rotary` stay public tape operations with their tests, but the composed GPT no longer calls them.
 
 ## Parameter names and the flat vector
 
@@ -64,7 +75,7 @@ Two operations were missing. Each is one node with its own backward rule, in [`a
 | `t.softmax(ps, x)` | `exp(x-peak)/sum(exp(x-peak))` over the last axis, `peak` the row maximum, the sum in f64. A `-inf` entry is exactly 0 and costs no exponential. A row of only `-inf`, or any NaN, gives NaN. | `dx = y*(g - sum(g*y))` from the node's own value `y`, nothing recomputed. A masked entry gets 0, not NaN. |
 | `t.rotary(ps, x, head)` | `x` is `[.., time, channels]`, `head` an even divisor of `channels`. Each adjacent pair `(2j, 2j+1)` inside a group of `head` channels turns by `time_index / 10000^(j/(head/2))`: `a' = a*cos - b*sin`, `b' = a*sin + b*cos`. The angles are computed in f32 as `attention.blood` computes them. | The inverse rotation, the transpose of the forward one. |
 
-**Why they are nodes and not compositions.** Softmax from `max`, `sub`, `exp`, `sum` and `div` has no `exp` node, and a composition that stores `exp` and the sum keeps three full-size intermediates per attention matrix instead of one, and does not keep the order of operations that makes a shift of 1e4 harmless. Rotary as a batched matrix product with a per-position `[32, 32]` rotation does 32 times the arithmetic for the same result, and as slices, products and sums it needs a pair-swap that has no operation here. A fused causal attention operation was not added: the mask is a constant added before the softmax.
+**Why they are nodes and not compositions.** Softmax from `max`, `sub`, `exp`, `sum` and `div` has no `exp` node, and a composition that stores `exp` and the sum keeps three full-size intermediates per attention matrix instead of one, and does not keep the order of operations that makes a shift of 1e4 harmless. Rotary as a batched matrix product with a per-position `[32, 32]` rotation does 32 times the arithmetic for the same result, and as slices, products and sums it needs a pair-swap that has no operation here. The composed GPT uses neither: its attention is [one fused node](#the-fused-nodes).
 
 Refusals, before any allocation and with the tape unchanged: `softmax` of a scalar is `Rank { rank: 0 }`, of an empty last axis `Length { expected: 1, actual: 0 }`; `rotary` of fewer than two axes is `Rank`, of a `head` that is zero, odd or does not divide the channels `Length { expected: head, actual: channels }`; an unknown `Var` is `UnknownVar`.
 
@@ -120,22 +131,20 @@ pwsh -NoProfile -File verify/tensor.ps1
 .tools\bin\blood.exe test -k composed           # after the session setup in docs/stack.md
 ```
 
-`gpt_tape_tests.blood` covers: hand values, `-inf` handling, a shift of 1e4, refusals and `GradCheck` of `softmax` and of `rotary` (two head widths); the flat to named and named to flat maps and their refusals; the whole model against the specialized trainer for logits, loss, every gradient, both moments and the weights after an update, in four shapes (two layers and one head with several rows, two heads and three rows, a context of 2, a context of 1), a context of 128 and an update without clipping; four synchronized updates; four free-running updates; the same gradients through `Optimizer` and `AdamW` bit for bit; a future token changing no earlier logit in any row, with a row alone equal to the same row in a batch and the inference tape equal to the recording one; tied accumulation against a model with a separate head entry; `to_tensor` over permuted, sliced, stretched, scalar and empty views; and the gradient of a matrix shared by a batch.
+`gpt_tape_tests.blood` covers: the fused attention, GELU and loss nodes against the compositions they replaced, in value and gradient, and under `GradCheck`; hand values, `-inf` handling, a shift of 1e4, refusals and `GradCheck` of `softmax` and of `rotary` (two head widths); the flat to named and named to flat maps and their refusals; the whole model against the specialized trainer for logits, loss, every gradient, both moments and the weights after an update, in four shapes (two layers and one head with several rows, two heads and three rows, a context of 2, a context of 1), a context of 128 and an update without clipping; four synchronized updates; four free-running updates; the same gradients through `Optimizer` and `AdamW` bit for bit; a future token changing no earlier logit in any row, with a row alone equal to the same row in a batch and the inference tape equal to the recording one; tied accumulation against a model with a separate head entry; `to_tensor` over permuted, sliced, stretched, scalar and empty views; and the gradient of a matrix shared by a batch.
 
 ## Measuring
 
-[`verify/gpt-benchmark.ps1`](../verify/gpt-benchmark.ps1) times one update of both trainers on one thread, the same weights, ids and targets, with two warm-up windows and five sample windows per case, the order within a window pair alternating. Before any timing it compares the first update and stops if the loss differs by more than 1e-5, any gradient by more than 1e-4 of the largest gradient of the same named parameter (the bound of the tests), or the weights differ by as much as the largest weight (a coarse sanity check only; the tests hold the weight bound). It records input hashes, source hashes, raw windows, bytes and calls requested from the heap by one warm update, and the peak resident size of one process per trainer. It is not run in CI. One run on a quiet machine is recorded in [benchmarks/composable-gpt](../benchmarks/composable-gpt/README.md): the composed update took 1.40 to 1.60 times as long as the specialized one, more at longer contexts.
+[`verify/gpt-benchmark.ps1`](../verify/gpt-benchmark.ps1) times one update of both trainers on one thread, the same weights, ids and targets, with two warm-up windows and five sample windows per case, the order within a window pair alternating. Before any timing it compares the first update and stops if the loss differs by more than 1e-5, any gradient by more than 1e-4 of the largest gradient of the same named parameter (the bound of the tests), or the weights differ by as much as the largest weight (a coarse sanity check only; the tests hold the weight bound). It records input hashes, source hashes, raw windows, bytes and calls requested from the heap by one warm update, and the peak resident size of one process per trainer. It is not run in CI. One run on a quiet machine is recorded in [benchmarks/composable-gpt](../benchmarks/composable-gpt/README.md): the composed update took 1.40 to 1.60 times as long as the specialized one, more at longer contexts. That run is of the model before the fused nodes above and has not been repeated with this protocol.
 
 ## Where the composed update is still slower or larger
 
-Read from timing the backward pass from each node, on a busy machine, so as order only.
+Read from timing each node of a recorded update, on a shared machine, so as order only.
 
-- **Attention is a full square.** The scores, the scale, the mask, the softmax and the product with v cover `time*time` entries per head and row where the specialized trainer covers the lower triangle. The cost grows with context, and a fused causal operation, or a blocked one for the long contexts, would remove it. Not added: it is a new operation with its own rule, not a small fix.
-- **Scale and mask are two more passes** over the score matrix, each with its own stored node. Folding the scale into `q` would change the rounding order against the reference.
-- **Matrix products.** `op_block` takes the dot path for a product against a transposed operand with one accumulator, which is bound by the latency of the fused multiply-add, and the axpy path reloads and stores the output row for every `p`. Register blocking would speed up every operator and both layers of backward. It changes the summation order of every product, so it is a change of its own.
-- **GELU backward** recomputes the erf and the exponential per element. The specialized trainer stores the slope. Storing it would mean a second value per node.
-- **Bias gradients** are a reduction over the rows through the f64 column path of `op_reduce`, one conversion and add per element.
-- **View nodes still copy.** A node owns its value, so each reshape, slice, permute and transpose of the block copies it. The block has about twelve per layer.
+- **Matrix products.** `op_block` takes the dot path for a product against a transposed operand with one accumulator, which is bound by the latency of the fused multiply-add, and the axpy path reloads and stores the output row for every `p`. Register blocking would speed up every operator and both layers of backward. It changes the summation order of every product, so it is a change of its own. Most of the update is spent in the projections now.
+- **Bias adds and gradients.** Every bias add is a node with its own output, and its gradient is a reduction over the rows through the f64 column path of `op_reduce`, one conversion and add per element.
+- **Fused nodes return a gradient.** A node made with `GradTape.custom` returns a new tensor that backward adds into the parent's buffer, one allocation and one pass more than a rule that adds in place.
+- **Attention is not blocked.** The kernel walks the keys of a query one by one over the whole context, as the specialized trainer does, so at long contexts it is bound by reads of k and v that no longer fit in cache.
 - **Layer norm** recomputes its statistics in f64 in the backward pass, as documented in [layers](layers.md).
 - **Parameter digests.** Every `t.param` reads the whole parameter once to record a digest, and `backward` reads it again. The tied table is read four times. This is small against the arithmetic here and grows with the parameter count.
-- **Peak size.** A tape keeps every forward value, so the composed update holds the activations of all layers at once, plus the score matrices of every layer (`rows*heads*time*time` floats each, four nodes per layer).
+- **Peak size.** A tape keeps every forward value, so the composed update holds the activations of all layers at once. Per layer that is a few copies of `[rows, time, width]` and `[rows, time, 4*width]` and the packed probabilities (`rows*heads*time*(time+1)/2` floats), no longer four full squares.

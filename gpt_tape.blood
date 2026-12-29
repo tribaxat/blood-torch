@@ -141,10 +141,218 @@ priv fn gpt_tape_parts(ps: ParamSet, grads: bool) -> Vec<Vec<f32>> {
 fn GptTape.values_flat(m: GptTape, ps: ParamSet) -> Vec<f32> fails { GptTapeError } { m.flat(gpt_tape_parts(ps,false))? }
 fn GptTape.grads_flat(m: GptTape, ps: ParamSet) -> Vec<f32> fails { GptTapeError } { m.flat(gpt_tape_parts(ps,true))? }
 
-priv fn gpt_tape_split(mut t: GradTape, ps: ParamSet, five: Var, part: u64, rotate: bool) -> Var fails { TapeError } {
-    let s = t.slice(ps,five,2,part,part+1)?
-    let h = t.permute(ps,s,[0,2,3,1,4])?
-    if rotate { t.rotary(ps,h,32)? } else { h }
+// Causal attention of one layer and the GELU of the MLP as one tape node each, with their own backward rules,
+// recorded with GradTape.custom (public, like everything in this file). The composition they replace
+// (slice, permute, rotary, matmul, mul, add, softmax, matmul, permute, reshape) made a node and a copy for every
+// step and covered the whole time*time square of scores four times over, where a token sees only the earlier ones.
+
+// Rotates the adjacent channel pairs of the q and k parts (the first 2*w channels) of rows of 3*w channels
+// by the angle of the position (row % time), as TapeOp.Rotary does with its table. The inverse is the transposed rotation.
+priv fn gpt_tape_rotate(mut x: [f32], rows: u64, time: u64, w: u64, table: [f32], inverse: bool) {
+    for r in 0..rows {
+        let p = (r%time)*32
+        for pair in 0..w {
+            let j = pair%16
+            let i = r*3*w+2*pair
+            let cs = table[p+j]
+            let sn = if inverse { -table[p+16+j] } else { table[p+16+j] }
+            let a = x[i]
+            let b = x[i+1]
+            x[i] = a*cs-b*sn
+            x[i+1] = a*sn+b*cs
+        }
+    }
+}
+
+// s is [rows, time, 3*width] (q, k, v of every head), x its copy with q and k rotated, p the probabilities
+// of each (row, head) as the lower triangle packed row after row, y the heads merged: [rows, time, width].
+// Per query the scores, the softmax (peak, f32 exponentials summed in f64) and the weighted values go in the
+// same order as the composition did, so the values are the same bits; the masked entries cost nothing.
+priv fn gpt_tape_attn_forward(s: [f32], mut x: [f32], mut p: [f32], mut y: [f32], rows: u64, time: u64, heads: u64) {
+    let w = heads*32
+    let tri = time*(time+1)/2
+    let scale = 1.0/std.f32.sqrt(32.0)
+    for i in 0..s.len() { x[i] = s[i] }
+    gpt_tape_rotate(mut x,rows*time,time,w,attn_angles(time,32),false)
+    for r in 0..rows {
+        for h in 0..heads {
+            for i in 0..time {
+                let q = (r*time+i)*3*w+h*32
+                let at = (r*heads+h)*tri+i*(i+1)/2
+                p[at] = dot(x,q,x,r*time*3*w+w+h*32,32)*scale
+                let peak = p[at]
+                for j in 1..(i+1) {
+                    p[at+j] = dot(x,q,x,(r*time+j)*3*w+w+h*32,32)*scale
+                    peak = std.f32.max(peak,p[at+j])
+                }
+                let sum: f64 = 0.0
+                for j in 0..(i+1) {
+                    p[at+j] = std.f32.exp(p[at+j]-peak)
+                    sum = sum+p[at+j].to_f64()
+                }
+                let inv = (1.0/sum).to_f32()
+                for j in 0..(i+1) {
+                    p[at+j] = p[at+j]*inv
+                    add_scaled(mut y,(r*time+i)*w+h*32,x,(r*time+j)*3*w+2*w+h*32,32,p[at+j])
+                }
+            }
+        }
+    }
+}
+
+// d (zeros on entry) receives the gradient of s from the gradient g of y, the rotated copy x and the probabilities p:
+// dp = g.v, ds = p*(dp - sum(p*dp, in f64))*scale, dq += ds*k, dk += ds*q, dv += p*g; then q and k are turned back.
+priv fn gpt_tape_attn_back(mut d: [f32], g: [f32], x: [f32], p: [f32], rows: u64, time: u64, heads: u64) {
+    let w = heads*32
+    let tri = time*(time+1)/2
+    let scale = 1.0/std.f32.sqrt(32.0)
+    let dp = zeros(time)
+    for r in 0..rows {
+        for h in 0..heads {
+            for i in 0..time {
+                let at = (r*heads+h)*tri+i*(i+1)/2
+                let go = (r*time+i)*w+h*32
+                let q = (r*time+i)*3*w+h*32
+                let dot_pdp: f64 = 0.0
+                for j in 0..(i+1) {
+                    let v = (r*time+j)*3*w+2*w+h*32
+                    dp[j] = dot(g,go,x,v,32)
+                    dot_pdp = dot_pdp+p[at+j].to_f64()*dp[j].to_f64()
+                    add_scaled(mut d,v,g,go,32,p[at+j])
+                }
+                let c = dot_pdp.to_f32()
+                for j in 0..(i+1) {
+                    let k = (r*time+j)*3*w+w+h*32
+                    let ds = p[at+j]*(dp[j]-c)*scale
+                    add_scaled(mut d,q,x,k,32,ds)
+                    add_scaled(mut d,k,x,q,32,ds)
+                }
+            }
+        }
+    }
+    gpt_tape_rotate(mut d,rows*time,time,w,attn_angles(time,32),true)
+}
+
+priv fn gpt_tape_attention_rule(b: CustomBack) -> Vec<Tensor> {
+    let l = b.inputs[0].layout()
+    let out = Vec.new<Tensor>()
+    try {
+        let d = Tensor.zeros(l.shape())?
+        gpt_tape_attn_back(mut d.values_mut(),b.grad.values(),b.saved[0].values(),b.saved[1].values(),l.dims[0],l.dims[1],l.dims[2]/96)
+        out.push(d)
+    } catch { _ => () }
+    out
+}
+
+// qkv is [rows, time, 3*heads*32]. Returns the merged heads [rows, time, heads*32]. What backward needs, the rotated
+// q and k and the probabilities, is kept only when the tape records.
+priv fn gpt_tape_attention(mut t: GradTape, ps: ParamSet, qkv: Var, rows: u64, time: u64, heads: u64) -> Var fails { TapeError } {
+    tape_check(t,ps,qkv)?
+    let w = heads*32
+    let rot = tape_zeros([rows,time,3*w])?
+    let probs = tape_zeros([rows*heads*(time*(time+1)/2)])?
+    let y = tape_zeros([rows,time,w])?
+    gpt_tape_attn_forward(tape_operand(t,ps,qkv).values(),mut rot.values_mut(),mut probs.values_mut(),mut y.values_mut(),rows,time,heads)
+    let saved = Vec.new<Tensor>()
+    if t.recording() { saved.push(move rot); saved.push(move probs) }
+    t.custom(ps,[qkv],move y,move saved,Devices.cpu_only(),gpt_tape_attention_rule)?
+}
+
+priv fn gpt_tape_gelu_rule(b: CustomBack) -> Vec<Tensor> {
+    let out = Vec.new<Tensor>()
+    try {
+        let d = Tensor.zeros(b.inputs[0].layout().shape())?
+        let o = d.values_mut()
+        let g = b.grad.values()
+        let slope = b.saved[0].values()
+        for i in 0..o.len() { o[i] = g[i]*slope[i] }
+        out.push(d)
+    } catch { _ => () }
+    out
+}
+
+// GELU of GradTape.gelu (the exact erf form) with its slope kept from the forward pass, where the node
+// recomputed the erf and the exponential in backward. The same expressions, so the same bits.
+priv fn gpt_tape_gelu(mut t: GradTape, ps: ParamSet, x: Var) -> Var fails { TapeError } {
+    tape_check(t,ps,x)?
+    let y = tape_zeros(tape_operand(t,ps,x).layout().shape())?
+    let slope = if t.recording() { tape_zeros(tape_operand(t,ps,x).layout().shape())? } else { tape_zeros([0])? }
+    let s = tape_operand(t,ps,x).values()
+    let o = y.values_mut()
+    if t.recording() {
+        let d = slope.values_mut()
+        for i in 0..o.len() {
+            let cdf = layers_phi(s[i])
+            o[i] = s[i]*cdf
+            d[i] = cdf+s[i]*0.3989422804*std.f32.exp(-0.5*s[i]*s[i])
+        }
+    } else {
+        for i in 0..o.len() { o[i] = s[i]*layers_phi(s[i]) }
+    }
+    let saved = Vec.new<Tensor>()
+    saved.push(move slope)
+    t.custom(ps,[x],move y,move saved,Devices.cpu_only(),gpt_tape_gelu_rule)?
+}
+
+// The cross-entropy of GradTape.cross_entropy with the exponentials kept from the forward pass (saved: exp(x-peak) of every
+// logit, 1/sum of every row, the labels as f32), where the node computed them again in backward. The same expressions, so the same bits.
+priv fn gpt_tape_loss_rule(b: CustomBack) -> Vec<Tensor> {
+    let out = Vec.new<Tensor>()
+    try {
+        let d = Tensor.zeros(b.inputs[0].layout().shape())?
+        let l = b.inputs[0].layout()
+        let c = l.dims[l.rank-1]
+        let e = b.saved[0].values()
+        let inv = b.saved[1].values()
+        let labels = b.saved[2].values()
+        let scale = b.grad.values()[0]/inv.len().to_f32()
+        let o = d.values_mut()
+        for r in 0..inv.len() {
+            let at = r*c
+            for j in 0..c { o[at+j] = scale*e[at+j]*inv[r] }
+            o[at+labels[r].to_u64()] = o[at+labels[r].to_u64()]-scale
+        }
+        out.push(d)
+    } catch { _ => () }
+    out
+}
+
+// Refusals as GradTape.cross_entropy: BadIndex or Length before anything is allocated.
+priv fn gpt_tape_loss(mut t: GradTape, ps: ParamSet, logits: Var, labels: [u64]) -> Var fails { TapeError } {
+    tape_check(t,ps,logits)?
+    let shape = layers_rows(tape_operand(t,ps,logits))?
+    if shape.0 == 0 { fail TapeError.Tensor { error: TensorError.Length { expected: 1, actual: 0 } } }
+    if labels.len() != shape.0 { fail TapeError.Tensor { error: TensorError.Length { expected: shape.0, actual: labels.len() } } }
+    for r in 0..shape.0 { if labels[r] >= shape.1 { fail TapeError.BadIndex { at: r, value: labels[r] } } }
+    let e = tape_zeros([shape.0,shape.1])?
+    let inv = tape_zeros([shape.0])?
+    let kept = tape_zeros([shape.0])?
+    let out = tape_zeros([])?
+    {
+        let x = tape_operand(t,ps,logits).values()
+        let w = e.values_mut()
+        let iv = inv.values_mut()
+        let lv = kept.values_mut()
+        let total: f64 = 0.0
+        for r in 0..shape.0 {
+            let at = r*shape.1
+            let peak = x[at]
+            for j in 0..shape.1 { peak = std.f32.max(peak,x[at+j]) }
+            let sum: f64 = 0.0
+            for j in 0..shape.1 {
+                w[at+j] = std.f32.exp(x[at+j]-peak)
+                sum = sum+w[at+j].to_f64()
+            }
+            iv[r] = (1.0/sum).to_f32()
+            lv[r] = labels[r].to_f32()
+            total = total+std.f64.ln(sum)-(x[at+labels[r]]-peak).to_f64()
+        }
+        let ow = out.values_mut()
+        ow[0] = (total/shape.0.to_f64()).to_f32()
+    }
+    let saved = Vec.new<Tensor>()
+    if t.recording() { saved.push(move e); saved.push(move inv); saved.push(move kept) }
+    t.custom(ps,[logits],move out,move saved,Devices.cpu_only(),gpt_tape_loss_rule)?
 }
 
 priv fn gpt_tape_wrap(e: TensorError) -> TapeError { TapeError.Tensor { error: e } }
@@ -165,27 +373,14 @@ priv fn gpt_tape_logits(m: GptTape, mut t: GradTape, ps: ParamSet, ids: [u64], t
     let rows = ids.len()/time
     let heads = w/32
     let first = m.wte.forward(mut t,ps,ids)?
-    let mask = try { Tensor.zeros([time,time])? } catch { e => fail gpt_tape_wrap(e) }
-    let mw = mask.values_mut()
-    for i in 0..time { for j in (i+1)..time { mw[i*time+j] = std.f32.NEG_INFINITY } }
-    let scale = try { Tensor.zeros([])? } catch { e => fail gpt_tape_wrap(e) }
-    scale.set([],1.0/std.f32.sqrt(32.0))
     let x = t.reshape(ps,first,[rows,time,w])?
-    let mask_var = t.input(move mask)
-    let scale_var = t.input(move scale)
     for i in 0..m.blocks.len() {
         let b = m.blocks[i]
         let n1 = b.ln1.forward(mut t,ps,x)?
-        let five = t.reshape(ps,b.qkv.forward(mut t,ps,n1)?,[rows,time,3,heads,32])?
-        let q = gpt_tape_split(mut t,ps,five,0,true)?
-        let k = gpt_tape_split(mut t,ps,five,1,true)?
-        let v = gpt_tape_split(mut t,ps,five,2,false)?
-        let scores = t.matmul(ps,q,t.transpose(ps,k,3,4)?)?
-        let probs = t.softmax(ps,t.add(ps,t.mul(ps,scores,scale_var)?,mask_var)?)?
-        let merged = t.reshape(ps,t.permute(ps,t.matmul(ps,probs,v)?,[0,3,1,2,4])?,[rows,time,w])?
+        let merged = gpt_tape_attention(mut t,ps,b.qkv.forward(mut t,ps,n1)?,rows,time,heads)?
         x = t.add(ps,x,b.out.forward(mut t,ps,merged)?)?
         let n2 = b.ln2.forward(mut t,ps,x)?
-        let hidden = t.gelu(ps,b.up.forward(mut t,ps,n2)?)?
+        let hidden = gpt_tape_gelu(mut t,ps,b.up.forward(mut t,ps,n2)?)?
         x = t.add(ps,x,b.down.forward(mut t,ps,hidden)?)?
     }
     let table = t.transpose(ps,t.param(ps,head)?,0,1)?
@@ -195,5 +390,5 @@ priv fn gpt_tape_logits(m: GptTape, mut t: GradTape, ps: ParamSet, ids: [u64], t
 // Mean cross-entropy over all rows*time targets, as GPT's cross_entropy.
 fn GptTape.loss(m: GptTape, mut t: GradTape, ps: ParamSet, ids: [u64], targets: [u64], time: u64) -> Var fails { TapeError } {
     let logits = m.forward(mut t,ps,ids,time)?
-    t.cross_entropy(ps,logits,targets)?
+    gpt_tape_loss(mut t,ps,logits,targets)?
 }
