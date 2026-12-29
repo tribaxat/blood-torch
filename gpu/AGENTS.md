@@ -1,6 +1,6 @@
 # CUDA guide
 
-Applies to `gpu/`. The root guide also applies.
+Applies to `gpu/`. Follow the [root guide](../AGENTS.md) and [verification guide](../verify/AGENTS.md).
 
 ## Build and check
 
@@ -26,4 +26,6 @@ The last two cover learned memory. Use `check-batch 8x320 4 128` for a custom sh
 - CUDA runs are not bit-exact because of floating-point atomic reductions. Compare with tolerances, not hashes.
 - The PTX target is sm_86, tested on one RTX 3090. Do not claim support for other hardware without a run.
 - If you change an allocation, check that the [memory plan](../docs/memory.md) still matches it.
+- For [CUDA tensors](../docs/cuda-tensors.md), run `pwsh -NoProfile -File verify/cuda-tensors.ps1` alone. Check the case count, failures and live bytes at close. The trainer checks exercise a different path.
+- Keep device limits, error timing, CPU parity and cache ownership documented with the change. Preserve exact comparisons wherever the test requires them.
 - Do not run checks while another training or benchmark job uses the GPU.

@@ -1,17 +1,18 @@
 # Project profile
 
-Facts that depend on the toolchain or layout. Agent guides point here instead of repeating them. Checked against revision `7da686b` on 28 December 2026.
+Toolchain and layout checked against `1fa3927` on 29 December 2026. See the [root guide](../AGENTS.md) for shared file and test conventions and the [setup record](ai-setup.md) for review workflows.
 
 ## Components
 
 | Path | Purpose | Notes |
 | --- | --- | --- |
-| Root `*.blood` | CPU library, model, optimizer, tokenizer and checkpoints. Tests are in `checks.blood` and the `*_tests.blood` files. | Package `bloodtorch` |
+| Root `*.blood` | CPU library, tensors, tape, model, optimizers, tokenizer and checkpoints. Tests are in `checks.blood`, `stories.blood` and `*_tests.blood`. | Package `bloodtorch` |
 | [cli](../cli/main.blood) | Command-line trainer | Package `btcli`, imports the root package |
 | [gpu](../gpu/main.blood) | CUDA graph, PTX generation, cuBLAS bindings and standalone trainer | Built from staged copies in `runs/gpu-build` |
 | [runtime](../runtime/README.md) | JSON-lines training workers for CPU and CUDA | Built from staged copies in `runs/worker-cpu` and `runs/worker-cuda` |
 | [examples/one-step](../examples/one-step/main.blood) | Smallest library consumer | Built and run by `build.ps1` |
 | [examples/tensor](../examples/tensor/main.blood) | Tensor storage consumer | Built and run by `build.ps1` |
+| [Independent examples](../examples/AGENTS.md) | Classifier, composable GPT and custom layer | Checked from separate packages by scripts in `verify/` |
 | `verify/` | Checks, benchmarks and optional PyTorch comparisons | PowerShell 7, with Python and C++ references |
 | [benchmarks](../benchmarks/v0.3.1/README.md) | Recorded measurements | Evidence, not generated output |
 
@@ -46,14 +47,15 @@ To run matching tests only, set the compiler paths once per session. `build.ps1`
 $env:Path = "$PWD\.tools\llvm\bin;$env:Path"
 $env:BLOOD_CC = "$PWD\.tools\llvm\bin\clang-23.exe"
 $env:LIB = "$msvc\lib\x64;$sdk\ucrt\x64;$sdk\um\x64;$env:LIB"
-.tools\bin\blood.exe test -k <text>
+$env:BLOOD_NO_VERDICT_CACHE = '1'
+.tools\bin\blood.exe test -k translation
 ```
 
-Use `.tools\bin\blood.exe test --list` for the names. A filter that matches nothing exits with code 2. The `--engine vm` option needs no compiler but stops without a verdict on the heavier tests.
+Replace `translation` with a substring of a test name from `.tools\bin\blood.exe test --list`. A filter that matches nothing exits with code 2. The `--engine vm` option needs no compiler but stops without a verdict on the heavier tests.
 
 Test results are cached. Set `$env:BLOOD_NO_VERDICT_CACHE = '1'` for a fresh run.
 
-No single local command matches CI. `build.ps1` covers its library step. The full list of CPU checks is in the [workflow](../.github/workflows/cpu.yml). CUDA is never tested in CI.
+No single local command matches CI. `build.ps1` covers its library step. Select additional checks from the [coverage map](test-coverage.md) and [verification guide](../verify/AGENTS.md). The full list of CPU checks is in the [workflow](../.github/workflows/cpu.yml). CUDA is never tested in CI.
 
 ## Contracts
 
@@ -76,5 +78,5 @@ GitHub, with one workflow on Windows for every push and pull request. Tags start
 
 ## Unknown
 
-- Whether agents other than Claude Code load the guides. Nobody has tested one.
+- Guide and skill discovery in clients outside the [tested Codex setup](ai-setup.md).
 - Whether any platform other than Windows x64 works. None has been tested.

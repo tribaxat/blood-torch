@@ -1,10 +1,8 @@
 # AI setup record
 
-AI setup playbook v4 · 28 December 2026 · base `7da686b` · [approved plan](ai-setup-plan.md)
+Owner: tribaxat. The 29 December 2026 update builds on `1fa3927`. The owner chose Codex project skills and shared `AGENTS.md` files. The [original setup plan](ai-setup-plan.md) records the earlier scope.
 
 ## Parts in use
-
-Owner of every part: tribaxat.
 
 | File | Reason |
 | --- | --- |
@@ -13,13 +11,40 @@ Owner of every part: tribaxat.
 | [runtime](../runtime/AGENTS.md) | Two backends share one protocol and its replay guarantees |
 | [verify](../verify/AGENTS.md) | Many scripts with different hardware needs and CI coverage |
 | [benchmarks](../benchmarks/AGENTS.md) | Recorded evidence must not be rewritten |
+| [examples](../examples/AGENTS.md) | Workspace builds and independent packages need different checks |
 | [Project profile](stack.md) and [index](README.md) | One place for facts and navigation |
 
-## Decisions
+## Project skills
+
+Use the skills from the checkout under review. Each skill lives in its own directory under `.agents/skills/` and inherits the [root rules](../AGENTS.md). The skills introduce no new commands, data contracts or permissions for those directories.
+
+| Skill | Use it for |
+| --- | --- |
+| [$bloodtorch-setup-review](../.agents/skills/bloodtorch-setup-review/SKILL.md) | Independent checks of instructions, layout and verification policy against the approved baseline |
+| [$bloodtorch-code-review](../.agents/skills/bloodtorch-code-review/SKILL.md) | Independent checks of code, builds and tests against expected behavior and a counterexample |
+| [$bloodtorch-docs](../.agents/skills/bloodtorch-docs/SKILL.md) | Every change, including the reason when the existing documentation remains accurate |
+
+Use both reviews for overlapping changes. Record the location, impact and evidence for each finding. The implementer fixes issues and reruns affected checks. No client-specific instruction file, hooks, agent evaluations, CI changes or new dependencies are part of this update.
+
+## How to verify
+
+1. Follow the root links to the examples guide, its parent and the three skills. Follow the [translation example](test-coverage.md#library) to its tests and worker check.
+2. In the [compiler environment](stack.md#commands), disable the verdict cache and run `.tools\bin\blood.exe test --list` and `.tools\bin\blood.exe test -k translation`. Check the names and the number executed. Run `build.ps1`, the matching [verification scripts](../verify/AGENTS.md) and `verify/candidate.ps1` on committed HEAD.
+3. On 29 December 2026, Codex CLI 0.180.0 listed the three skills and included the root guide once in `codex debug prompt-input` from the checkout root, `examples/gpt`, `runtime/cpu`, `gpu`, `verify` and `benchmarks`. Each nested check included its scoped guide. Check locally after client upgrades. Keep the full prompt private. Automatic selection and other clients remain unverified.
+
+## Setup checks, 29 December 2026
+
+On Windows x64 with Blood 0.0.25, the focused translation run executed both tests and the full build passed 206 tests with cached verdicts disabled. Worker replay, adapters, inspection, snapshot writers, local examples, classifier, custom layer and archived baseline checks passed. Independent review caught a PowerShell placeholder and an inaccurate link label. The guide now uses the runnable translation filter and labels the verification guide directly.
+
+## Original setup, 28 December 2026
+
+The sections below describe the initial setup based on `7da686b`.
+
+### Decisions
 
 Guidance is written in `AGENTS.md` only. The owner left out `CLAUDE.md`, role agents, hooks, secrets setup and evaluations. The repository has no Claude hooks or custom Git hooks. Its only automation is the [CPU workflow](../.github/workflows/cpu.yml).
 
-## Results
+### Results
 
 Tested on Windows 11 with Blood 0.0.25.
 
@@ -30,7 +55,7 @@ Tested on Windows 11 with Blood 0.0.25.
 
 The pull request lists the checks run on the final commit.
 
-## Not verified
+### Not verified at the time
 
 - Which guides a fresh Claude Code session loads, in the root and in each subdirectory. Installed version: 2.1.358.
 - Whether a session in `runs/wt-issue-*` loads the root guide twice.

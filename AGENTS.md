@@ -1,7 +1,15 @@
 # BloodTorch agent guide
 
 Owner: tribaxat. BloodTorch trains GPTs in Blood on CPU or CUDA, as a library, a command-line trainer and JSON-lines workers.
-Work from the repository root. Before editing in `gpu/`, `runtime/`, `verify/` or `benchmarks/`, read the `AGENTS.md` in that directory.
+Work from the active checkout root. Before editing a directory, read its local guide.
+
+| Scope | Local rules |
+| --- | --- |
+| [GPU](gpu/AGENTS.md) | CUDA builds, CPU comparisons and hardware limits |
+| [Workers](runtime/AGENTS.md) | Session state, replay and snapshots |
+| [Verification](verify/AGENTS.md) | Which checks to run locally and in CI |
+| [Benchmarks](benchmarks/AGENTS.md) | Measurement protocols and immutable evidence |
+| [Examples](examples/AGENTS.md) | Workspace members and independent consumers |
 
 ## Commands
 
@@ -12,12 +20,30 @@ Run in PowerShell 7.
 | Install the pinned tools once | `pwsh -NoProfile -File bootstrap.ps1` |
 | Quick type check of library, CLI and example | `pwsh -NoProfile -File build.ps1 -CheckOnly` |
 | Tests, CLI build and example run | `pwsh -NoProfile -File build.ps1` |
-| Matching tests only | `.tools\bin\blood.exe test -k <text>` after the [session setup](docs/stack.md#commands) |
+| Matching tests, for example translation | `.tools\bin\blood.exe test -k translation` after the [session setup](docs/stack.md#commands) |
 | CPU worker, needed by most checks in `verify/` | `pwsh -NoProfile -File runtime/build.ps1` |
 
 - Set `$env:BLOOD_NO_VERDICT_CACHE = '1'` when you need fresh results. Test verdicts are cached.
 - `build.ps1` is only part of CI. Pick further checks from `verify/AGENTS.md` for the behavior you changed.
 - CI has no GPU. Say so when a CUDA change was not checked locally.
+
+## Files and tests
+
+- Use descriptive lowercase names with underscores for multiword Blood modules. Keep CPU library modules at the root in `namespace bloodtorch`. Extend the nearest suite or add `<area>_tests.blood` beside the source. Existing tests in `checks.blood` and `stories.blood` are also discovered.
+- Name each `test "…"` for an observable behavior. Check a valid case and a counterexample. After the [session setup](docs/stack.md#commands), confirm discovery with `.tools\bin\blood.exe test --list` and check the focused run actually executed the intended tests.
+- Put end-to-end checks in `verify/<area>.ps1`. Update the [coverage map](docs/test-coverage.md) and [verification guide](verify/AGENTS.md) with their prerequisites. Run the applicable checks after each change and resolve failures before continuing.
+
+Check every new directory for distinct commands, test conventions, ownership boundaries, data contracts, or local constraints. When any apply, add an AGENTS.md in the same change. Describe only local differences, link to the nearest parent guide and relevant documentation, and give a concrete check. Link the new guide from its parent. Otherwise inherit the parent guidance. Repair links in both directions when moving or removing directories.
+
+## Reviews and documentation
+
+Use these [project skills](docs/ai-setup.md) from the active checkout. The linked instructions also work as checklists.
+
+- [Setup review](.agents/skills/bloodtorch-setup-review/SKILL.md) for instructions, skills, file conventions or verification policy.
+- [Code review](.agents/skills/bloodtorch-code-review/SKILL.md) for implementations, build scripts and tests.
+- [Documentation](.agents/skills/bloodtorch-docs/SKILL.md) for every change. Update affected guides, commands, examples and contracts in the same change or explain why they remain accurate.
+
+Review independently of the implementation. Apply both reviews when scopes overlap. Report findings with location, impact and evidence. Fix them and repeat affected checks.
 
 ## Working agreements
 

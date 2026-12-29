@@ -1,6 +1,6 @@
 # Verification guide
 
-Applies to `verify/`. The root guide also applies. Build the CLI and CPU worker first. Most scripts need PowerShell 7.4 and write to a new folder in `runs/`.
+Applies to `verify/`. Follow the [root guide](../AGENTS.md). Build the CLI and CPU worker first. Most scripts need PowerShell 7.4 and write to a new folder in `runs/`.
 
 ## Pick a check
 
@@ -48,7 +48,9 @@ CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseli
 
 ## Rules
 
-- Run timing scripts alone on an idle machine. Do not combine them with builds or other checks.
+- Run timing scripts alone, with no concurrent builds or checks. Follow the [benchmark guide](../benchmarks/AGENTS.md) for driver refusals.
+- Select checks by affected behavior, including callers of shared helpers. Document changes to inputs, expected failures and supported flags in the [coverage map](../docs/test-coverage.md) and applicable protocol.
+- Exercise a rejection with a single invalid input and a valid control. Verify the specific error, exit status and any required unchanged state. A crash cannot establish a typed refusal.
 - Python and C++ files here are optional references. No required check may depend on them.
 - A script must fail on a missing reply, a wrong reply count or a nonzero exit code. Check `$LASTEXITCODE` after native commands.
 - Use synthetic input and a unique output path. Never write into `benchmarks/` from a check.

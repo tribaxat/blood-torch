@@ -47,11 +47,14 @@ it already owns the behavior. The last column names extra scripts under `verify/
 | adapter, translation | Rank-four and recall gradients, target-only writes, history reset, BTA1 round trip and malformed data | training_tests, translation_tests | adapters.ps1 |
 | concordance, inspect | Suffix backoff, local repetition, row isolation, index checksum and context truncation | concordance_tests, training_tests | inspection.ps1 |
 
-For example, changing `Translation.apply` requires the translation filter above.
-It checks two target IDs against hand-computed logits across two independent
-rows. The BTA1 test rejects duplicate IDs and truncated weights. Follow with
-`verify/adapters.ps1` to catch mistakes in the worker integration. The
-[worker guide](../runtime/README.md) describes the on-disk readouts.
+For example, when editing [Translation.apply](../translation.blood), extend
+[translation_tests.blood](../translation_tests.blood) using the [root conventions](../AGENTS.md#files-and-tests).
+The translation filter above selects two tests at `1fa3927`. One checks two
+target IDs against hand-computed logits, verifies all other logits stay unchanged
+and catches history leaking into the next row. The other rejects malformed BTA1
+files, including duplicate IDs and truncated weights. Follow with
+[adapters.ps1](../verify/adapters.ps1) to catch mistakes in worker integration.
+Keep the [readout description](../runtime/README.md#files-and-recovery) current.
 
 ## Executables and workers
 
@@ -107,6 +110,14 @@ A missing reply or failed process in a successful session fails the check.
   complete run. Smoke results establish script functionality only.
 
 ## Verification record
+
+The combined tree at `1fa3927` passed 206 Blood tests, 73 compatibility rows,
+188 CUDA tensor cases on one RTX 3090 and all 30 legacy checkpoint comparisons.
+The integrated inspection check covers averaged ablation, folded projection
+exports and unchanged CPU replay. [CPU CI](https://github.com/tribaxat/blood-torch/actions/runs/52536189074)
+also passed on that revision. CUDA checks ran locally.
+
+### Earlier coverage assessment
 
 Checked 29 December 2026 on Windows x64 against `1c0a091` and the added tests.
 These results apply to this revision and one RTX 3090. Record new results
