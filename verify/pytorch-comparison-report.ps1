@@ -11,18 +11,22 @@
 param([Parameter(Mandatory)][string]$Run)
 $ErrorActionPreference = 'Stop'
 $dir = (Resolve-Path -LiteralPath $Run).Path
-foreach ($f in 'windows.csv','environment.json') { if (!(Test-Path "$dir/$f")) { throw "$f is missing in $dir" } }
+. "$PSScriptRoot/pytorch-comparison-plan.ps1"
 $meta = (Get-Content -Raw "$dir/environment.json" | ConvertFrom-Json).meta
-$windows = @(Import-Csv "$dir/windows.csv" | Where-Object { $_.phase -eq 'sample' })
-$unavailable = @(if (Test-Path "$dir/unavailable.csv") { Import-Csv "$dir/unavailable.csv" })
-if (!$windows.Count) { throw 'No sample windows' }
+if ($meta.protocol_version -ne 3) { throw 'Use the historical reporter for this run. Expected protocol version 3.' }
+$allWindows = @(Import-Csv "$dir/windows.csv")
+$checks = @(Import-Csv "$dir/checks.csv")
+$unavailable = @(Import-Csv "$dir/unavailable.csv")
+$activity = @(Import-Csv "$dir/gpu-activity.csv")
+Assert-ComparisonPlan $meta $checks $unavailable $allWindows $activity
+$windows = @($allWindows | Where-Object phase -eq 'sample')
 
 function Get-Stat($rows) {
     $x = @($rows | ForEach-Object { [double]$_.ns_per_call } | Sort-Object)
     if (!$x.Count) { return $null }
     $mid = [int][math]::Floor($x.Count/2)
     $median = if ($x.Count % 2) { $x[$mid] } else { ($x[$mid-1]+$x[$mid])/2 }
-    [pscustomobject]@{ median = $median; min = $x[0]; max = $x[-1]; n = $x.Count }
+    [pscustomobject]@{ median = $median; min = $x[0]; max = $x[-1]; n = $x.Count; spread = Get-RoundSpread $rows }
 }
 function Get-Verdict($b, $t) {
     $ratio = $b.median/$t.median
@@ -38,25 +42,30 @@ foreach ($g in $groups) {
     $case = $g.Group[0].case; $config = $g.Group[0].config
     $blood = @($g.Group | Where-Object side -eq 'bloodtorch' | ForEach-Object variant | Sort-Object -Unique)
     $torch = @($g.Group | Where-Object side -eq 'pytorch' | ForEach-Object variant | Sort-Object -Unique)
-    $missing = @($unavailable | Where-Object { $_.case -eq $case -and $_.config -eq $config } | ForEach-Object variant | Sort-Object -Unique)
-    $wanted = if ($case -like 'gpt_*') { 'eager','compiled' } elseif ($case -match '^cuda_.*_(forward|backward)$') { 'library','compiled' } else { 'library' }
+    $wanted = ($meta.plan | Where-Object { $_.case -eq $case -and $_.config -eq $config }).pytorch
     foreach ($bv in $blood) {
+        $b = Get-Stat ($g.Group | Where-Object { $_.side -eq 'bloodtorch' -and $_.variant -eq $bv })
         foreach ($tv in $wanted) {
             $row = [ordered]@{ case = $case; threads = $config; bloodtorch = $bv; pytorch = $tv; bloodtorch_median_ns = ''; pytorch_median_ns = ''
-                bloodtorch_min_ns = ''; bloodtorch_max_ns = ''; pytorch_min_ns = ''; pytorch_max_ns = ''; ratio = ''; windows = ''; verdict = ''; note = '' }
+                bloodtorch_min_ns = ''; bloodtorch_max_ns = ''; pytorch_min_ns = ''; pytorch_max_ns = ''; ratio = ''; windows = ''; verdict = ''; note = ''
+                bloodtorch_round_spread = $b.spread; pytorch_round_spread = '' }
             if ($tv -notin $torch) {
                 $reason = @($unavailable | Where-Object { $_.case -eq $case -and $_.config -eq $config -and $_.variant -eq $tv } | ForEach-Object reason | Select-Object -First 1)
                 $row.verdict = 'unavailable'; $row.note = if ($reason) { $reason[0] } else { 'no windows' }
             } else {
-                $b = Get-Stat ($g.Group | Where-Object { $_.side -eq 'bloodtorch' -and $_.variant -eq $bv })
                 $t = Get-Stat ($g.Group | Where-Object { $_.side -eq 'pytorch' -and $_.variant -eq $tv })
+                $row.pytorch_round_spread = $t.spread
                 $v = Get-Verdict $b $t
                 $row.bloodtorch_median_ns = [math]::Round($b.median,1); $row.pytorch_median_ns = [math]::Round($t.median,1)
                 $row.bloodtorch_min_ns = [math]::Round($b.min,1); $row.bloodtorch_max_ns = [math]::Round($b.max,1)
                 $row.pytorch_min_ns = [math]::Round($t.min,1); $row.pytorch_max_ns = [math]::Round($t.max,1)
                 $row.ratio = [math]::Round($v.ratio,3); $row.windows = "$($b.n)/$($t.n)"; $row.verdict = $v.verdict; $row.note = $v.note
-                if ($bv -eq 'into') { $row.note = (@($row.note,'result allocated outside the window') | Where-Object { $_ }) -join '; ' }
             }
+            $notes = @($row.note)
+            if ($bv -eq 'into') { $notes += 'result allocated outside the window' }
+            $notes += Get-SpreadNote 'BloodTorch' $b.spread
+            if ($tv -in $torch) { $notes += Get-SpreadNote 'PyTorch' $t.spread }
+            $row.note = ($notes | Where-Object { $_ }) -join '; '
             $rows += [pscustomobject]$row
         }
     }
@@ -77,7 +86,9 @@ if (!$meta.smoke -and $meta.rounds -ne 3) { $off += "rounds $($meta.rounds) inst
 if (!$meta.smoke -and ($meta.warmup_windows -ne 2 -or $meta.sample_windows -ne 5)) { $off += "windows $($meta.warmup_windows) and $($meta.sample_windows) instead of 2 and 5" }
 if ($meta.dirty) { $off += 'the checkout had uncommitted changes' }
 if ($off) { $md.Add("**DEVIATES FROM THE PROTOCOL: $($off -join '; '). Not a protocol run.**"); $md.Add('') }
-$md.Add("Protocol version $(if ($meta.protocol_version) { $meta.protocol_version } else { 1 })."); $md.Add('')
+$md.Add('Protocol version 3. Notes flag a largest-to-smallest round median ratio above 1.6 on either side. All windows remain in the record.')
+if ($meta.cuda) { $md.Add("GPU activity during timed processes is in gpu-activity.csv ($($activity.Count) samples).") }
+$md.Add('')
 $md.Add("BloodTorch $($meta.bloodtorch_version) at revision ``$($meta.revision)`` (clean checkout: $(-not $meta.dirty)), Blood ``$($meta.blood)``, PyTorch ``$($meta.torch)`` with CUDA $($meta.torch_cuda), Python $($meta.python).")
 $md.Add("$($meta.cpu), $($meta.physical_cores) cores and $($meta.logical_cores) logical, PyTorch default threads $($meta.torch_default_threads). GPU: $($meta.gpu). Rounds: $($meta.rounds), windows per round: $($meta.warmup_windows) warmup and $($meta.sample_windows) sample.")
 $md.Add('')

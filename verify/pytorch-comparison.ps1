@@ -120,21 +120,8 @@ $fixtures = Get-ChildItem "$dir/fixtures" -File | Sort-Object Name | ForEach-Obj
 $fixtures | Export-Csv "$dir/fixtures.csv" -NoTypeInformation
 
 # ---------------------------------------------------------------- cases
-$cases = @()
-foreach ($g in 's','l') {
-    foreach ($v in 'nn','nt','tn','tt') { $cases += [pscustomobject]@{ case = "matmul_${v}_$g"; device = 'cpu' } }
-    foreach ($v in 'axis0','axis1') { $cases += [pscustomobject]@{ case = "sum_${v}_$g"; device = 'cpu' } }
-    foreach ($k in 'add','mul') { foreach ($v in 'contiguous','row','column') { $cases += [pscustomobject]@{ case = "${k}_${v}_$g"; device = 'cpu' } } }
-}
-foreach ($c in 'gpt_l2w64_r16_c32','gpt_l2w64_r16_c128','gpt_l2w64_r4_c512','gpt_l4w128_r8_c128') { $cases += [pscustomobject]@{ case = $c; device = 'cpu' } }
-if ($haveCuda) {
-    foreach ($g in 'small','large') { foreach ($c in 'add_bcast','mul','sum_axis0','matmul','forward','backward') { $cases += [pscustomobject]@{ case = "cuda_${g}_$c"; device = 'cuda' } } }
-}
-# One job per case and thread setting: "1" is one thread on both sides, "all" the default of each side.
-$jobs = foreach ($c in $cases) {
-    if ($c.device -eq 'cpu') { foreach ($t in '1','all') { [pscustomobject]@{ case = $c.case; config = $t; device = 'cpu' } } }
-    else { [pscustomobject]@{ case = $c.case; config = 'device'; device = 'cuda' } }
-}
+. "$PSScriptRoot/pytorch-comparison-plan.ps1"
+$jobs = @(Get-ComparisonPlan $haveCuda $Smoke)
 
 # ---------------------------------------------------------------- running one side
 $kit = Split-Path (Split-Path $sdk.FullName) -Parent
@@ -148,6 +135,63 @@ $counter = 0
 # Workers of the BloodTorch _parallel operators (protocol version 2): the physical cores, recorded in environment.json.
 $physicalCores = [int](Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum
 if ($physicalCores -lt 1) { throw "Physical core count is $physicalCores" }
+
+# Sample throughout each CUDA process, including its timed windows. The first reading
+# replaces the separate pre-launch clock query. Drain both pipes while the process runs.
+function Invoke-CudaSampled($Exe, $Arguments, $Job, $Side, $Round, $Log) {
+    $options = [Diagnostics.ProcessStartInfo]::new((Get-Command nvidia-smi).Source)
+    $options.Arguments = "-i 0 --query-gpu=timestamp,utilization.gpu,clocks.sm --format=csv,noheader,nounits -lms $($meta.gpu_sample_interval_ms)"
+    $options.CreateNoWindow = $true
+    $options.UseShellExecute = $false
+    $options.RedirectStandardOutput = $true
+    $options.RedirectStandardError = $true
+    $child = [Diagnostics.ProcessStartInfo]::new($Exe)
+    $child.UseShellExecute = $false
+    $child.CreateNoWindow = $true
+    $child.RedirectStandardOutput = $true
+    $child.RedirectStandardError = $true
+    foreach ($arg in $Arguments) { $child.ArgumentList.Add($arg) }
+    $sampler = [Diagnostics.Process]::Start($options)
+    try {
+        $diagnostic = $sampler.StandardError.ReadToEndAsync()
+        $initial = $sampler.StandardOutput.ReadLineAsync().WaitAsync([timespan]::FromSeconds(10)).GetAwaiter().GetResult()
+        if ($initial -notmatch ',\s*(\d+)$') { throw "Invalid initial SM clock: $initial" }
+        $infos.Add([pscustomobject]@{ side = $Side; phase = 'time'; round = $Round; config = $Job.config; case = $Job.case; name = 'gpu_sm_clock_mhz_at_start'; value = $Matches[1] })
+        $stream = $sampler.StandardOutput.ReadToEndAsync()
+        $process = [Diagnostics.Process]::Start($child)
+        try {
+            $stdout = $process.StandardOutput.ReadToEndAsync()
+            $stderr = $process.StandardError.ReadToEndAsync()
+            $process.WaitForExit()
+            $start = $process.StartTime
+            $end = $process.ExitTime
+            $code = $process.ExitCode
+        } finally { $process.Dispose() }
+    } finally {
+        $truncated = $sampler.HasExited
+        if (!$truncated) { $sampler.Kill() }
+        $sampler.WaitForExit()
+        if ($diagnostic.Result) { $diagnostic.Result | Set-Content -NoNewline "$Log.sampler.stderr.txt" }
+        $sampler.Dispose()
+    }
+    $stdout.Result | Set-Content -NoNewline $Log
+    if ($stderr.Result) { $stderr.Result | Set-Content -NoNewline "$Log.stderr.txt" }
+    $samples = $stream.Result -split '\r?\n' | Where-Object { $_ }
+    $samples | Set-Content "$Log.activity.txt"
+    if ($code) { throw "$Side time $($Job.case) exited with $code, see $Log" }
+    if ($truncated) { throw "GPU sampler exited early for $Side $($Job.case) round $Round" }
+    $count = $activity.Count
+    foreach ($line in $samples) {
+        $timestamp,$util,$clock = $line -split ',\s*'
+        $time = [datetime]::ParseExact($timestamp,'yyyy/MM/dd HH:mm:ss.fff',[cultureinfo]::InvariantCulture)
+        if ($time -ge $start -and $time -le $end) {
+            $activity.Add([pscustomobject]@{ case = $Job.case; side = $Side; round = $Round; timestamp = $timestamp; utilization_pct = $util; sm_mhz = $clock })
+        }
+    }
+    if ($activity.Count -eq $count) { throw "No in-process activity for $Side $($Job.case) round $Round" }
+    $stdout.Result.TrimEnd() -split '\r?\n'
+}
+
 function Invoke-Side([string]$Side, [object]$Job, [string]$Mode, [int]$Round) {
     $script:counter++
     $log = "$dir/raw/{0:D4}-$Mode-$Side-$($Job.case)-$($Job.config)-r$Round.txt" -f $script:counter
@@ -172,28 +216,28 @@ function Invoke-Side([string]$Side, [object]$Job, [string]$Mode, [int]$Round) {
         $sideEnv.MKL_NUM_THREADS = if ($one) { '1' } else { $null }
     }
     Assert-Alone
-    # The GPU clock at the start of each timed CUDA process: idle clocks and boost ramp-up are not controlled.
-    if ($cuda -and $Mode -eq 'time') {
-        $infos.Add([pscustomobject]@{ side = $Side; phase = $Mode; round = $Round; config = $Job.config; case = $Job.case; name = 'gpu_sm_clock_mhz_at_start'; value = ((& nvidia-smi --query-gpu=clocks.sm --format=csv,noheader,nounits) -join '') })
-    }
     $saved = @{}
     foreach ($k in $sideEnv.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k,$sideEnv[$k]) }
-    $err = [IO.Path]::GetTempFileName()
-    try { $lines = @(& $exe @argv 2>$err); $code = $LASTEXITCODE }
+    $err = "$log.stderr.txt"
+    try {
+        if ($cuda -and $Mode -eq 'time') { return Invoke-CudaSampled $exe $argv $Job $Side $Round $log }
+        $lines = @(& $exe @argv 2>$err)
+        $code = $LASTEXITCODE
+    }
     finally { foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k,$saved[$k]) } }
     $lines | Set-Content $log
     if ($code) {
         Get-Content $err -Tail 12 | ForEach-Object { Write-Host $_ }
-        Remove-Item $err -Force
         throw "$Side $Mode $($Job.case) ($($Job.config)) exited with $code; output in raw/$(Split-Path $log -Leaf)"
     }
-    Remove-Item $err -Force
+    if (!(Get-Item -LiteralPath $err).Length) { Remove-Item -LiteralPath $err }
     $lines
 }
 
 $windows = [System.Collections.Generic.List[object]]::new()
 $checks = [System.Collections.Generic.List[object]]::new()
 $unavailable = [System.Collections.Generic.List[object]]::new()
+$activity = [System.Collections.Generic.List[object]]::new()
 $infos = [System.Collections.Generic.List[object]]::new()
 function Read-Lines($lines, [string]$Side, [object]$Job, [string]$Mode, [int]$Round) {
     foreach ($line in $lines) {
@@ -204,10 +248,12 @@ function Read-Lines($lines, [string]$Side, [object]$Job, [string]$Mode, [int]$Ro
             $windows.Add([pscustomobject]@{ side = $Side; config = $Job.config; round = $Round; case = $case; variant = $f[2]; phase = $f[3]; window = [int]$f[4]
                 reps = [long]$f[5]; ns = [long]$f[6]; ns_per_call = [math]::Round([long]$f[6]/[long]$f[5],1) })
         } elseif ($f[0] -eq 'check' -and $f.Count -eq 6) {
+            if ($case -cne $Job.case) { throw "Check for another case: $line" }
             if ($f[5] -ne 'pass') { throw "Correctness check failed: $line (config $($Job.config))" }
-            $checks.Add([pscustomobject]@{ phase = $Mode; round = $Round; config = $Job.config; case = $f[1]; what = $f[2]; value = $f[3]; bound = $f[4]; result = $f[5] })
+            $checks.Add([pscustomobject]@{ side = $Side; phase = $Mode; round = $Round; config = $Job.config; case = $f[1]; what = $f[2]; value = $f[3]; bound = $f[4]; result = $f[5] })
         } elseif ($f[0] -eq 'unavailable' -and $f.Count -ge 4) {
-            $unavailable.Add([pscustomobject]@{ phase = $Mode; round = $Round; config = $Job.config; case = $f[1]; variant = $f[2]; reason = ($f[3..($f.Count-1)] -join ',') })
+            if ($case -cne $Job.case) { throw "Unavailable record for another case: $line" }
+            $unavailable.Add([pscustomobject]@{ side = $Side; phase = $Mode; round = $Round; config = $Job.config; case = $f[1]; variant = $f[2]; reason = ($f[3..($f.Count-1)] -join ',') })
         } elseif ($f[0] -eq 'info') {
             $infos.Add([pscustomobject]@{ side = $Side; phase = $Mode; round = $Round; config = $Job.config; case = $f[1]; name = $f[2]; value = ($f[3..($f.Count-1)] -join ',') })
         } elseif ($f[0] -ne 'sink') { throw "Unexpected output line from ${Side}: $line" }
@@ -225,9 +271,12 @@ $cublasBlood = if ($haveCuda) {
     $v = @(& $python -I -B -c $q $dll 2>$null)
     "$($v -join '') (file version $((Get-Item $dll).VersionInfo.FileVersion))"
 }
-$smiHeader = (& nvidia-smi 2>$null | Select-String 'CUDA UMD Version|CUDA Version' | Select-Object -First 1)
+$smiHeader = if ($haveCuda) { & nvidia-smi 2>$null | Select-String 'CUDA UMD Version|CUDA Version' | Select-Object -First 1 }
 $meta = [ordered]@{
-    protocol_version = 2
+    protocol_version = 3
+    cuda = $haveCuda
+    plan = $jobs
+    gpu_sample_interval_ms = 10
     smoke = [bool]$Smoke
     revision = git -C $root rev-parse HEAD
     dirty = [bool](git -C $root status --porcelain)
@@ -276,6 +325,7 @@ $meta = [ordered]@{
         cuda = (Get-FileHash "$PSScriptRoot/pytorch-comparison-cuda.blood.txt").Hash
         pytorch = (Get-FileHash "$PSScriptRoot/pytorch-comparison.py").Hash
         model_definition = (Get-FileHash "$PSScriptRoot/python_gpu.py").Hash
+        plan_script = (Get-FileHash "$PSScriptRoot/pytorch-comparison-plan.ps1").Hash
         driver_script = (Get-FileHash $PSCommandPath).Hash
     }
     source_sha256 = [ordered]@{}
@@ -286,6 +336,7 @@ foreach ($s in 'tensor','views','operators','params','tape','tape_ops','tape_vie
 if ($haveCuda) { foreach ($s in 'tensor_cuda','tensor_cuda_tape') { $meta.source_sha256[$s] = (Get-FileHash "$root/gpu/$s.blood").Hash } }
 
 # ---------------------------------------------------------------- correctness before any timing
+[ordered]@{ meta = $meta } | ConvertTo-Json -Depth 8 | Set-Content "$dir/environment.json"
 Write-Host "Checking $($jobs.Count) cases against PyTorch"
 foreach ($j in $jobs) {
     Assert-Idle ($j.device -eq 'cuda')
@@ -294,28 +345,8 @@ foreach ($j in $jobs) {
     $l = Invoke-Side 'pytorch' $j 'check' 0
     Read-Lines $l 'pytorch' $j 'check' 0
 }
+Assert-ComparisonPlan $meta $checks $unavailable $windows $activity -BeforeTiming
 Write-Host "All $($checks.Count) correctness checks passed"
-
-# Protocol version 2: the variants and checks of a CPU operator case are fixed by the protocol, not by what the programs printed.
-# A variant that printed nothing fails here instead of dropping out of windows.csv and the report.
-function Get-Planned($j) {
-    $op = $j.device -eq 'cpu' -and $j.case -notlike 'gpt_*'
-    $matmul = $j.case -like 'matmul_*'
-    $all = $j.config -eq 'all'
-    $v = @('library'); $c = @()
-    if ($op) {
-        if ($all) { $v += 'parallel'; $c += @{ what = 'parallel_vs_library'; side = 'bloodtorch' }, @{ what = 'parallel_result_vs_bloodtorch'; side = 'pytorch' } }
-        if (!$matmul) { $v += 'into'; $c += @{ what = 'into_vs_library'; side = 'bloodtorch' }, @{ what = 'into_result_vs_bloodtorch'; side = 'pytorch' } }
-    }
-    [pscustomobject]@{ variants = $v; checks = $c; op = $op }
-}
-foreach ($j in $jobs) {
-    $plan = Get-Planned $j
-    foreach ($c in $plan.checks) {
-        $n = @($checks | Where-Object { $_.phase -eq 'check' -and $_.case -eq $j.case -and $_.config -eq $j.config -and $_.what -eq $c.what }).Count
-        if ($n -ne 1) { throw "Expected one check $($c.what) for $($j.case) ($($j.config)), got $n" }
-    }
-}
 
 # ---------------------------------------------------------------- timing, alternating the side that goes first
 $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -336,30 +367,13 @@ if ($haveCuda) { $meta.gpu_after = ((& nvidia-smi --query-gpu=memory.used,clocks
 $meta.finished_utc = [datetime]::UtcNow.ToString('o')
 $meta.idle_guard_retries = $script:idleRetries
 
-# Every job has the planned windows from each side: warmup plus sample windows per variant and round.
-$planned = $meta.warmup_windows + $meta.sample_windows
-foreach ($j in $jobs) {
-    foreach ($side in 'bloodtorch','pytorch') {
-        $mine = @($windows | Where-Object { $_.case -eq $j.case -and $_.config -eq $j.config -and $_.side -eq $side })
-        $variants = @($mine.variant | Sort-Object -Unique)
-        if (!$variants.Count) { throw "No windows from $side for $($j.case) ($($j.config))" }
-        # Operator cases must have exactly the planned BloodTorch variants; PyTorch has library only (unavailable variants are reported).
-        $plan = Get-Planned $j
-        if ($plan.op) {
-            $want = if ($side -eq 'bloodtorch') { @($plan.variants | Sort-Object) } else { @('library') }
-            if (($variants -join ',') -ne ($want -join ',')) { throw "Variants of $side for $($j.case) ($($j.config)): got $($variants -join ','), expected $($want -join ',')" }
-        }
-        foreach ($v in $variants) {
-            $n = @($mine | Where-Object { $_.variant -eq $v }).Count
-            if ($n -ne $planned*$Rounds) { throw "Expected $($planned*$Rounds) windows from $side $v for $($j.case) ($($j.config)), got $n" }
-        }
-    }
-}
+$activity | Export-Csv "$dir/gpu-activity.csv" -NoTypeInformation
 $windows | Export-Csv "$dir/windows.csv" -NoTypeInformation
 $checks | Export-Csv "$dir/checks.csv" -NoTypeInformation
 $unavailable | Export-Csv "$dir/unavailable.csv" -NoTypeInformation
 $infos | Export-Csv "$dir/info.csv" -NoTypeInformation
-[ordered]@{ meta = $meta } | ConvertTo-Json -Depth 5 | Set-Content "$dir/environment.json"
+Assert-ComparisonPlan $meta $checks $unavailable $windows $activity
+[ordered]@{ meta = $meta } | ConvertTo-Json -Depth 8 | Set-Content "$dir/environment.json"
 # The files BloodTorch wrote for the checks are large and reproducible from the fixtures.
 Remove-Item "$dir/out" -Recurse -Force
 Write-Host "windows=$($windows.Count) checks=$($checks.Count) unavailable=$($unavailable.Count) run_seconds=$($meta.run_seconds)"

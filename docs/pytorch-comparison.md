@@ -248,3 +248,25 @@ the smoke records to demonstrate refusal of a missing variant and a missing
 check. Exercise the Blood program with a valid worker count and with zero.
 Test the 1.6 boundary and an above-threshold spread with synthetic data.
 One smoke round tests the tools only and supplies no performance evidence.
+
+From the checkout root, substitute the folder printed by the smoke run.
+
+```powershell
+pwsh -NoProfile -File verify/pytorch-comparison-tests.ps1 -Run runs/<smoke-folder>
+```
+
+The [negative tests](../verify/pytorch-comparison-tests.ps1) need the
+locally built smoke executable and fixture directory. They write the
+control and damaged copies under a new `runs/comparison-tests-*` folder.
+Keep stderr logs local if they contain machine paths.
+
+On 29 December 2026 the development smoke run on one RTX 3090 with
+PyTorch 2.16.0+cu132 passed 492 initial checks and 492 repeated checks.
+It produced 636 windows, no unavailable variants and 3,998 activity
+samples across all 24 timed CUDA processes. The report contained 152 rows.
+After review, the updated validator and reporter passed the same records
+and rejected copies missing a variant, a check or a process's activity,
+a duplicate window, contradictory results and a widened GPT loss bound.
+One worker passed and zero returned `std.Malformed`. Synthetic spreads
+of 1.6 and 1.600001 left only the latter flagged. A separate test with
+a sampler that exited early confirmed the revised driver rejects it.

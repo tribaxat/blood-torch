@@ -109,7 +109,13 @@ A missing reply or failed process in a successful session fails the check.
 - Optional references include `parity.ps1` with the C++ CPU reference and
   `pytorch-comparison.ps1 -Smoke` with the Python reference and CPU/CUDA Blood
   fixtures. Use `pytorch-comparison-report.ps1 -Run <folder>` only after a
-  complete run. Smoke results establish script functionality only.
+  complete run. [Protocol v3](pytorch-comparison.md#version-3) checks the
+  plan independently in the report, samples GPU activity during CUDA cases
+  and flags round-median spreads above 1.6. After a local smoke run,
+  run `pytorch-comparison-tests.ps1 -Run <smoke-folder>` with its original
+  fixtures and executable to check missing variants, checks and GPU samples,
+  duplicate windows, spread thresholds and zero workers. Smoke results
+  establish script functionality only.
 
 ## Verification record
 
