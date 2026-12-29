@@ -30,7 +30,7 @@ On the GPU, the operators are 1.4 to 1.9 times slower, except the small matrix p
 What this shows about 0.5.0:
 
 - The CPU operators run on one thread. PyTorch uses 8 threads in the `all` rows, so the gap widens there. In the `1` rows, both sides use one thread, and BloodTorch is still slower.
-- The elementwise operators take about 0.9 ns per element on the small size (256 x 1024), for example 242 us for 262,144 values. PyTorch takes 22 to 29 us on one thread. The BloodTorch loops are not vectorized.
+- The elementwise operators take about 0.9 ns per element on the small size (256 x 1024), for example 242 us for 262,144 values. PyTorch takes 22 to 29 us on one thread. The BloodTorch loops already use 8-lane SIMD for these steps, so the cause of the gap is not known yet.
 - A matrix product with both operands transposed runs a scalar loop: 398 ms against 4.0 ms on one thread for the large size.
 - The specialized trainer with `parallel_gradient` equals PyTorch at context 32. It is 1.1 to 2.7 times slower at the other sizes. The composed GPT has the extra cost already reported in [composable GPT](../composable-gpt/README.md), and it runs on one thread in both settings.
 - On CUDA, every BloodTorch call waits for its kernel and frees its result, while PyTorch queues calls and keeps freed memory. The protocol records this difference and does not remove it. The large forward and backward passes also include host copies and the extra kernels of the CUDA tape.
