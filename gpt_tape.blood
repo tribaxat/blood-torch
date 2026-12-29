@@ -167,7 +167,8 @@ priv fn gpt_tape_rotate(mut x: [f32], rows: u64, time: u64, w: u64, table: [f32]
 // s is [rows, time, 3*width] (q, k, v of every head), x its copy with q and k rotated, p the probabilities
 // of each (row, head) as the lower triangle packed row after row, y the heads merged: [rows, time, width].
 // Per query the scores, the softmax (peak, f32 exponentials summed in f64) and the weighted values go in the
-// same order as the composition did, so the values are the same bits; the masked entries cost nothing.
+// same order as the composition did, but the weighted values add one key at a time (the matrix product added them
+// in another order), so a value can differ from the composition by a rounding; the masked entries cost nothing.
 priv fn gpt_tape_attn_forward(s: [f32], mut x: [f32], mut p: [f32], mut y: [f32], rows: u64, time: u64, heads: u64) {
     let w = heads*32
     let tri = time*(time+1)/2
