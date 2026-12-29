@@ -369,6 +369,43 @@ test "rank four and recall readouts accept the last vocabulary ID" {
     }
 }
 
+test "projection gradients preserve every ordered add across tiles, tails and shared weights" {
+    let rng = Random { state: 29 }
+    for bias in [true,false] {
+        let rows: u64 = 5
+        let n: u64 = 24
+        let m: u64 = 257
+        let d = Dense { offset: 8, inputs: n, outputs: m, bias }
+        let x = zeros(rows*n)
+        let p = zeros(d.offset+m*n+m)
+        let dy = zeros(rows*m)
+        let dp = zeros(p.len())
+        for i in 0..x.len() { x[i] = rng.uniform()-0.5 }
+        for i in 0..p.len() {
+            p[i] = rng.uniform()-0.5
+            dp[i] = rng.uniform()-0.5
+        }
+        for i in 0..dy.len() { dy[i] = rng.uniform()-0.5 }
+        let expected = dp.clone()
+        let input = zeros(x.len())
+        for r in 0..rows {
+            for j in 0..m {
+                let w = d.offset+j*n
+                let g = dy[r*m+j]
+                add_scaled(mut input,r*n,p,w,n,g)
+                add_scaled(mut expected,w,x,r*n,n,g)
+                if bias {
+                    let b = d.offset+m*n+j
+                    expected[b] = expected[b]+g
+                }
+            }
+        }
+        let dx = project_back(x,p,d,dy,mut dp)
+        for i in 0..x.len() { assert dx[i].to_bits() == input[i].to_bits() }
+        for i in 0..p.len() { assert dp[i].to_bits() == expected[i].to_bits() }
+    }
+}
+
 test "last vocabulary row receives both input and output gradients" {
     let g = GPT { layers: 1, width: 32, vocab: 4097 }
     let p = g.init(42)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [#104](https://github.com/tribaxat/blood-torch/issues/104) reuses the CPU matrix kernel for the specialized GPT's input and weight gradients. The [projection test](training_tests.blood) checks the original accumulation order bit for bit.
+
 - [#104](https://github.com/tribaxat/blood-torch/issues/104) checks parameter stamps during forward, restores the tape after refused composed calls and validates projection and export shapes. [CPU arithmetic](docs/autograd.md) now handles extreme finite denominator gradients and cross-entropy differences. Broadcast matrix inputs no longer require scratch for repeated columns or inner steps.
 - [#104](https://github.com/tribaxat/blood-torch/issues/104) fixes [CUDA gradient ranks, context ownership and reduction boundaries](docs/cuda-tensors.md). Singletons above a shared product retain the correct gradient shape. Near cancellation or overflow, susceptible sums repeat in CPU order on the device.
 - [#104](https://github.com/tribaxat/blood-torch/issues/104) keeps the [decoder prefix](docs/decode.md) on a rejected restore, refreshes replacement teachers, checks teacher geometry and refuses out-of-range sampled tokens and exhausted resume counters. [Streamed updates](docs/stream.md) check reply types and counts before acknowledgement.
