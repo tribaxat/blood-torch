@@ -32,9 +32,13 @@ function Assert-ComparisonIdle($Case,$Config,$Round) {
     Assert-ComparisonAlone
     $deadline=[datetime]::UtcNow.AddSeconds(30)
     while ($true) {
-        $values=@(1..4 | ForEach-Object {Start-Sleep -Milliseconds 250; [int](Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average})
+        $values=@(1..4 | ForEach-Object {
+            Start-Sleep -Milliseconds 250
+            $load=(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average
+            if ($null -eq $load) { 'missing' } else { [int]$load }
+        })
         [pscustomobject]@{case=$Case;config=$Config;round=$Round;cpu_load=$values -join ','} | Export-Csv "$dir/load.csv" -NoTypeInformation -Append
-        if (($values | Measure-Object -Maximum).Maximum -lt 25) {return}
+        if ('missing' -notin $values -and ($values | Measure-Object -Maximum).Maximum -lt 25) {return}
         if ([datetime]::UtcNow -ge $deadline) {throw "CPU busy for $Case $Config in round $Round ($values)"}
         Start-Sleep -Seconds 2
     }
