@@ -55,6 +55,7 @@ foreach ($g in $groups) {
                 $row.bloodtorch_min_ns = [math]::Round($b.min,1); $row.bloodtorch_max_ns = [math]::Round($b.max,1)
                 $row.pytorch_min_ns = [math]::Round($t.min,1); $row.pytorch_max_ns = [math]::Round($t.max,1)
                 $row.ratio = [math]::Round($v.ratio,3); $row.windows = "$($b.n)/$($t.n)"; $row.verdict = $v.verdict; $row.note = $v.note
+                if ($bv -eq 'into') { $row.note = (@($row.note,'result allocated outside the window') | Where-Object { $_ }) -join '; ' }
             }
             $rows += [pscustomobject]$row
         }
@@ -76,10 +77,11 @@ if (!$meta.smoke -and $meta.rounds -ne 3) { $off += "rounds $($meta.rounds) inst
 if (!$meta.smoke -and ($meta.warmup_windows -ne 2 -or $meta.sample_windows -ne 5)) { $off += "windows $($meta.warmup_windows) and $($meta.sample_windows) instead of 2 and 5" }
 if ($meta.dirty) { $off += 'the checkout had uncommitted changes' }
 if ($off) { $md.Add("**DEVIATES FROM THE PROTOCOL: $($off -join '; '). Not a protocol run.**"); $md.Add('') }
+$md.Add("Protocol version $(if ($meta.protocol_version) { $meta.protocol_version } else { 1 })."); $md.Add('')
 $md.Add("BloodTorch $($meta.bloodtorch_version) at revision ``$($meta.revision)`` (clean checkout: $(-not $meta.dirty)), Blood ``$($meta.blood)``, PyTorch ``$($meta.torch)`` with CUDA $($meta.torch_cuda), Python $($meta.python).")
 $md.Add("$($meta.cpu), $($meta.physical_cores) cores and $($meta.logical_cores) logical, PyTorch default threads $($meta.torch_default_threads). GPU: $($meta.gpu). Rounds: $($meta.rounds), windows per round: $($meta.warmup_windows) warmup and $($meta.sample_windows) sample.")
 $md.Add('')
-$md.Add('Time per call, median of the sample windows of all rounds. Ratio is BloodTorch divided by PyTorch: below 1, BloodTorch takes less time. Threads: `1` is one thread on both sides, `all` the default of each side (see the protocol), `device` the GPU.')
+$md.Add('Time per call, median of the sample windows of all rounds. Ratio is BloodTorch divided by PyTorch: below 1, BloodTorch takes less time. BloodTorch `parallel` (threads `all`) is the `_parallel` operator with one worker per physical core. BloodTorch `into` writes into a result allocated before the windows and times only the call, while PyTorch allocates inside the window, so `into` rows are not like for like (protocol version 2). Threads: `1` is one thread on both sides, `all` the default of each side (see the protocol), `device` the GPU.')
 $md.Add('')
 $md.Add('| Case | Threads | BloodTorch | PyTorch | BloodTorch median | PyTorch median | Ratio | Verdict | Note |')
 $md.Add('| --- | --- | --- | --- | ---: | ---: | ---: | --- | --- |')

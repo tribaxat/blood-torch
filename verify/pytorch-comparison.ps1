@@ -145,6 +145,8 @@ $compilerEnv = @{
     TORCHINDUCTOR_CACHE_DIR = "$dir/inductor-cache"
 }
 $counter = 0
+# Workers of the BloodTorch _parallel operators (protocol version 2): the physical cores, recorded in environment.json.
+$physicalCores = [int](Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum
 function Invoke-Side([string]$Side, [object]$Job, [string]$Mode, [int]$Round) {
     $script:counter++
     $log = "$dir/raw/{0:D4}-$Mode-$Side-$($Job.case)-$($Job.config)-r$Round.txt" -f $script:counter
@@ -158,7 +160,7 @@ function Invoke-Side([string]$Side, [object]$Job, [string]$Mode, [int]$Round) {
             $geometry = ($Job.case -split '_')[1]
             $name = $Job.case.Substring("cuda_${geometry}_".Length)
             $argv = @($Mode,"$dir/fixtures",$out,$geometry,$name,$scale)
-        } else { $exe = $cpuExe; $argv = @($Mode,"$dir/fixtures",$out,$Job.case,$Job.config,$scale) }
+        } else { $exe = $cpuExe; $argv = @($Mode,"$dir/fixtures",$out,$Job.case,$Job.config,$scale,$physicalCores) }
     } else {
         $exe = $python
         $argv = @('-B',"$PSScriptRoot/pytorch-comparison.py",$Mode,"$dir/fixtures",$out,$Job.case,$(if ($cuda) { 'all' } else { $Job.config }),$scale)
@@ -200,7 +202,7 @@ function Read-Lines($lines, [string]$Side, [object]$Job, [string]$Mode, [int]$Ro
             if ($case -ne $Job.case) { throw "Window for another case: $line" }
             $windows.Add([pscustomobject]@{ side = $Side; config = $Job.config; round = $Round; case = $case; variant = $f[2]; phase = $f[3]; window = [int]$f[4]
                 reps = [long]$f[5]; ns = [long]$f[6]; ns_per_call = [math]::Round([long]$f[6]/[long]$f[5],1) })
-        } elseif ($f[0] -eq 'check' -and $f.Count -eq 6 -and $Side -eq 'pytorch') {
+        } elseif ($f[0] -eq 'check' -and $f.Count -eq 6) {
             if ($f[5] -ne 'pass') { throw "Correctness check failed: $line (config $($Job.config))" }
             $checks.Add([pscustomobject]@{ phase = $Mode; round = $Round; config = $Job.config; case = $f[1]; what = $f[2]; value = $f[3]; bound = $f[4]; result = $f[5] })
         } elseif ($f[0] -eq 'unavailable' -and $f.Count -ge 4) {
@@ -224,6 +226,7 @@ $cublasBlood = if ($haveCuda) {
 }
 $smiHeader = (& nvidia-smi 2>$null | Select-String 'CUDA UMD Version|CUDA Version' | Select-Object -First 1)
 $meta = [ordered]@{
+    protocol_version = 2
     smoke = [bool]$Smoke
     revision = git -C $root rev-parse HEAD
     dirty = [bool](git -C $root status --porcelain)
@@ -231,7 +234,7 @@ $meta = [ordered]@{
     started_utc = [datetime]::UtcNow.ToString('o')
     os = [Environment]::OSVersion.VersionString
     cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim()
-    physical_cores = [int](Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum
+    physical_cores = $physicalCores
     logical_cores = [Environment]::ProcessorCount
     memory_bytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
     power_plan = ((powercfg /getactivescheme) -replace '^.*\((.*)\)\s*$','$1')
@@ -257,6 +260,7 @@ $meta = [ordered]@{
     torch_openmp = $pt['openmp']
     torch_float32_matmul_precision = $pt['matmul_precision']
     torch_tf32_matmul = $pt['tf32_matmul']
+    parallel_workers = 'BloodTorch variant parallel (all only): the _parallel operator with workers = physical_cores. Variant into (both settings): add_into, mul_into and sum_into into one result allocated before the windows, one thread, timing the call only'
     thread_settings = 'one thread: BloodTorch operators and composed GPT as always, the specialized trainer with gradient() on one thread, PyTorch with torch.set_num_threads(1), set_num_interop_threads(1), OMP_NUM_THREADS=1 and MKL_NUM_THREADS=1. all: BloodTorch operators and composed GPT unchanged on one thread, the specialized trainer with parallel_gradient over min(rows, 8) task groups, PyTorch with its default thread count (torch_default_threads)'
     blood_build = 'blood build --release, default CPU target; the PTX of CUDA is assembled by the driver'
     scale = $scale

@@ -4,14 +4,16 @@ namespace pytorch_cmp
 // Run by verify/pytorch-comparison.ps1, which copies this file to app/main.blood next to
 // the library. Arguments, all required:
 //   fixtures <dir>                                          write every fixture file below <dir>
-//   check <dir> <out> <case> <threads> <full|smoke>         run the case once, write results to <out>
-//   time <dir> <out> <case> <threads> <full|smoke>          the same, then print timing windows
-// <threads> is "1" or "all". Operators and the composed GPT run on one thread either way. The
+//   check <dir> <out> <case> <threads> <full|smoke> <workers>   run the case once, write results to <out>
+//   time <dir> <out> <case> <threads> <full|smoke> <workers>    the same, then print timing windows
+// <threads> is "1" or "all". The library operators and the composed GPT run on one thread either way. In "all" the
+// operator cases also run the _parallel form with <workers> workers (protocol version 2); the _into form runs in both. The
 // specialized trainer takes one thread for "1" and up to min(rows, 8) task groups for "all".
 // Output lines, one each (the same schema as pytorch-comparison.py after the side is added):
 //   info,<name>,<value>
+//   check,<case>,<what>,<value>,<bound>,<pass|fail>     operator variants against the library result
 //   window,<case>,<variant>,<phase>,<index>,<reps>,<ns>
-// A window times `reps` calls with now_ns, including the allocation and release of results.
+// A window times `reps` calls with now_ns, including the allocation and release of results (not for the into variant).
 // Fixtures are little-endian FP32 files <dir>/<name>.f32 (token files are U32, <name>.u32).
 // Operator values are multiples of 1/4 in [-2, 2], so every sum and product of the operator
 // cases is exact in FP32 in any order (docs/pytorch-comparison.md, "Correctness").
@@ -217,34 +219,100 @@ fn op_case(dir: str, name: str) -> OpCase needs { std.sys.Fs } fails { bloodtorc
     fail std.Malformed { at: 5 }
 }
 
-fn op_window(c: OpCase, name: str, phase: str, index: u64, reps: u64) -> f32 needs { std.sys.Stdio } fails { bloodtorch.TensorError, std.sys.IoError } {
+// The same operator through the _parallel form (kinds 0 to 4 all have one) and through the _into form (kinds 0 to 3).
+fn call_parallel(kind: u64, a: bloodtorch.Tensor, b: bloodtorch.Tensor, ta: bool, tb: bool, workers: u64) -> bloodtorch.Tensor needs { std.tasks.Tasks } fails { bloodtorch.TensorError } {
+    let va = if ta { a.view().transpose(0,1)? } else { a.view() }
+    let vb = if tb { b.view().transpose(0,1)? } else { b.view() }
+    match kind {
+        0 => va.add_parallel(vb,workers)?,
+        1 => va.mul_parallel(vb,workers)?,
+        2 => va.sum_parallel([1],false,workers)?,
+        3 => va.sum_parallel([0],false,workers)?,
+        _ => va.matmul_parallel(vb,workers)?,
+    }
+}
+
+fn call_into(kind: u64, mut out: bloodtorch.Tensor, a: bloodtorch.Tensor, b: bloodtorch.Tensor) fails { bloodtorch.TensorError } {
+    if kind == 0 { out.add_into(a.view(),b.view())? }
+    if kind == 1 { out.mul_into(a.view(),b.view())? }
+    if kind == 2 { out.sum_into(a.view(),[1],false)? }
+    if kind == 3 { out.sum_into(a.view(),[0],false)? }
+}
+
+// Window of one variant: "library", "parallel" or "into". Into times only the call: its result exists before the window.
+fn op_window(c: OpCase, name: str, variant: str, phase: str, index: u64, reps: u64, workers: u64, mut o: bloodtorch.Tensor) -> f32
+    needs { std.sys.Stdio, std.tasks.Tasks } fails { bloodtorch.TensorError, std.sys.IoError } {
     let sink: f32 = 0.0
     let t0 = std.perf.now_ns()
     for k in 0..reps {
-        let r = call(c.kind,c.a,c.b,c.ta,c.tb)?
-        let v = r.values()
-        sink = sink+v[0]+v[v.len()-1]
+        if variant == "into" {
+            call_into(c.kind,mut o,c.a,c.b)?
+            let v = o.values()
+            sink = sink+v[0]+v[v.len()-1]
+        } else {
+            let r = if variant == "parallel" { call_parallel(c.kind,c.a,c.b,c.ta,c.tb,workers)? } else { call(c.kind,c.a,c.b,c.ta,c.tb)? }
+            let v = r.values()
+            sink = sink+v[0]+v[v.len()-1]
+        }
     }
     let ns = std.perf.now_ns()-t0
-    std.sys.Stdio.write_out("window,$name,library,$phase,$index,$reps,$ns\n")?
+    std.sys.Stdio.write_out("window,$name,$variant,$phase,$index,$reps,$ns\n")?
     sink
 }
 
-fn run_op(dir: str, out: str, name: str, timed: bool, smoke: bool) -> f32 needs { std.sys.Fs, std.sys.Stdio } fails { bloodtorch.TensorError, std.sys.IoError, std.Malformed } {
+// Values that differ from the library result. Equal means ==, so -0.0 equals 0.0, as in the PyTorch check.
+fn differing(a: [f32], b: [f32]) -> u64 {
+    if a.len() != b.len() { return a.len()+b.len()+1 }
+    let n: u64 = 0
+    for i in 0..a.len() { if a[i] != b[i] { n = n+1 } }
+    n
+}
+
+fn check_line(name: str, what: str, bad: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("check,$name,$what,$bad,0,${if bad == 0 { "pass" } else { "fail" }}\n")?
+}
+
+// all: the "all" thread setting, which adds the parallel variant with `workers` workers. The into variant has no matmul.
+fn run_op(dir: str, out: str, name: str, timed: bool, smoke: bool, all: bool, workers: u64) -> f32
+    needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { bloodtorch.TensorError, std.sys.IoError, std.Malformed } {
     let c = op_case(dir,name)?
     let r = call(c.kind,c.a,c.b,c.ta,c.tb)?
     save("$out/$name.result.f32",r.values())?
     std.sys.Stdio.write_out("info,$name,threads,1\n")?
     let sink: f32 = r.values()[0]
+    let variants = Vec.new<str>()
+    variants.push("library")
+    if all {
+        std.sys.Stdio.write_out("info,$name,workers_parallel,$workers\n")?
+        let p = call_parallel(c.kind,c.a,c.b,c.ta,c.tb,workers)?
+        save("$out/$name.parallel.result.f32",p.values())?
+        check_line(name,"parallel_vs_library",differing(p.values(),r.values()))?
+        variants.push("parallel")
+    }
+    // One result tensor for every call, filled with other values first so that a call that writes nothing fails the check.
+    let o = bloodtorch.Tensor.zeros(r.layout().shape())?
+    if c.kind < 4 {
+        let junk = o.values_mut()
+        for i in 0..junk.len() { junk[i] = 7.5 }
+        call_into(c.kind,mut o,c.a,c.b)?
+        save("$out/$name.into.result.f32",o.values())?
+        check_line(name,"into_vs_library",differing(o.values(),r.values()))?
+        variants.push("into")
+    }
     if timed {
         let warm: u64 = if smoke { 1 } else { 2 }
         let wins: u64 = if smoke { 2 } else { 5 }
         let reps: u64 = if smoke { 1 } else { c.reps }
-        for i in 0..(warm+wins) { sink = sink+op_window(c,name,if i < warm { "warmup" } else { "sample" },i,reps)? }
+        // The variants alternate which goes first, window by window, as the GPT variants do.
+        for i in 0..(warm+wins) {
+            for step in 0..variants.len() {
+                let v = variants[if i % 2 == 0 { step } else { variants.len()-1-step }]
+                sink = sink+op_window(c,name,v,if i < warm { "warmup" } else { "sample" },i,reps,workers,mut o)?
+            }
+        }
     }
     sink
 }
-
 // ---------------------------------------------------------------- composed GPT
 
 struct Spec { p: Vec<f32>, opt: bloodtorch.AdamW }
@@ -367,10 +435,11 @@ pub fn main() fails { std.sys.IoError, std.Malformed, bloodtorch.TensorError, bl
             write_fixtures(args[1])?
             return
         }
-        if args.len() != 6 || (args[0] != "check" && args[0] != "time") || (args[4] != "1" && args[4] != "all") { fail std.Malformed { at: args.len() } }
+        if args.len() != 7 || (args[0] != "check" && args[0] != "time") || (args[4] != "1" && args[4] != "all") { fail std.Malformed { at: args.len() } }
         let timed = args[0] == "time"
         let smoke = args[5] == "smoke"
         let name = args[3]
+        let workers = std.num.parse_u64(args[6]) ?? 0
         let sink: f32 = 0.0
         if name.starts_with("gpt_") {
             let found = false
@@ -382,7 +451,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, bloodtorch.TensorError, bl
             }
             if !found { fail std.Malformed { at: 6 } }
         } else {
-            sink = sink+run_op(args[1],args[2],name,timed,smoke)?
+            sink = sink+run_op(args[1],args[2],name,timed,smoke,args[4] == "all",workers)?
         }
         std.sys.Stdio.write_out("sink,$sink\n")?
     }

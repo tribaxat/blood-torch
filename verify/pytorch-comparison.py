@@ -109,11 +109,15 @@ def op_setup(directory, name):
     raise ValueError(f"unknown case {name}")
 
 
-def run_op(mode, directory, out, name, smoke):
+def run_op(mode, directory, out, name, threads, smoke):
     fn, reps, _ = op_setup(directory, name)
     raw = load_flat(f"{out}/{name}.result.f32")
     # Every operator case is exact: the fixtures are multiples of 1/4 and no partial sum leaves 2**24 ulps.
     compare(name, "result_vs_bloodtorch", fn(), raw, 0.0, False)
+    # Protocol version 2: the BloodTorch parallel (threads "all") and into (not matmul) results are exact too.
+    for variant, present in (("parallel", threads == "all"), ("into", not name.startswith("matmul_"))):
+        if present:
+            compare(name, f"{variant}_result_vs_bloodtorch", fn(), load_flat(f"{out}/{name}.{variant}.result.f32"), 0.0, False)
     if mode == "time" and not failed:
         timed(name, {"library": fn}, reps, smoke, lambda: None)
 
@@ -389,7 +393,7 @@ def main():
     elif case in GPT_CASES:
         run_gpt(mode, directory, out, case, threads, smoke)
     else:
-        run_op(mode, directory, out, case, smoke)
+        run_op(mode, directory, out, case, threads, smoke)
     return 1 if failed else 0
 
 
