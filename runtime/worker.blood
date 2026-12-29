@@ -439,7 +439,10 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         let plan = plan_job(j.state.g,j.context,j.rows,j.workers,true,j.accumulating)?
         if !plan.fits(cuda_backend(),j.host_budget,j.device_budget) { return "{\"error\":\"memory_budget\"}" }
         let ref_model = read_state(req.field("path")?.as_str()?,1,false,j.context,j.rows,j.workers,j.snapshot_budget,j.host_budget)?
-        if ref_model.g.count() != j.state.g.count() || ref_model.g.vocab != j.state.g.vocab {
+        // The teacher graph uses the student's offsets. Different shapes can have the same count.
+        if ref_model.g.layers != j.state.g.layers || ref_model.g.width != j.state.g.width ||
+            ref_model.g.memory != j.state.g.memory || ref_model.g.vocab != j.state.g.vocab ||
+            ref_model.g.count() != j.state.g.count() {
             fail std.Malformed { at: 0 }
         }
         if !ref_model.tok.same_as(j.state.tok) { return "{\"error\":\"teacher_tokenizer\"}" }

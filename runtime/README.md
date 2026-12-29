@@ -73,7 +73,10 @@ Each step draws one offset per row or accepts exactly that many `offsets`. Alter
 
 The automatic sampler advances only after a successful update. On CPU, a step with `profile=true` returns `requires_cuda` and leaves the next batch unchanged. Run `./verify/profile-replay.ps1` to compare the snapshots and next loss with a control session.
 
-Replacing a teacher takes effect at the next rehearsal, even if the CUDA
+The teacher must match the student's depth, width, memory setting,
+vocabulary and ordered merges. Different architectures can have the
+same parameter count. The [boundary check](../verify/worker-boundaries.ps1)
+exercises such a pair. Replacing a teacher takes effect at the next rehearsal, even if the CUDA
 worker has already built the teacher graph. The worker uploads the new
 weights into that graph. Run [batches.ps1](../verify/batches.ps1) with
 and without `-Gpu` to compare a replacement with a fresh graph and an

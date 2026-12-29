@@ -33,6 +33,24 @@ foreach ($bad in @(
 )) { $null = Invoke-WorkerFixture @($open,$bad) 'std.Malformed' }
 Write-Output 'Stream, encoding, generation, reset, CPU refusals and malformed requests passed'
 
+# These architectures both have 75,968 parameters at vocabulary 387.
+# Only the first is a valid teacher for a plain five-layer student.
+$corpus = (0..299 | ForEach-Object { ' word{0:d3}' -f $_ }) -join ''
+$student = @{size='5x32';docs=@($corpus,$corpus);merges=130;rows=1;workers=1}
+$other = $student.Clone()
+$other.size = '1x64'
+$other.memory = $true
+$export = @{op='save';versioned=$true;path="$dir/student.bt"}
+$teacher = @{op='teacher';path=$export.path;docs=$student.docs}
+$same = Invoke-WorkerFixture @($student,$export,$teacher)
+$export.path = "$dir/other.bt"
+$teacher.path = $export.path
+$different = Invoke-WorkerFixture @($other,$export,$teacher)
+if ($same[0].vocab -ne 387 -or $same[0].params -ne 75968 -or $different[0].params -ne $same[0].params -or
+    $same[2] -le 129 -or $different[2] -ne $same[2]) { throw 'Teacher collision fixture failed' }
+$null = Invoke-WorkerFixture @($student,$teacher) 'std.Malformed'
+Write-Output 'An equal parameter count cannot substitute for a matching teacher architecture'
+
 # A rejected packet between chunks must preserve the pending gradient.
 $job = @{size='1x32';docs=@();rows=1;workers=1;accumulate=$true}
 $begin = @{op='begin';targets=129}
