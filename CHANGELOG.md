@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [#86](https://github.com/tribaxat/blood-torch/issues/86) made the CPU operators cheaper per element without changing any result. Elementwise rows keep the choice of operation and the bounds checks out of the 8-lane loop. `sum` and `mean` add independent results side by side, over a contiguous last axis and in blocks of 64 columns over a leading axis. Every sum still adds in the same order, so the bits are the same.
 - [#84](https://github.com/tribaxat/blood-torch/issues/84) added a [comparison with PyTorch](docs/pytorch-comparison.md) on CPU and CUDA, with correctness checks before any timing, and recorded the [v0.5.0 baseline](benchmarks/pytorch-comparison-v0.5.0/README.md). BloodTorch 0.5.0 was faster in 2 of 96 comparisons, equal in 3 and slower in 91. The library is unchanged.
 
 ## [0.5.0](https://github.com/tribaxat/blood-torch/tree/v0.5.0) — 2026-12-29

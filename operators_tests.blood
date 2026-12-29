@@ -368,8 +368,8 @@ test "reductions match a reference over every axis subset" {
 }
 
 test "a leading axis reduces like the same data with that axis last" {
-    // The two layouts take different walks. Widths lie around the block of 32 results.
-    for cols in [1u64,31,32,33,64,71] {
+    // The two layouts take different walks. Widths lie around the blocks of 32 and 64 results.
+    for cols in [1u64,31,32,33,63,64,65,71,128,130] {
         let data = Vec.new<f32>()
         for i in 0..9*cols {
             let x = ((i*37+5) % 101).to_f32()*0.0137-0.6
@@ -699,4 +699,56 @@ test "matmul allocates scratch only for a layout that needs it" {
     let r2 = a.view().transpose(0,1)?.matmul(ot_fill([11,9],4)?.view().transpose(0,1)?)?
     assert std.perf.heap_allocs() > before+2*one+1
     assert r0.layout().len() == 81 && r1.layout().len() == 81 && r2.layout().len() == 187
+}
+
+test "elementwise operators match a reference on long rows with an offset" {
+    // Many vectors per row, a tail, and operands that start inside their storage.
+    for n in [64u64,65,100,257] {
+        let wide = ot_fill_inexact([4,n+5],0)?
+        let flat = ot_fill_inexact([3,n],1)?
+        let row = ot_fill_inexact([n],2)?
+        let col = ot_fill_inexact([3,1],3)?
+        let s = wide.view().slice(0,1,4)?.slice(1,3,3+n)?
+        ot_check_binary(s,flat.view())?
+        ot_check_binary(row.view(),s)?
+        ot_check_binary(s,col.view())?
+        ot_check_binary(col.view(),flat.view())?
+    }
+}
+
+// One run per result with a huge pair inside it: the small values before it are added exactly, those after it
+// round one by one, so a different order of addition gives different bits.
+priv fn ot_cancel(rows: u64, n: u64) -> Tensor fails { TensorError } {
+    let data = Vec.new<f32>()
+    for r in 0..rows {
+        for k in 0..n {
+            let x = ((r*37+k*11+5) % 101).to_f32()*0.0137-0.6
+            data.push(if k == n/3 { 1000000000000.0 } else { if k == n-1 { -1000000000000.0 } else { x } })
+        }
+    }
+    Tensor.from_vec(move data,[rows,n])?
+}
+
+test "sums over a contiguous last axis add each run in order, however many runs are at once" {
+    // Counts around the 4 runs added side by side, and run lengths around 8.
+    for rows in [1u64,2,3,4,5,7,8,9,13] {
+        for n in [1u64,2,3,8,9,33] {
+            let a = ot_cancel(rows,n)?
+            ot_same(a.view().sum([1],false)?,ot_ref_reduce(a.view(),2,false,0),0.0)
+            ot_same(a.view().mean([1],true)?,ot_ref_reduce(a.view(),2,true,1),0.0)
+        }
+    }
+    // Kept axes with offset and odd steps: runs are not one after the other in storage.
+    let base = ot_cancel(21,12)?
+    let w = base.view().slice(1,1,11)?
+    ot_same(w.sum([1],false)?,ot_ref_reduce(w,2,false,0),0.0)
+    let p = base.view().reshape([3,7,12])?.permute([1,0,2])?
+    ot_same(p.sum([2],false)?,ot_ref_reduce(p,4,false,0),0.0)
+    ot_same(p.slice(0,2,7)?.mean([2],false)?,ot_ref_reduce(p.slice(0,2,7)?,4,false,1),0.0)
+    // The same data reduced over a leading axis, where each column adds in the same order.
+    let t = base.view().transpose(0,1)?.to_tensor()?
+    let x = t.view().sum([1],false)?.values()
+    let y = base.view().sum([0],false)?.values()
+    assert x.len() == 12 && y.len() == 12
+    for i in 0..12 { assert x[i].to_bits() == y[i].to_bits() }
 }

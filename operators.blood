@@ -60,17 +60,34 @@ priv fn op_lanes(op: Arith, x: simd<f32, 8>, y: simd<f32, 8>) -> simd<f32, 8> {
     }
 }
 
+// The 8-lane loop of one run, with `op` known at the call so the match is gone
+// from the loop. The slices are cut once, so the loop needs no overflow or
+// bounds check per vector.
+@inline(always)
+priv fn op_span(mut os: [f32], xs: [f32], sa: u64, ys: [f32], sb: u64, op: Arith) {
+    let sx = std.simd.f32x8.splat(xs[0])
+    let sy = std.simd.f32x8.splat(ys[0])
+    for q in 0..os.len()/8 {
+        let x = if sa == 1 { std.simd.f32x8.load_slice(xs, q*8) } else { sx }
+        let y = if sb == 1 { std.simd.f32x8.load_slice(ys, q*8) } else { sy }
+        std.simd.f32x8.store_slice(op_lanes(op,x,y), mut os, q*8)
+    }
+}
+
 // One run along the last axis. Eight lanes at a time when each operand steps
 // by one or repeats one element, then the remaining 0 to 7 elements, and every
 // element for any other step. Division by zero follows IEEE 754 and never traps.
 priv fn op_row(mut o: [f32], at: u64, a: [f32], i: u64, sa: u64, b: [f32], j: u64, sb: u64, n: u64, op: Arith) {
     let k: u64 = 0
-    if sa <= 1 && sb <= 1 {
-        while k+8 <= n {
-            let x = if sa == 1 { std.simd.f32x8.load_slice(a, i+k) } else { std.simd.f32x8.splat(a[i]) }
-            let y = if sb == 1 { std.simd.f32x8.load_slice(b, j+k) } else { std.simd.f32x8.splat(b[j]) }
-            std.simd.f32x8.store_slice(op_lanes(op,x,y), mut o, at+k)
-            k = k+8
+    if sa <= 1 && sb <= 1 && n >= 8 {
+        k = n/8*8
+        let xs = a[i..i+(if sa == 1 { k } else { 1 })]
+        let ys = b[j..j+(if sb == 1 { k } else { 1 })]
+        match op {
+            .Add => op_span(mut o[at..at+k],xs,sa,ys,sb,.Add),
+            .Sub => op_span(mut o[at..at+k],xs,sa,ys,sb,.Sub),
+            .Mul => op_span(mut o[at..at+k],xs,sa,ys,sb,.Mul),
+            .Div => op_span(mut o[at..at+k],xs,sa,ys,sb,.Div),
         }
     }
     while k < n {
@@ -154,8 +171,10 @@ priv fn op_columns(mut o: [f32], src: [f32], l: Layout, kept: u64, group: u64, f
         let base = op_pos(l,outer,kept-1)
         let c: u64 = 0
         while c < len {
-            let w = if len-c < 32 { len-c } else { 32 }
-            let acc: [f64; 32] = [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,
+            let w = if len-c < 64 { len-c } else { 64 }
+            let acc: [f64; 64] = [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,
+                0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,
+                0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,
                 0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
             for j in 0..w { acc[j] = start }
             let index: [u64; 8] = [0,0,0,0,0,0,0,0]
@@ -168,7 +187,13 @@ priv fn op_columns(mut o: [f32], src: [f32], l: Layout, kept: u64, group: u64, f
                         let x = src[at+j*step].to_f64()
                         if acc[j] == acc[j] && !(x <= acc[j]) { acc[j] = x }
                     }
-                } else { for j in 0..w { acc[j] = acc[j]+src[at+j*step].to_f64() } }
+                } else {
+                    if w == 64 && step == 1 {
+                        // A full block with a constant count: one slice, no check per element, and the compiler can keep acc in registers.
+                        let s = src[at..at+64]
+                        for j in 0..64 { acc[j] = acc[j]+s[j].to_f64() }
+                    } else { for j in 0..w { acc[j] = acc[j]+src[at+j*step].to_f64() } }
+                }
                 if !op_bump(mut index,runs,l.rank-kept) { break }
             }
             for j in 0..w {
@@ -183,6 +208,28 @@ priv fn op_columns(mut o: [f32], src: [f32], l: Layout, kept: u64, group: u64, f
         row = row+1
         if !op_bump(mut outer,l.dims,kept-1) { break }
     }
+}
+
+// Sums of four runs of `n` elements along a contiguous last axis. Each sum adds
+// its elements one at a time in order, as the walk in op_reduce does, so the bits
+// are the same; the four independent chains hide the latency of the 64-bit adds.
+// -0.0 starts each sum so that a run of only -0.0 keeps its sign.
+priv fn op_sums4(src: [f32], b0: u64, b1: u64, b2: u64, b3: u64, n: u64) -> [f64; 4] {
+    let x0 = src[b0..b0+n]
+    let x1 = src[b1..b1+n]
+    let x2 = src[b2..b2+n]
+    let x3 = src[b3..b3+n]
+    let c0: f64 = -0.0
+    let c1: f64 = -0.0
+    let c2: f64 = -0.0
+    let c3: f64 = -0.0
+    for k in 0..n {
+        c0 = c0+x0[k].to_f64()
+        c1 = c1+x1[k].to_f64()
+        c2 = c2+x2[k].to_f64()
+        c3 = c3+x3[k].to_f64()
+    }
+    [c0,c1,c2,c3]
 }
 
 priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor fails { TensorError } {
@@ -249,6 +296,25 @@ priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor 
     let filled: u64 = 0
     let at: u64 = 0
     let top = fold is .Max
+    // Each result is one run along a contiguous last axis: add four runs side by side.
+    if !top && sn == 1 && !single && group == n {
+        let runs = ol.len()
+        while at+4 <= runs {
+            let b0 = op_pos(pl,index,outer)
+            let _ = op_bump(mut index,pl.dims,outer)
+            let b1 = op_pos(pl,index,outer)
+            let _ = op_bump(mut index,pl.dims,outer)
+            let b2 = op_pos(pl,index,outer)
+            let _ = op_bump(mut index,pl.dims,outer)
+            let b3 = op_pos(pl,index,outer)
+            let _ = op_bump(mut index,pl.dims,outer)
+            let s = op_sums4(src,b0,b1,b2,b3,n)
+            for q in 0..4 { o[at+q] = if fold is .Mean { (s[q]/group.to_f64()).to_f32() } else { s[q].to_f32() } }
+            at = at+4
+        }
+        // The last bump wrapped the index, so with nothing left the walk below must not start.
+        if at == runs { return out }
+    }
     while true {
         let base = op_pos(pl,index,outer)
         if top {
