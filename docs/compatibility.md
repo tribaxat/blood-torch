@@ -12,7 +12,7 @@ Reproduce the rows that run on the CPU with [`verify/compatibility.ps1`](../veri
 - **Refused** gives the typed error. Errors are written as the text that `Show` prints, with an enum prefix left out in some cells for width. `(V)` marks a refusal that [`verify/compatibility.ps1`](../verify/compatibility.ps1) asserts as exact text on every run.
 - The enums grow. End a `catch` with a general arm.
 
-### Unreleased API changes for the v1 review
+### v0.6.0 API changes for the v1 review
 
 The [caller-supplied output operators](operators.md#writing-into-a-result-you-own)
 use the destination as the mutable receiver, as in `out.add_into(a, b)`.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.6.0](https://github.com/tribaxat/blood-torch/compare/v0.5.0...v0.6.0) — 2026-12-29
+
 - [#104](https://github.com/tribaxat/blood-torch/issues/104) reuses the CPU matrix kernel for the specialized GPT's input and weight gradients. The [projection test](training_tests.blood) checks the original accumulation order bit for bit. The [paired CPU diagnostic](benchmarks/pytorch-comparison-91-101/cpu/README.md) measured 27–30% lower four-layer update time at defaults. [Two v3 comparisons at d5e579f](benchmarks/pytorch-comparison-91-101/README.md) measured 54.77 and 52.97 ms against eager PyTorch's 38.35 and 38.73 ms.
 
 - [#104](https://github.com/tribaxat/blood-torch/issues/104) checks parameter stamps during forward, restores the tape after refused composed calls and validates projection and export shapes. [CPU arithmetic](docs/autograd.md) now handles extreme finite denominator gradients and cross-entropy differences. Broadcast matrix inputs no longer require scratch for repeated columns or inner steps.

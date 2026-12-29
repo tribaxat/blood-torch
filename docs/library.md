@@ -4,14 +4,14 @@ The package name is `bloodtorch`. [The consumer package](../examples/one-step/pa
 
 ## Install from GitHub
 
-Pin the v0.5.0 tag in a Blood 0.0.25 project with Git installed. See the [v0.5.0 migration guide](release-0.5.0.md#upgrade-from-v040) for compatibility.
+Pin the v0.6.0 tag in a Blood 0.0.25 project with Git installed. Review [upgrading from v0.5.0](release-0.6.0.md#upgrading) for the new output-shape error.
 
 ```powershell
-blood pkg add github:tribaxat/blood-torch@v0.5.0 --name bloodtorch --caps Scheduler
+blood pkg add github:tribaxat/blood-torch@v0.6.0 --name bloodtorch --caps Scheduler
 blood check
 ```
 
-A project on v0.4.0 keeps working with `@v0.4.0`. See [migration from v0.3.1](release-0.4.0.md#migration-from-v031) for older projects.
+For earlier upgrades, see [migration from v0.4.0](release-0.5.0.md#upgrade-from-v040) and [migration from v0.3.1](release-0.4.0.md#migration-from-v031).
 
 Commit the generated `package.lock` to keep the resolved revision pinned. Blood checks the parallel CPU routines when importing the package. If you installed v0.3.0 without the flag, add `caps: [.Scheduler]` to the `bloodtorch` dependency in `package.blood` and run `blood check` again. This grants task scheduling. File and console access stay with the [CPU CLI](../cli/main.blood).
 

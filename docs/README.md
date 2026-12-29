@@ -23,6 +23,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Configuration](configuration.md) | Choose a model shape or look up historical settings |
 | [Memory](memory.md) | Estimate or limit memory before training |
 | [Snapshots](snapshots.md) | Save, resume or change a model file format |
+| [Release 0.6.0](release-0.6.0.md) | Upgrade from v0.5.0 and review CPU and CUDA performance, replay and API changes |
 | [Release 0.5.0](release-0.5.0.md) | Upgrade from v0.4.0, check tested combinations or read the v0.4.0 file recheck |
 | [Release 0.4.0](release-0.4.0.md) | Migrate from v0.3.1 or check tested combinations |
 
