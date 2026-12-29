@@ -11,6 +11,14 @@ Get-ChildItem "$root/*.blood" -File | Where-Object { $_.Name -ne 'workspace.bloo
 'Workspace { members: ["lib","app"] }' | Set-Content "$dir/workspace.blood" -Encoding ascii
 'Package { name: "tensor_demo", entry: "tensor_demo.main", deps: [Dep { name: "bloodtorch", source: .Path { path: "../lib" }, caps: [.Scheduler] }] }' | Set-Content "$dir/app/package.blood" -Encoding ascii
 $cases = [ordered]@{
+    'add_into reads its output directly' = 'call_aliases', 'let b = bloodtorch.Tensor.zeros([4])?
+        t.add_into(t.view(),b.view())?'
+    'add_into reads a named output view' = 'call_aliases', 'let b = bloodtorch.Tensor.zeros([4])?
+        let v = t.view()
+        t.add_into(v,b.view())?'
+    'add_into reads a cloned output view' = 'call_aliases', 'let b = bloodtorch.Tensor.zeros([4])?
+        let v = t.view().clone()
+        t.add_into(v,b.view())?'
     'write under a live view' = 'live_view', 'let v = t.view()
         t.set([0],1.0)
         assert v.at([0]) == 0.0'
@@ -58,6 +66,19 @@ try {
     if ($LASTEXITCODE) { throw 'Fresh build failed' }
     ./tensor.exe
     if ($LASTEXITCODE) { throw 'Fresh example failed' }
+    # Cloning the owner gives independent storage. Cloning only its view still aliases it.
+    @'
+namespace tensor_demo
+pub fn main() fails { bloodtorch.TensorError } {
+    let t = bloodtorch.Tensor.zeros([4])?
+    let b = bloodtorch.Tensor.zeros([4])?
+    let copy = t.clone()
+    let v = copy.view()
+    t.add_into(v,b.view())?
+}
+'@ | Set-Content app/main.blood -Encoding ascii
+    blood check
+    if ($LASTEXITCODE) { throw 'An independent tensor must be a valid add_into input' }
     foreach ($name in $cases.Keys) {
         $code,$body = $cases[$name]
         @"

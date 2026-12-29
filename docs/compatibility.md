@@ -12,6 +12,17 @@ Reproduce the rows that run on the CPU with [`verify/compatibility.ps1`](../veri
 - **Refused** gives the typed error. Errors are written as the text that `Show` prints, with an enum prefix left out in some cells for width. `(V)` marks a refusal that [`verify/compatibility.ps1`](../verify/compatibility.ps1) asserts as exact text on every run.
 - The enums grow. End a `catch` with a general arm.
 
+### Unreleased API changes for the v1 review
+
+The [caller-supplied output operators](operators.md#writing-into-a-result-you-own)
+use the destination as the mutable receiver, as in `out.add_into(a, b)`.
+The new `TensorError.OutputShape { axis }` variant can break an exhaustive
+match written against 0.5.0. Handle it explicitly or include a general arm.
+The compiler rejects an input view of the destination with `call_aliases`.
+The [API freeze](https://github.com/tribaxat/blood-torch/issues/72) still
+needs to consider naming and whether to add `matmul_into`. Neither matrix
+multiplication nor the tape currently offers an `_into` form.
+
 ## Dtypes and devices
 
 `DType` names four types. Only F32 can be allocated, on the CPU and on the device. Every operator takes F32 operands, so no operator has a promotion rule and no operator refuses a mixed pair: a mixed pair cannot be built.

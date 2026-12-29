@@ -35,7 +35,7 @@ it already owns the behavior. The last column names extra scripts under `verify/
 
 | Source | Behavior and counterexample | Blood tests | Extra checks |
 | --- | --- | --- | --- |
-| tensor, views | Ownership, aliasing, shapes, strides, empty and oversized layouts, invalid indexes | tensor_tests, views_tests | tensor.ps1, compatibility.ps1 |
+| tensor, views | Ownership, aliasing (including direct, named and cloned output views passed to `add_into`), shapes, strides, empty and oversized layouts, invalid indexes | tensor_tests, views_tests | tensor.ps1, compatibility.ps1 |
 | operators | Scalar references, broadcasting, strided matmul, reduction tails, IEEE division, allocation bounds, parallel bit equality, caller-supplied result reuse and shape refusal | operators_tests, operators_into_tests | tensor.ps1, compatibility.ps1 |
 | tape, tape_ops, tape_views, gradcheck | Finite differences, shared gradients, stale values, [shared digest mutations](autograd.md#holes-and-how-they-are-closed), refused operations and custom rules | tape_tests, tape_ops_tests, tape_views_tests, tape_custom_tests | tensor.ps1, custom-layer.ps1 |
 | layers, attention_ops, gpt_tape | Embeddings, tied weights, causal masking and composed versus specialized GPT updates | layers_tests, gpt_tape_tests | examples.ps1 -Local |
