@@ -1,0 +1,9 @@
+info,add_row_s,threads,1
+check,add_row_s,result_vs_bloodtorch,0,0,pass
+window,add_row_s,library,warmup,0,200,5105800
+window,add_row_s,library,warmup,1,200,5368200
+window,add_row_s,library,sample,2,200,5855300
+window,add_row_s,library,sample,3,200,5691100
+window,add_row_s,library,sample,4,200,5106100
+window,add_row_s,library,sample,5,200,4617700
+window,add_row_s,library,sample,6,200,4539400

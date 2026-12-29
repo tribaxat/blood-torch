@@ -108,6 +108,19 @@ Small processed **1.35×** as many tokens per second as graph-optimized Python a
 
 These results cover one machine and one fixed workload. The [benchmark report](GPU.md) includes hardware, software, timing boundaries, loss comparisons, all 45 trials and instructions to rerun them. The optional Python and C++ programs in `verify/` serve only as comparison implementations.
 
+## v0.5.0 tensor API against PyTorch
+
+This **v0.5.0 baseline** times the tensor operators, a GPT training update and the CUDA tensors against PyTorch 2.16 on the same fixtures. Every case passed its correctness checks before timing. Ratio is BloodTorch time divided by PyTorch time, so above 1 BloodTorch is slower.
+
+| Workload | One thread on both sides | Each library's default threads |
+| --- | ---: | ---: |
+| Elementwise add and mul | 2.9 to 11.0 | 2.7 to 19.7 |
+| Matrix product | 6.3 to 98.4 | 14.3 to 326.6 |
+| GPT update, specialized trainer against eager PyTorch | 3.1 to 4.8 | 0.98 to 2.7 |
+| GPT update, composed GPT against eager PyTorch | 4.1 to 6.0 | 4.5 to 12.4 |
+
+Of 96 comparisons, BloodTorch 0.5.0 was faster in 2, equal in 3 and slower in 91. It was faster only on the small CUDA forward pass. It was equal on the small CUDA matrix product and on the specialized trainer at context 32. The CPU operators use one thread and are not vectorized, and a product of two transposed operands runs a scalar loop. The [report](benchmarks/pytorch-comparison-v0.5.0/README.md) has every case, the conditions and the limits, under the [protocol](docs/pytorch-comparison.md) written before the run. These numbers are the starting point for the speed work. The v0.2.0 table above uses a different protocol and a specialized CUDA trainer, so the two cannot be compared.
+
 ## Use the library
 
 From another Blood 0.0.25 package with Git available, install the tagged CPU library. See the [v0.5.0 migration guide](docs/release-0.5.0.md#upgrade-from-v040) for existing projects. The scheduler grant lets the library run parallel CPU tasks. Blood checks this grant even when your program only calls the sequential API.

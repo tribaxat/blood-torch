@@ -1,0 +1,2 @@
+info,matmul_tn_s,threads,1
+sink,-11.1875

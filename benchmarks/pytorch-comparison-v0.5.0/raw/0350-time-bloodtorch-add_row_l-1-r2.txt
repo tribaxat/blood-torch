@@ -1,0 +1,9 @@
+info,add_row_l,threads,1
+window,add_row_l,library,warmup,0,5,38854500
+window,add_row_l,library,warmup,1,5,37044900
+window,add_row_l,library,sample,2,5,37463300
+window,add_row_l,library,sample,3,5,37472100
+window,add_row_l,library,sample,4,5,37514100
+window,add_row_l,library,sample,5,5,37351200
+window,add_row_l,library,sample,6,5,37628300
+sink,61.5

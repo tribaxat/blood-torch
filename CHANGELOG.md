@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [#84](https://github.com/tribaxat/blood-torch/issues/84) added a [comparison with PyTorch](docs/pytorch-comparison.md) on CPU and CUDA, with correctness checks before any timing, and recorded the [v0.5.0 baseline](benchmarks/pytorch-comparison-v0.5.0/README.md). BloodTorch 0.5.0 was faster in 2 of 96 comparisons, equal in 3 and slower in 91. The library is unchanged.
+
 ## [0.5.0](https://github.com/tribaxat/blood-torch/tree/v0.5.0) — 2026-12-29
 
 [Migration and v0.4.0 file recheck](docs/release-0.5.0.md) · [CPU workflow results](https://github.com/tribaxat/blood-torch/actions/workflows/cpu.yml) · [Changes since v0.4.0](https://github.com/tribaxat/blood-torch/compare/v0.4.0...v0.5.0)
