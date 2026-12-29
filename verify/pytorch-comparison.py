@@ -175,20 +175,29 @@ class Trainer:
 
 
 def check_gpt(case, variant, tr, out, x, y):
-    """Loss and gradients of update 0, its norm, and the loss of update 1, against both BloodTorch trainers."""
+    """Update 0's loss, norm and gradients, then the loss and norm of updates 1 to 3, against both BloodTorch trainers."""
     global failed
     loss0, grads = tr.gradients(x[0], y[0])
-    loss, norm = tr.update(x[0], y[0])
-    loss1 = tr.update(x[1], y[1])[0].item()
+    losses, norms = [], []
+    for b in range(BATCHES):
+        loss, norm = tr.update(x[b], y[b])
+        losses.append(loss.item())
+        norms.append(norm.item())
+    # A first AdamW step is about sign(g)*rate whatever the clip scale or the betas, so only the later
+    # updates show them. Clipping must fire in this trajectory, or the check could not see it.
+    clipped = max(norms) > 1.0
+    emit("check", case, f"{variant}.clipping_active", f"{max(norms):.9g}", "1", "pass" if clipped else "fail")
+    failed = failed or not clipped
     for ours in ("composed", "specialized"):
         tag = "comp" if ours == "composed" else "specialized"
-        scalars = load(f"{out}/{case}.{tag}.scalars.f32", (3,))
+        scalars = load(f"{out}/{case}.{tag}.scalars.f32", (2 * BATCHES,))
         flat = load_flat(f"{out}/{case}.{tag}.grad.f32")
         name = f"{variant}_vs_{ours}"
-        mine = torch.tensor([loss0])
-        compare(case, f"{name}.loss0", mine, scalars[0:1], 1e-4, False)
-        compare(case, f"{name}.norm", norm.reshape(1), scalars[1:2], 1e-4, True)
-        compare(case, f"{name}.loss1", torch.tensor([loss1]), scalars[2:3], 1e-3, False)
+        compare(case, f"{name}.loss0", torch.tensor([loss0]), scalars[0:1], 1e-4, False)
+        compare(case, f"{name}.norm", torch.tensor([norms[0]]), scalars[1:2], 1e-4, True)
+        for b in range(1, BATCHES):
+            compare(case, f"{name}.loss{b}", torch.tensor([losses[b]]), scalars[2 * b:2 * b + 1], 1e-3, False)
+            compare(case, f"{name}.norm{b}", torch.tensor([norms[b]]), scalars[2 * b + 1:2 * b + 2], 1e-3, True)
         offset = 0
         worst = 0.0
         for g in grads:
@@ -267,10 +276,19 @@ def run_cuda(mode, directory, out, case, smoke):
         # range of FP32, so it gets a bound of 1e-6 of the largest value.
         bound = 1e-6 if name == "sum_axis0" else 0.0
         compare(case, "result_vs_bloodtorch", fn(), raw, bound, name == "sum_axis0")
+        if name == "matmul":
+            # The lattice makes any matmul exact, so it cannot show TF32. Full-mantissa operands can:
+            # both sides must be within 1e-5 of the largest value of a float64 product of the same files.
+            rx = load(f"{directory}/cu_rx_{geometry}.f32", (b_rows, inner))
+            rw = load(f"{directory}/cu_rw_{geometry}.f32", (inner, cols))
+            exact = (rx.double() @ rw.double()).flatten()
+            compare(case, "random_pytorch_vs_float64", (rx.cuda() @ rw.cuda()), exact, 1e-5, True)
+            compare(case, "random_bloodtorch_vs_float64", load_flat(f"{out}/{tag}.random.f32").double(), exact, 1e-5, True)
     else:
         w = wh.cuda().requires_grad_()
         b = bh.cuda().requires_grad_()
-        loss = ((dx @ w + b) ** 2).sum()
+        z = dx @ w + b
+        loss = (z * z).sum()  # the same graph as the BloodTorch side: Mul(z, z)
         ref = load(f"{out}/{tag}.loss.f32", (1,))
         compare(case, "loss_vs_bloodtorch", loss.detach().reshape(1), ref, 1e-5, True)
         if name == "backward":
@@ -291,7 +309,8 @@ def run_cuda(mode, directory, out, case, smoke):
             def fn():
                 w2 = wh.cuda().requires_grad_()
                 b2 = bh.cuda().requires_grad_()
-                ((xh.cuda() @ w2 + b2) ** 2).sum()
+                z2 = xh.cuda() @ w2 + b2
+                (z2 * z2).sum()
             reps = 3 if large else 100
     emit("info", case, "device", torch.cuda.get_device_name(0))
     if mode == "time" and not failed:
@@ -306,9 +325,19 @@ def versions():
     if torch.cuda.is_available():
         emit("info", "env", "cudnn", torch.backends.cudnn.version())
         emit("info", "env", "device", torch.cuda.get_device_name(0))
+        try:  # the cuBLAS that runs the CUDA products, asked through the handle PyTorch itself uses
+            import ctypes
+            handle = ctypes.c_void_p(torch.cuda.current_blas_handle())
+            value = ctypes.c_int()
+            status = ctypes.WinDLL("cublas64_13.dll").cublasGetVersion_v2(handle, ctypes.byref(value))
+            emit("info", "env", "cublas_version", value.value if status == 0 else f"unavailable: status {status}")
+        except Exception as error:
+            emit("info", "env", "cublas_version", "unavailable: " + clean(error))
     emit("info", "env", "default_threads", torch.get_num_threads())
     emit("info", "env", "mkl", torch.backends.mkl.is_available())
     emit("info", "env", "openmp", torch.backends.openmp.is_available())
+    mkl = [l.strip(" -") for l in torch.__config__.show().splitlines() if "Math Kernel Library" in l]
+    emit("info", "env", "mkl_library", clean(mkl[0]) if mkl else "unavailable")
     emit("info", "env", "matmul_precision", torch.get_float32_matmul_precision())
     emit("info", "env", "tf32_matmul", torch.backends.cuda.matmul.allow_tf32)
     try:

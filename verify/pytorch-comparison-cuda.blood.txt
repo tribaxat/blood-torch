@@ -11,7 +11,7 @@ namespace pytorch_cmp_cuda
 //   add_bcast   dz + db on resident tensors, result freed in the window
 //   mul         dz * dz, the same
 //   sum_axis0   sum of dz over the first axis, the same
-//   matmul      dx * dw, the same
+//   matmul      dx * dw, the same. Its check also writes a product of the full-mantissa fixtures cu_rx_/cu_rw_<geometry>
 //   forward     copy w, b and x to the device, record the loss, release the tape
 //   backward    backward on an already recorded tape, then read the gradients of w and b back
 // Output lines: info,<name>,<value> and window,<geometry>_<case>,library,<phase>,<index>,<reps>,<ns>.
@@ -37,7 +37,7 @@ fn load(dir: str, name: str, shape: [u64]) -> bloodtorch.Tensor needs { std.sys.
 
 struct Rig {
     x: bloodtorch.Tensor, w: bloodtorch.Tensor, b: bloodtorch.Tensor,
-    dx: bloodtorch.CudaTensor, dw: bloodtorch.CudaTensor, db: bloodtorch.CudaTensor, dz: bloodtorch.CudaTensor,
+    dx: bloodtorch.CudaTensor, dw: bloodtorch.CudaTensor, rx: bloodtorch.CudaTensor, rw: bloodtorch.CudaTensor, db: bloodtorch.CudaTensor, dz: bloodtorch.CudaTensor,
     dev: bloodtorch.ParamSet, dids: Vec<bloodtorch.ParamId>, dtape: bloodtorch.CudaTape, droot: bloodtorch.Var, seed: bloodtorch.Tensor
 }
 
@@ -69,12 +69,15 @@ fn setup(mut c: bloodtorch.CudaContext, dir: str, geometry: str) -> Rig
     let dx = bloodtorch.CudaTensor.upload(mut c,x.view())?
     let dw = bloodtorch.CudaTensor.upload(mut c,w.view())?
     let db = bloodtorch.CudaTensor.upload(mut c,b.view())?
+    // Full-mantissa operands for the precision check of the matmul case.
+    let rx = bloodtorch.CudaTensor.upload(mut c,load(dir,"cu_rx_$geometry",[rows,inner])?.view())?
+    let rw = bloodtorch.CudaTensor.upload(mut c,load(dir,"cu_rw_$geometry",[inner,cols])?.view())?
     let dy = bloodtorch.CudaTensor.matmul(mut c,dx,dw)?
     let dz = bloodtorch.CudaTensor.binary(mut c,dy,db,.Add)?
     bloodtorch.CudaTensor.release(mut c,move dy)?
     let seed = bloodtorch.Tensor.zeros([])?
     seed.set([],1.0)
-    Rig { x, w, b, dx, dw, db, dz, dev, dids, dtape, droot, seed }
+    Rig { x, w, b, dx, dw, rx, rw, db, dz, dev, dids, dtape, droot, seed }
 }
 
 fn sync(what: str) needs { bloodtorch.Cuda, std.sys.Stdio } fails { std.Malformed } {
@@ -122,6 +125,12 @@ fn check(mut c: bloodtorch.CudaContext, mut r: Rig, out: str, tag: str, k: u64) 
         let d = if k == 0 { bloodtorch.CudaTensor.binary(mut c,r.dz,r.db,.Add)? } else if k == 1 { bloodtorch.CudaTensor.binary(mut c,r.dz,r.dz,.Mul)? } else if k == 2 { bloodtorch.CudaTensor.reduce(mut c,r.dz,[0],false,.Sum)? } else { bloodtorch.CudaTensor.matmul(mut c,r.dx,r.dw)? }
         let h = bloodtorch.CudaTensor.download(c,d)?
         save("$out/$tag.result.f32",h.values())?
+        if k == 3 {
+            // Not on the lattice, so a TF32 product would differ from FP32 (checked against float64).
+            let e = bloodtorch.CudaTensor.matmul(mut c,r.rx,r.rw)?
+            save("$out/$tag.random.f32",bloodtorch.CudaTensor.download(c,e)?.values())?
+            bloodtorch.CudaTensor.release(mut c,move e)?
+        }
         bloodtorch.CudaTensor.release(mut c,move d)?
         return h.values()[0]
     }
@@ -172,6 +181,8 @@ pub fn main() fails { std.Malformed, std.sys.IoError, bloodtorch.CudaError, bloo
         }
         bloodtorch.CudaTensor.release(mut c,move r.dx)?
         bloodtorch.CudaTensor.release(mut c,move r.dw)?
+        bloodtorch.CudaTensor.release(mut c,move r.rx)?
+        bloodtorch.CudaTensor.release(mut c,move r.rw)?
         bloodtorch.CudaTensor.release(mut c,move r.db)?
         bloodtorch.CudaTensor.release(mut c,move r.dz)?
         bloodtorch.CudaTape.clear(mut c,mut r.dtape)?

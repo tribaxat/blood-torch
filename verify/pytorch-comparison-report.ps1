@@ -70,6 +70,12 @@ function Format-Time([object]$ns) {
 }
 $md = [System.Collections.Generic.List[string]]::new()
 if ($meta.smoke) { $md.Add('**SMOKE RUN: not for publication. The windows are one call each and prove only that the scripts work.**'); $md.Add('') }
+# The protocol fixes 3 rounds and 2 warmup and 5 sample windows, and a clean checkout.
+$off = @()
+if (!$meta.smoke -and $meta.rounds -ne 3) { $off += "rounds $($meta.rounds) instead of 3" }
+if (!$meta.smoke -and ($meta.warmup_windows -ne 2 -or $meta.sample_windows -ne 5)) { $off += "windows $($meta.warmup_windows) and $($meta.sample_windows) instead of 2 and 5" }
+if ($meta.dirty) { $off += 'the checkout had uncommitted changes' }
+if ($off) { $md.Add("**DEVIATES FROM THE PROTOCOL: $($off -join '; '). Not a protocol run.**"); $md.Add('') }
 $md.Add("BloodTorch $($meta.bloodtorch_version) at revision ``$($meta.revision)`` (clean checkout: $(-not $meta.dirty)), Blood ``$($meta.blood)``, PyTorch ``$($meta.torch)`` with CUDA $($meta.torch_cuda), Python $($meta.python).")
 $md.Add("$($meta.cpu), $($meta.physical_cores) cores and $($meta.logical_cores) logical, PyTorch default threads $($meta.torch_default_threads). GPU: $($meta.gpu). Rounds: $($meta.rounds), windows per round: $($meta.warmup_windows) warmup and $($meta.sample_windows) sample.")
 $md.Add('')

@@ -15,7 +15,7 @@ The versions of every component are recorded with each run (see [Record](#record
 
 ## Cases
 
-Sizes are fixed. FP32 throughout. PyTorch keeps `torch.set_float32_matmul_precision("highest")`, so there is no TF32 or reduced precision on either side.
+Sizes are fixed. FP32 throughout. PyTorch keeps `torch.set_float32_matmul_precision("highest")`, so there is no TF32 or reduced precision on either side. The CUDA `matmul` check verifies it on both sides (see [Correctness](#correctness-before-timing)).
 
 ### CPU operators
 
@@ -51,7 +51,7 @@ Each report row pairs one BloodTorch variant with one PyTorch variant, so each G
 
 ### CUDA
 
-The model of [CUDA tensors](cuda-tensors.md): `z = x*w + b`, `loss = sum(z*z)`, with `x` of B by K, `w` of K by N and `b` of N.
+The model of [CUDA tensors](cuda-tensors.md): `z = x*w + b`, `loss = sum(z*z)` (PyTorch writes `z * z`, not `z ** 2`, so both tapes hold one multiply of `z` by itself), with `x` of B by K, `w` of K by N and `b` of N.
 
 | Geometry | B | K | N |
 | --- | ---: | ---: | ---: |
@@ -81,11 +81,13 @@ A case is not timed unless its check passes, and no case is timed until every ch
 | CUDA `add_bcast`, `mul`, `matmul` | Whole result | Equal. Add and multiply are single correctly rounded operations, and every product and partial sum of the matrix product fits in FP32 exactly |
 | CUDA `sum_axis0` | Whole result | `max |a - b| <= 1e-6 * max |b|`. The large geometry can leave the exact range of FP32 in a column sum, so the order of additions may matter |
 | CUDA `forward`, `backward` | The loss | `|a - b| <= 1e-5 * |b|`, about 100 times the rounding of a sum in a different order |
+| CUDA `matmul` | The product of full-mantissa fixtures (`cu_rx_`, `cu_rw_`, not on the lattice), each side against a float64 product of the same files | `max |a - b| <= 1e-5 * max |b|` for each side. The lattice fixtures make every product exact, so they cannot show TF32 or another reduced precision. A TF32 product is off by about 1e-3 of the largest value and fails |
 | CUDA `backward` | Gradients of `w` and `b` | `max |a - b| <= 1e-4 * max |b|`, as in `verify/cuda-tensors-benchmark.ps1` |
 | GPT | Loss of update 0 | `|a - b| <= 1e-4` |
 | GPT | Global gradient norm of update 0, before clipping | `|a - b| <= 1e-4 * |b|` |
 | GPT | Gradient of every parameter, before the update | `max |a - b| <= 1e-4 * max |b|` of the same parameter |
-| GPT | Loss of update 1, on batch 1 after update 0 | `|a - b| <= 1e-3`. AdamW's first step is a sign-like step, so the weights after it can differ by about the rate where a gradient is near zero. The loss is what must agree |
+| GPT | Loss and global gradient norm of updates 1, 2 and 3, on batches 1 to 3 after the earlier updates | Loss `|a - b| <= 1e-3`, norm `|a - b| <= 1e-3 * |b|`. AdamW's first step is a sign-like step, about the rate whatever the clip scale or the betas, so update 1 alone cannot show a difference in clipping or in the betas. The later updates can: their gradients are computed at weights that depend on the clipped, moment-averaged updates before them. The weights themselves are not compared, because a first step can differ by about the rate where a gradient is near zero. The losses and norms are what must agree |
+| GPT | Clipping fires | The largest gradient norm of updates 0 to 3 is above 1.0, so the check can see the clip. A case where it is not fails |
 
 The GPT bounds come from [Composable GPT](composable-gpt.md), which tests the composed model against the specialized one at 1e-5 for the loss and 1e-4 for gradients. Both BloodTorch variants and both PyTorch variants are compared. A failed check stops the run. Do not widen a bound to get a pass.
 
@@ -109,6 +111,7 @@ So in the `all` rows BloodTorch uses one thread for every operator and for the c
 - GPT batches rotate through the four batches by window and call index, the same way on both sides.
 - Clock: `std.perf.now_ns` in BloodTorch and `time.perf_counter_ns` in PyTorch, both inside the process around the calls.
 - CUDA: both sides call `Cuda.sync(0)` or `torch.cuda.synchronize()` before the clock starts and before it stops, and every window ends with that wait. BloodTorch's device calls also wait for their own kernel and free their result to the device, while PyTorch's calls are asynchronous and its allocator keeps freed blocks. The CUDA numbers therefore include that known difference. It is part of what the two libraries do, and the report does not remove it.
+- GPU clocks are not controlled. Each CUDA case runs in a fresh process, so the first windows may run before the GPU leaves its idle clock. The two warmup windows are meant to absorb the ramp-up, and a case whose warmup is too short to do so shows as spread in its sample windows. The record has the SM clock at the start of every timed CUDA process (`info.csv`, `gpu_sm_clock_mhz_at_start`), and the side that goes first alternates by round so that neither side always inherits the warm clock.
 - Operator results are not read inside the window, except that BloodTorch adds the first and last element of each result to a sink so the call is not dead code. PyTorch makes the same calls eagerly and cannot skip them.
 - The machine must be idle. The driver refuses to start if a process named `bloodtorch-cpu`, `bloodtorch-cuda`, `bloodtorch-gpu`, `bloodtorch`, `check` or `torch_gpu` runs, if CPU load is 25% or more in any of four samples 250 ms apart, or if GPU utilization is 40% or more. It repeats the process check before every process. A measured run is done with nothing else building.
 
@@ -134,7 +137,7 @@ Every case is reported with its verdict, including slower ones, with its raw win
 
 A run folder under `runs/` has, and the evidence directory under `benchmarks/` keeps:
 
-- `environment.json`: revision and whether the checkout was clean, BloodTorch version, Blood and clang versions, MSVC and Windows SDK versions, CPU, cores, memory, OS, power plan, GPU name, driver and driver CUDA version, BloodTorch's CUDA toolkit, Python, PyTorch, its CUDA and cuDNN versions, Triton if present, default threads, hash of every program and of the library sources used, the guards, rounds and window counts.
+- `environment.json`: revision and whether the checkout was clean, BloodTorch version, Blood and clang versions, MSVC and Windows SDK versions, CPU, cores, memory, OS, power plan, GPU name, driver and driver CUDA version, BloodTorch's CUDA toolkit, the cuBLAS version of each side (the file version of `cublas64_13.dll` for BloodTorch, `cublasGetVersion` through PyTorch's own handle for PyTorch), PyTorch's MKL library version, Python, PyTorch, its CUDA and cuDNN versions, Triton if present, default threads, hash of every program and of the library sources used, the guards, rounds and window counts.
 - `fixtures.csv`: name, size and SHA-256 of every fixture file.
 - `windows.csv`: every window of every process: side, thread setting, round, case, variant, phase, window index, calls, nanoseconds, nanoseconds per call.
 - `checks.csv` and `unavailable.csv`: every correctness check with its bound and result, and every variant that could not run, with the reason.
@@ -148,7 +151,7 @@ The run folder has no usernames or local paths. Compilation messages are reduced
 - BloodTorch's operators are one thread of Blood-generated code. PyTorch's call into MKL and its own kernels. The `all` rows compare one thread with many.
 - PyTorch attention uses the fused `scaled_dot_product_attention`. BloodTorch composes scores, mask, softmax and mixing from tape operations. That is what each library offers for this model.
 - `torch.compile` here uses MSVC `cl` as its C++ compiler, with a cache inside the run folder. Its first compile is slow and is outside the windows.
-- A smoke run (`-Smoke`) makes one call per window and one round. It checks that every script and case works and its folder says it is not for publication.
+- The driver refuses a measured run with other than 3 rounds, warns about a dirty checkout and records it, and the report script says at the top of `report.md` when rounds, windows or the checkout differ from this protocol. A smoke run (`-Smoke`) makes one call per window and one round. It checks that every script and case works and its folder says it is not for publication.
 
 ## Running it
 

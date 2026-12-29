@@ -22,6 +22,8 @@ $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
 if ($Smoke) { $Rounds = 1 }
 if ($Rounds -lt 1) { throw 'Rounds must be at least 1' }
+if (!$Smoke -and $Rounds -ne 3) { throw 'The protocol fixes 3 rounds. Change docs/pytorch-comparison.md first, or use -Smoke.' }
+if (!$Smoke -and (git -C $root status --porcelain)) { Write-Warning 'The checkout has uncommitted changes. The run is recorded as dirty and the report says it is not a protocol run.' }
 $scale = if ($Smoke) { 'smoke' } else { 'full' }
 $python = (Resolve-Path -LiteralPath $ReferencePython -ErrorAction Stop).Path
 . "$root/scripts/windows.ps1"
@@ -29,7 +31,7 @@ $python = (Resolve-Path -LiteralPath $ReferencePython -ErrorAction Stop).Path
 # ---------------------------------------------------------------- guards
 $names = 'bloodtorch-cpu','bloodtorch-cuda','bloodtorch-gpu','bloodtorch','check','torch_gpu'
 function Assert-Alone {
-    if (Get-Process -Name $names -ErrorAction SilentlyContinue) { throw 'Competing bloodtorch process' }
+    if (Get-Process -Name $names -ErrorAction SilentlyContinue) { throw "Competing bloodtorch process: $((Get-Process -Name $names -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Id)" }) -join ", ")" }
 }
 # Busy means CPU load of 25% or more in any of four samples 250 ms apart, or GPU utilization of 40% or more.
 function Get-CpuLoad { @(1..4 | ForEach-Object { Start-Sleep -Milliseconds 250; [int](Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average }) }
@@ -153,6 +155,10 @@ function Invoke-Side([string]$Side, [object]$Job, [string]$Mode, [int]$Round) {
         $sideEnv.MKL_NUM_THREADS = if ($one) { '1' } else { $null }
     }
     Assert-Alone
+    # The GPU clock at the start of each timed CUDA process: idle clocks and boost ramp-up are not controlled.
+    if ($cuda -and $Mode -eq 'time') {
+        $infos.Add([pscustomobject]@{ side = $Side; phase = $Mode; round = $Round; config = $Job.config; case = $Job.case; name = 'gpu_sm_clock_mhz_at_start'; value = ((& nvidia-smi --query-gpu=clocks.sm --format=csv,noheader,nounits) -join '') })
+    }
     $saved = @{}
     foreach ($k in $sideEnv.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k,$sideEnv[$k]) }
     $err = [IO.Path]::GetTempFileName()
@@ -195,6 +201,13 @@ function Read-Lines($lines, [string]$Side, [object]$Job, [string]$Mode, [int]$Ro
 $versionLines = @(& $python -B "$PSScriptRoot/pytorch-comparison.py" versions 2>$null)
 if ($LASTEXITCODE) { throw 'The PyTorch environment does not start' }
 $pt = @{}; foreach ($l in $versionLines) { $f = $l -split ','; $pt[$f[2]] = ($f[3..($f.Count-1)] -join ',') }
+# cublasGetVersion of the cuBLAS DLL that BloodTorch loads, asked in a separate process with the same call as for PyTorch.
+$cublasBlood = if ($haveCuda) {
+    $dll = "$cudaRoot/bin/x86_64/cublas64_13.dll"
+    $q = 'import ctypes,sys; l=ctypes.WinDLL(sys.argv[1]); h=ctypes.c_void_p(); v=ctypes.c_int(); assert l.cublasCreate_v2(ctypes.byref(h))==0 and l.cublasGetVersion_v2(h,ctypes.byref(v))==0; print(v.value)'
+    $v = @(& $python -I -B -c $q $dll 2>$null)
+    "$($v -join '') (file version $((Get-Item $dll).VersionInfo.FileVersion))"
+}
 $smiHeader = (& nvidia-smi 2>$null | Select-String 'CUDA UMD Version|CUDA Version' | Select-Object -First 1)
 $meta = [ordered]@{
     smoke = [bool]$Smoke
@@ -212,6 +225,9 @@ $meta = [ordered]@{
     gpu_columns = 'name, driver_version, memory.total, memory.used, compute_cap, clocks.sm, clocks.max.sm, power.draw, temperature.gpu'
     driver_cuda_version = if ($smiHeader) { ($smiHeader.Line -replace '.*CUDA (UMD )?Version:\s*([0-9.]+).*','$2') } else { 'unknown' }
     cuda_toolkit_of_bloodtorch = if ($haveCuda) { Split-Path $cudaRoot -Leaf } else { 'not used' }
+    cublas_of_bloodtorch = if ($haveCuda) { $cublasBlood } else { 'not used' }
+    cublas_of_torch = $pt['cublas_version']
+    mkl_library_of_torch = $pt['mkl_library']
     blood = ((& "$root/.tools/bin/blood.exe" --version) -join ' ')
     clang = ((& "$root/.tools/llvm/bin/clang-23.exe" --version) | Select-Object -First 1)
     msvc = (Split-Path $msvc -Leaf)
