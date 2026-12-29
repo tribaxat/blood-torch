@@ -288,6 +288,25 @@ test "a shared parameter is updated once, from the sum of its uses" {
     assert a.states[0].step == 1
 }
 
+test "an optimizer stages a complete update before replacing any parameter storage" {
+    let ps = ParamSet.new()
+    let a = ps.register("first",optim_tensor([2.0,-2.0],[2])?)?
+    let b = ps.register("last",optim_tensor([1.0],[1])?)?
+    let o = optim_adamw(ps,.Constant { rate: 0.1 },0.0,.None,0.95)?
+    optim_grad(mut ps,a,[1.0,-1.0])
+    optim_grad(mut ps,b,[3.0e38])
+    let original = o.save(ps)?
+    let first = ps.value(a).edits()
+    let last = ps.value(b).edits()
+    assert optim_refusal(mut o,mut ps) == .Some(OptimError.NonFinite)
+    assert o.save(ps)? == original && optim_same(ps,a,[2.0,-2.0]) && optim_same(ps,b,[1.0])
+    assert ps.value(a).edits() == first && ps.value(b).edits() == last
+    optim_grad(mut ps,b,[0.5])
+    let _ = o.step(mut ps)?
+    assert ps.value(a).edits() == first+1 && ps.value(b).edits() == last+1
+    assert ps.grad(a).values() == [1.0,-1.0] && ps.grad(b).values() == [0.5]
+}
+
 test "a refused update changes no value, moment, counter or byte" {
     let nan = std.f32.from_bits(0x7fc00000)
     let inf = std.f32.from_bits(0x7f800000)

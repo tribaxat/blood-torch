@@ -142,15 +142,21 @@ optimizer step. Exclude the reference comparisons between those stages.
 Compare these diagnostics separately from the existing warm update
 counters and time windows. The timing and correctness rules stay the same.
 
-[`verify/gpt-benchmark.ps1`](../verify/gpt-benchmark.ps1) times one update of both trainers on one thread, the same weights, ids and targets, with two warm-up windows and five sample windows per case, the order within a window pair alternating. Before any timing it compares the first update and stops if the loss differs by more than 1e-5, any gradient by more than 1e-4 of the largest gradient of the same named parameter (the bound of the tests), or the weights differ by as much as the largest weight (a coarse sanity check only; the tests hold the weight bound). It records input hashes, source hashes, raw windows, bytes and calls requested from the heap by one warm update, and the peak resident size of one process per trainer. It is not run in CI. One run on a quiet machine is recorded in [benchmarks/composable-gpt](../benchmarks/composable-gpt/README.md): the composed update took 1.40 to 1.60 times as long as the specialized one, more at longer contexts. That run is of the model before the fused nodes above and has not been repeated with this protocol.
+After validating the embedding, the composed model reserves tape capacity
+for the remaining nodes, including 26 per transformer block. This avoids
+repeated growth. The [optimizer](optimizers.md) still checks a whole
+update before committing it. A first [custom contribution](extending.md)
+can supply the parent's gradient buffer. The tape still runs on one thread.
+
+[`verify/gpt-benchmark.ps1`](../verify/gpt-benchmark.ps1) times one update of both trainers on one thread, the same weights, ids and targets, with two warm-up windows and five sample windows per case, the order within a window pair alternating. Before any timing it compares the first update and stops if the loss differs by more than 1e-5, any gradient by more than 1e-4 of the largest gradient of the same named parameter (the bound of the tests), or the weights differ by as much as the largest weight (a coarse sanity check only; the tests hold the weight bound). It records input hashes, source hashes, raw windows, bytes and calls requested from the heap by one warm update, and the peak resident size of one process per trainer. It is not run in CI. One run on a quiet machine is recorded in [benchmarks/composable-gpt](../benchmarks/composable-gpt/README.md): the composed update took 1.40 to 1.60 times as long as the specialized one, more at longer contexts. That run is of the model before the fused nodes above.
 
 ## Where the composed update is still slower or larger
 
 Read from timing each node of a recorded update, on a shared machine, so as order only.
 
-- **Matrix products.** `op_block` takes the dot path for a product against a transposed operand with one accumulator, which is bound by the latency of the fused multiply-add, and the axpy path reloads and stores the output row for every `p`. Register blocking would speed up every operator and both layers of backward. It changes the summation order of every product, so it is a change of its own. Most of the update is spent in the projections now.
+- **Matrix products.** Projections and their gradients use the [blocked CPU kernels](operators.md#which-layout-takes-which-path). The tape runs these operations on one thread.
 - **Bias adds and gradients.** Every bias add is a node with its own output, and its gradient is a reduction over the rows through the f64 column path of `op_reduce`, one conversion and add per element.
-- **Fused nodes return a gradient.** A node made with `GradTape.custom` returns a new tensor that backward adds into the parent's buffer, one allocation and one pass more than a rule that adds in place.
+- **Custom nodes.** A rule returns a gradient tensor. The tape can adopt its storage for a first contribution, with a pass to preserve signed zero. It adds subsequent contributions to the parent's buffer.
 - **Attention is not blocked.** The kernel walks the keys of a query one by one over the whole context, as the specialized trainer does, so at long contexts it is bound by reads of k and v that no longer fit in cache.
 - **Layer norm** recomputes its statistics in f64 in the backward pass, as documented in [layers](layers.md).
 - **Parameter digests.** Every `t.param` reads the whole parameter once to record a digest, and `backward` reads it again. The tied table is read four times. This is small against the arithmetic here and grows with the parameter count.

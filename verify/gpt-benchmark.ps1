@@ -109,7 +109,11 @@ foreach ($line in $peakLines) {
 # Every case has 7 windows per variant, one allocation line each, three checks and four peak lines per variant.
 $cases = $windows.case | Sort-Object -Unique
 if (@($cases).Count -ne 3) { throw "Expected 3 cases, got $(@($cases).Count)" }
+if ($stages.Count -ne 9) { throw "Expected nine stage records, got $($stages.Count)" }
 foreach ($c in $cases) {
+    if (@($stages | Where-Object case -eq $c | Select-Object -ExpandProperty nodes -Unique).Count -ne 1) {
+        throw "Inconsistent node counts for $c"
+    }
     foreach ($stage in 'forward','backward','optimizer') {
         $rows = @($stages | Where-Object { $_.case -eq $c -and $_.stage -eq $stage })
         if ($rows.Count -ne 1 -or $rows[0].nodes -le 0 -or $rows[0].allocs -le 0 -or $rows[0].bytes -le 0) {

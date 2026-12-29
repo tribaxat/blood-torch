@@ -48,7 +48,11 @@ Operations take the `ParamSet` because a parameter leaf is read from the set, no
 
 ### Mutation counter
 
-`Tensor.edits()` counts calls of `Tensor.set` and `Tensor.values_mut`. Every write to tensor storage has to go through one of them, so a new write path must bump the count. Reads, views and `clone` do not bump it. A clone starts at its source's count.
+`Tensor.edits()` counts writes through `Tensor.set` and access through
+`Tensor.values_mut` or a writable view. A successful [optimizer step](optimizers.md)
+also counts one edit for each unfrozen parameter when it replaces the storage.
+Reads, read-only views and `clone` leave the count alone. A clone starts
+at its source's count.
 
 ### Holes and how they are closed
 
@@ -117,7 +121,9 @@ pwsh -NoProfile -File verify/tensor.ps1
 | slice | Only the selected region is written. The rest of the source gradient stays 0. An empty slice writes nothing. |
 | broadcast | Output elements on a stretched axis share one position, so their gradients add: the backward sums over the stretched axes. Stretching a length-1 axis to 0 sums nothing and gives 0. |
 
-The scratch gradient of a node is allocated before the pass and added to the set at the end, as for `add` and `mul`, so the stale-parameter check, atomic writes and seed validation apply unchanged. Chained views are separate nodes and the rule is applied once per node.
+Scratch gradients are created as contributions arrive and added to the
+set at the end. Staleness checks, atomic writes and seed validation apply
+unchanged. Chained views are separate nodes and the rule is applied once per node.
 
 ## Checking a gradient
 

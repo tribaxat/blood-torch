@@ -374,6 +374,12 @@ priv fn gpt_tape_logits(m: GptTape, mut t: GradTape, ps: ParamSet, ids: [u64], t
     let rows = ids.len()/time
     let heads = w/32
     let first = m.wte.forward(mut t,ps,ids)?
+    // Embedding validation has succeeded. Reserve the reshape, 26 nodes per block,
+    // the final norm and tied head, and one optional loss. This is only a capacity hint.
+    let extra = 8+26*m.blocks.len()
+    t.vals.reserve(extra)
+    t.slots.reserve(extra)
+    if t.recording() { t.ops.reserve(extra) }
     let x = t.reshape(ps,first,[rows,time,w])?
     for i in 0..m.blocks.len() {
         let b = m.blocks[i]

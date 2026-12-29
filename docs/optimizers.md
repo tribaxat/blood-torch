@@ -37,7 +37,13 @@ AdamW is not a second implementation. `step` scales the gradient by the clip fac
 
 ## Refusals
 
-`step` computes every new value and moment aside, checks them, and only then writes. It fails and changes no value, moment, counter or setting on:
+`step` prepares all new values and moments separately and checks them
+before replacing any parameter storage. SGD writes its candidate values
+directly. AdamW copies the current values and moments, reads unscaled
+gradients directly and reuses one scratch vector when clipping scales
+them. A successful step replaces each unfrozen parameter's storage and
+counts one edit. A refusal leaves the original storage, edit counts,
+moments, counters and settings unchanged.
 
 | `OptimError` | Cause |
 | --- | --- |

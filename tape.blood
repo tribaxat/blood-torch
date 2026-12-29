@@ -390,8 +390,8 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
                 },
                 .Custom { inputs, saved, rule, .. } => {
                     let g = tape_take(mut grads,i)?
-                    let wants = Vec.new<bool>()
-                    let views = Vec.new<view Tensor>()
+                    let wants = Vec.with_capacity<bool>(inputs.len())
+                    let views = Vec.with_capacity<view Tensor>(inputs.len())
                     for k in 0..inputs.len() { wants.push(need[inputs[k].at]); views.push(t.operand(ps,inputs[k])) }
                     let back = CustomBack { grad: g, inputs: views, out: t.operand(ps,Var { at: i }), saved, wants }
                     let r = rule(back)
@@ -400,8 +400,21 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
                     for k in 0..inputs.len() {
                         if r[k].layout().shape() != t.operand(ps,inputs[k]).layout().shape() { fail TapeError.CustomShape { input: k } }
                     }
-                    for k in 0..inputs.len() {
-                        if need[inputs[k].at] { tape_need(mut grads,t,ps,inputs[k].at)?; grads[inputs[k].at].add_from(r[k]) }
+                    for item in 0..inputs.len() {
+                        let parent = inputs[item].at
+                        if need[parent] {
+                            if grads[parent].layout().shape() == r[item].layout().shape() {
+                                grads[parent].add_from(r[item])
+                            } else {
+                                // Adopt the first contribution. Preserve the original zero + value
+                                // operation (including -0.0) and the edit count seen by a parent rule.
+                                let first = tape_take(mut r,item)?
+                                first.edits = 0
+                                let data = first.values_mut()
+                                for j in 0..data.len() { data[j] = 0.0+data[j] }
+                                Tensor.release(tape_swap(mut grads,parent,move first)?)
+                            }
+                        }
                     }
                 },
                 .Input | .Leaf { .. } => (),

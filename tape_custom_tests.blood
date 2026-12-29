@@ -84,6 +84,29 @@ priv fn ct_run(mut ps: ParamSet, grad: bool) -> f32 fails { TapeError, TensorErr
 
 priv fn ct_grad(ps: ParamSet, id: ParamId) -> Vec<f32> { ps.grad(id).values().to_vec() }
 
+priv fn ct_minus_zero(b: CustomBack) -> Vec<Tensor> {
+    let r = ct_one(Vec.new<Tensor>(),Vec.filled<f32>(1,1.0),[1])
+    r[0].set([0],2.0)
+    r[0].set([0],std.f32.from_bits(0x80000000))
+    r
+}
+
+priv fn ct_observe_zero(b: CustomBack) -> Vec<Tensor> {
+    // Observe before the final addition to the ParamSet, which would itself clear the sign.
+    assert b.grad.values()[0].to_bits() == 0 && b.grad.edits() == 1
+    ct_one(Vec.new<Tensor>(),Vec.filled<f32>(1,7.0),[1])
+}
+
+test "a first custom contribution still adds to positive zero with one edit" {
+    let ps = ParamSet.new()
+    let w = ps.add(ct_tensor([1.0])?)?
+    let t = GradTape.new(true)
+    let a = ct_identity(mut t,ps,t.param(ps,w)?,Devices.cpu_only(),ct_observe_zero)?
+    let b = ct_identity(mut t,ps,a,Devices.cpu_only(),ct_minus_zero)?
+    t.backward_with(mut ps,b,ct_tensor([1.0])?)?
+    assert ps.grad(w).at([0]) == 7.0
+}
+
 test "a custom operator passes GradCheck" {
     let ps = ParamSet.new()
     let _ = ps.add(ct_tensor([0.3,-0.8,1.4])?)?

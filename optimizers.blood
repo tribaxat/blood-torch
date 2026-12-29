@@ -115,21 +115,31 @@ fn Optimizer.step(mut o: Optimizer, mut ps: ParamSet) -> f32 fails { OptimError 
     if !std.f32.is_finite(rate) || !std.f32.is_finite(norm) { fail OptimError.NonFinite }
     // Same expression as AdamW.apply, with the limit 1.0 replaced by the configured one.
     let scale: f32 = match o.clip { .Some(c) => std.f32.min(1.0,c/(norm+0.000001)), .None => 1.0 }
-    let values = Vec.new<Vec<f32>>()
-    let states = Vec.new<AdamW>()
+    let values = Vec.with_capacity<Vec<f32>>(o.frozen.len())
+    let states = Vec.with_capacity<AdamW>(o.frozen.len())
+    // Only clipped AdamW needs materialized scaled gradients. Reuse one entry's capacity.
+    let scaled = Vec.new<f32>()
     for i in 0..o.frozen.len() {
         let p = Vec.new<f32>()
         let st = AdamW.new(0)
         if !o.frozen[i] {
-            let g = Vec.new<f32>()
-            for x in ps.grads[i].values() { g.push(x*scale) }
-            for x in ps.values[i].values() { p.push(x) }
+            let g = ps.grads[i].values()
+            let current = ps.values[i].values()
             if o.kind == .Adamw {
+                p = current.to_vec()
                 st = o.states[i].clone()
-                let _ = st.apply(mut p,g,rate,o.beta2,o.decay,false)
+                if scale == 1.0 {
+                    let _ = st.apply(mut p,g,rate,o.beta2,o.decay,false)
+                } else {
+                    scaled.clear()
+                    scaled.reserve(g.len())
+                    for x in g { scaled.push(x*scale) }
+                    let _ = st.apply(mut p,scaled,rate,o.beta2,o.decay,false)
+                }
                 for x in st.second { if !std.f32.is_finite(x) { fail OptimError.NonFinite } }
             } else {
-                for k in 0..p.len() { p[k] = p[k]*(1.0-rate*o.decay)-rate*g[k] }
+                p = Vec.with_capacity<f32>(g.len())
+                for k in 0..g.len() { p.push(current[k]*(1.0-rate*o.decay)-rate*(g[k]*scale)) }
             }
             for x in p { if !std.f32.is_finite(x) { fail OptimError.NonFinite } }
         }
@@ -138,8 +148,10 @@ fn Optimizer.step(mut o: Optimizer, mut ps: ParamSet) -> f32 fails { OptimError 
     }
     for i in 0..o.frozen.len() {
         if !o.frozen[i] {
-            let w = ps.values[i].values_mut()
-            for k in 0..w.len() { w[k] = values[i][k] }
+            // Validation is complete. Move the candidate storage and count exactly one edit.
+            let next = std.mem.replace(mut values[i],Vec.new<f32>())
+            ps.values[i].data = move next
+            ps.values[i].edits = ps.values[i].edits+1
             if o.kind == .Adamw { let fresh = std.mem.replace(mut states[i],AdamW.new(0)); let _ = std.mem.replace(mut o.states[i],fresh) }
         }
     }

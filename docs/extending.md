@@ -83,13 +83,19 @@ The declaration is stored on the node. `GradTape.require(device)` reads it: it r
 
 ## Ownership rules
 
+The tape validates all the tensors returned by a rule before consuming
+any of them. It can reuse the first contribution's storage for a parent.
+It still adds positive zero to each element and counts one edit, so a
+parent rule sees the same signed zeros and edit count as with a fresh
+accumulator. Later contributions add to that buffer in input order.
+
 | Value | Owner and rule |
 | --- | --- |
 | The output tensor given to `custom` | Moves into the tape. The tape owns it until `clear` or `release`. |
 | `saved` | Moves into the node. The rule reads it through `CustomBack.saved` and cannot change it. |
 | `CustomBack.grad`, `inputs`, `out`, `saved` | Read views that live for the one call of the rule. They cannot be stored, returned or written. Copy a value if you need it later. |
-| The tensors the rule returns | New, owned by the rule until it returns, then by the library. It reads them, adds each into the buffer of its parent and drops them. The rule keeps no alias. |
-| A parent's gradient buffer | Made and owned by the library. The rule never sees it, so it cannot overwrite or corrupt the sum of the other contributions. |
+| The tensors the rule returns | New, owned by the rule until it returns, then by the library. It can adopt the first contribution as its parent's buffer. Other contributions are dropped after accumulation. The rule keeps no alias. |
+| A parent's gradient buffer | Owned by the library. A contributing rule cannot write into the running sum. |
 | A parameter used by the node | Read from the `ParamSet` like any parameter. Its leaf records the edit count and digest, so a write after recording is `Stale { param }`. |
 
 What the rule must not do: write into any input, allocate a result of another shape, depend on state outside `CustomBack` (a stored function cannot capture), or fail. A stored function cannot name a failure. A rule that cannot allocate returns fewer tensors than inputs, and the library answers with `CustomCount`. Values are not checked for NaN or infinity. They flow on, as in the built-in operators.
