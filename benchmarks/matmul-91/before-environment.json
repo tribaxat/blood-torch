@@ -1,0 +1,15 @@
+{
+  "suite": "matmul",
+  "revision": "4d8d2f7459bf7ab21da4203b6dfbac95bd097e2f",
+  "dirty": false,
+  "started_utc": "2026-12-29T15:11:44.2203073Z",
+  "cpu": "AMD Ryzen 7 5700X 8-Core Processor             ",
+  "cores": 8,
+  "os": "Microsoft Windows NT 10.0.26300.0",
+  "cpu_load_before": 3,
+  "blood": "blood 0.0.25 (#02fef4fd, store vintage #e480e909)",
+  "build": "blood build --release",
+  "program_sha256": "EA1CC3835B37F7F1EBF4D28C96511650177369A95A65C554A72C760D3B9484A5",
+  "operators_sha256": "2AB1E7C7060B741EFAA73CAC0667CEB9244F05A962BB2B6F903F7E994FEB5BA1",
+  "driver_sha256": "3C785B68A32925AD49B5C59E4A9384D289AB8DDC9E121529E7CFC1F5A41E6447"
+}

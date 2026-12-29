@@ -127,6 +127,9 @@ Each operator has a variant with an explicit worker count, declared `needs { std
 
 ### Large matrix profile
 
+The [#91 profile](../benchmarks/matmul-91/README.md) records all layouts
+before and after blocking, including the initial rounding regression.
+
 Run `pwsh -NoProfile -File verify/operator-profile.ps1 -Suite matmul` alone.
 This release-build diagnostic times 512×1024 by 1024×512 products in all
 four storage layouts. Each input is filled with multiples of 1/4 in

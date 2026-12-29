@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [#91](https://github.com/tribaxat/blood-torch/issues/91) blocked CPU matrix products and shared packed right operands across workers. In the [large matrix profile](benchmarks/matmul-91/README.md), single-thread medians fell from 22.84–29.85 ms to 10.73–12.75 ms across four layouts on one Ryzen 7 5700X.
 - [#103](https://github.com/tribaxat/blood-torch/issues/103) keeps scratch sources under `runs/` out of the [root build](docs/stack.md#components). The distribution check rejects invalid UTF-8 in tracked text and reports the file name.
 - [#101](https://github.com/tribaxat/blood-torch/issues/101) added [comparison protocol v3](docs/pytorch-comparison.md#version-3). The driver samples GPU activity during timed CUDA processes. The report validates the planned variants and checks and flags round-median spreads above 1.6. Older run folders need the reporter from their original revision.
 - [#97](https://github.com/tribaxat/blood-torch/issues/97) fixed a [CUDA tape](docs/cuda-tensors.md#gradients) cleanup error. A failed final cache eviction now reports `CudaCall.Free` before backward writes gradients, so retrying cannot add the same update twice. The [32 MiB host buffer limit](docs/memory.md#cuda-tensor-cache) now includes unused buffers from earlier graphs.
