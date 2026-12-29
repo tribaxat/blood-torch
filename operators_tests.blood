@@ -776,6 +776,59 @@ priv fn ot_bits_reduce(v: TensorView, axes: [u64], w: u64) needs { std.tasks.Tas
     ot_bits(v.max_parallel(axes,false,w)?,v.max(axes,false)?)
 }
 
+// In the pinned std.tasks.par_for_chunks_mut, only a split into multiple chunks
+// asks Tasks.width(). Count that decision and delegate to the real scheduler.
+priv fn ot_release_dispatch_counter(move c: std.sync.Shared<std.sync.Atomic<u64>>) { std.sync.Shared.release_atomic(move c) }
+priv layer OtObserve(move count: std.sync.Shared<std.sync.Atomic<u64>>): std.tasks.Tasks needs { std.tasks.Tasks } {
+    defer ot_release_dispatch_counter(move count)
+    fn width() -> u64 {
+        let _ = count.with { c => c.fetch_add(1,.Relaxed) }
+        std.tasks.Tasks.width()
+    }
+    ..
+}
+
+priv fn ot_dispatches(count: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 {
+    count.with { c => c.load(.Relaxed) }
+}
+
+test "every parallel operator dispatches multiple chunks with two three and eight workers" {
+    let calls = std.sync.Shared.new_atomic<u64>(0)
+    defer ot_release_dispatch_counter(move calls)
+    provide { std.tasks.PoolTasks, OtObserve(calls.share()) } {
+        let a = ot_fill([1024,1024],0)?
+        let x = a.view()
+        let b = ot_fill([1024],2)?
+        let y = b.view()
+        let m = ot_fill([256,128],3)?
+        let n = ot_fill([128,64],4)?
+        for w in [2u64,3,8] {
+            let start = ot_dispatches(calls)
+            ot_bits(x.add_parallel(y,w)?,x.add(y)?)
+            assert ot_dispatches(calls) == start+4
+            ot_bits(x.sub_parallel(y,w)?,x.sub(y)?)
+            assert ot_dispatches(calls) == start+8
+            ot_bits(x.mul_parallel(y,w)?,x.mul(y)?)
+            assert ot_dispatches(calls) == start+12
+            ot_bits(x.div_parallel(y,w)?,x.div(y)?)
+            assert ot_dispatches(calls) == start+16
+            ot_bits(x.sum_parallel([0],false,w)?,x.sum([0],false)?)
+            assert ot_dispatches(calls) == start+17
+            ot_bits(x.mean_parallel([1],true,w)?,x.mean([1],true)?)
+            assert ot_dispatches(calls) == start+18
+            ot_bits(x.max_parallel([1],false,w)?,x.max([1],false)?)
+            assert ot_dispatches(calls) == start+19
+            ot_bits(m.view().matmul_parallel(n.view(),w)?,m.view().matmul(n.view())?)
+            assert ot_dispatches(calls) == start+20
+            // A single result, a single worker and a small job do not sample the scheduler.
+            let _ = x.sum_parallel([0,1],false,w)?
+            let _ = x.mul_parallel(y,1)?
+            let _ = y.add_parallel(y,w)?
+            assert ot_dispatches(calls) == start+20
+        }
+    }
+}
+
 test "parallel elementwise operators give the single-thread bits for every worker count" {
     provide { std.tasks.PoolTasks } {
         for w in [0u64,1,2,3,8,64,18446744073709551615] {

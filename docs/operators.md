@@ -179,6 +179,25 @@ The two write rows use zero placeholders for those counters. The repeat
 interval also includes one read and sink addition after the first write.
 Neither measurement determines OS allocator policy.
 
+### Dispatch thresholds
+
+Run `pwsh -NoProfile -File verify/operator-profile.ps1 -Suite thresholds`
+alone in a normal release build. Use the public operators and eight requested
+workers with the production thresholds. Compare to ordinary operators.
+Test work sizes from 32,768 to 1,048,576 in powers of two. Arithmetic
+and reductions use 512 columns. Time all four arithmetic operations, row
+sum, mean and max, and column sum. Matrix products use 32 inner terms
+and 32 output columns. Work units are as in the threshold table.
+
+Check all bits before timing. Alternate which variant starts first and
+run 4,194,304 work units per window. Keep the two warmups and use the
+median of five samples. For each family consider the current floor of
+65,536 and larger sizes. Pick the first size where every measured member
+is faster in the parallel variant both there and at the next size.
+If none qualifies, retain the current floor and report the uncertainty.
+The smaller control exercises the fallback and cannot show whether a
+lower cutoff would win.
+
 ### Correctness tests
 
 ```powershell

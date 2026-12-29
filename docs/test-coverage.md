@@ -136,6 +136,12 @@ A missing reply or failed process in a successful session fails the check.
   parallel add with ordinary add and separates storage costs from computation.
   The large elementwise test checks allocations on both sides of the
   block threshold, partial rows, broadcast, transposes and signed zero.
+  The multiple-chunk test wraps `Tasks.width` in the test package. With
+  the pinned compiler, `par_for_chunks_mut` samples width only for more
+  than one chunk. Check all eight operations at 2, 3 and 8 workers.
+  This proves task dispatch, without promising simultaneous execution
+  on different cores. Measure [thresholds](operators.md#dispatch-thresholds)
+  with the uninstrumented release build.
 - [gpt-benchmark.ps1](../verify/gpt-benchmark.ps1) records [heap counters
   by stage](composable-gpt.md#measuring) alongside the unchanged update windows.
   `tape_custom_tests` observes positive zero and one edit in the receiving

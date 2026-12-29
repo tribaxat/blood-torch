@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 # Local release profiles. Use the same competing-process guard as operators-benchmark.ps1.
-param([ValidateSet('matmul','elementwise')][string]$Suite='matmul')
+param([ValidateSet('matmul','elementwise','thresholds')][string]$Suite='matmul')
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $root=Split-Path $PSScriptRoot
@@ -50,12 +50,20 @@ try {
             throw 'Unexpected matrix fixture set'
         }
         $expected=@('nn','nt','tn','tt' | ForEach-Object { "$_/single"; "$_/parallel" }) + 'component/zero','component/gather'
-    } else {
+    } elseif ($Suite -eq 'elementwise') {
         if (($fixtures.Name -join ',') -ne 'a_large.f32,a_small.f32,b_large.f32,b_small.f32' -or
             ($fixtures.Length -ne 4) -or (($fixtures | ForEach-Object Length) -join ',') -ne '33554432,1048576,33554432,1048576') {
             throw 'Unexpected elementwise fixture set'
         }
         $expected=@('reserve','first','repeat','zeros','compute','total' | ForEach-Object { "small/$_"; "large/$_" })
+    } else {
+        if (($fixtures.Name -join ',') -ne 'a.f32,b.f32,m.f32,n.f32' -or
+            (($fixtures | ForEach-Object Length) -join ',') -ne '4194304,4194304,131072,4096') { throw 'Unexpected threshold fixtures' }
+        $expected=foreach ($units in 32768,65536,131072,262144,524288,1048576) {
+            foreach ($op in 'add','sub','mul','div','sum','mean','max','column','matmul') {
+                "${op}_$units/single"; "${op}_$units/parallel"
+            }
+        }
     }
     $fixtures | ForEach-Object {
         [pscustomobject]@{file=$_.Name;bytes=$_.Length;sha256=(Get-FileHash $_.FullName).Hash}
@@ -65,6 +73,7 @@ try {
     foreach ($g in $groups) {
         $reps=if ($g.Name -like '*/single') {2} elseif ($g.Name -like '*/parallel') {5} else {10}
         if ($Suite -eq 'elementwise') { $reps=if ($g.Name -like 'small/*') {50} else {5} }
+        if ($Suite -eq 'thresholds') { $reps=4194304/[int](($g.Name -split '[_/]')[1]) }
         if (($g.Group.index -join ',') -ne '0,1,2,3,4,5,6' -or ($g.Group | Where-Object { [int]$_.reps -ne $reps })) {
             throw "Invalid windows for $($g.Name)"
         }

@@ -1,5 +1,9 @@
 # CPU tensors
 
+The initial `edits()` count of an operator result is an implementation
+detail. Compare counts on the same tensor across writes. See the
+[tape's mutation checks](autograd.md#mutation-counter).
+
 This API is new in 0.5.0 and is not part of the v0.4.0 tag. The GPT library, workers and file formats do not use it.
 
 ```blood
