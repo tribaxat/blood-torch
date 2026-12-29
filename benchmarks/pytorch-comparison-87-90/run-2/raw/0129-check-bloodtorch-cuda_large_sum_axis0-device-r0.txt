@@ -1,0 +1,2 @@
+info,device,NVIDIA GeForce RTX 3090
+sink,-226.0625,live_bytes_at_close,0

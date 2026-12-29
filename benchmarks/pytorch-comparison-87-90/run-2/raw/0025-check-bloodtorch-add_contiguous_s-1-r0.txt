@@ -1,0 +1,3 @@
+info,add_contiguous_s,threads,1
+check,add_contiguous_s,into_vs_library,0,0,pass
+sink,1.5

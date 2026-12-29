@@ -1,0 +1,11 @@
+info,mul_contiguous_s,threads,8
+check,mul_contiguous_s,result_vs_bloodtorch,0,0,pass
+check,mul_contiguous_s,parallel_result_vs_bloodtorch,0,0,pass
+check,mul_contiguous_s,into_result_vs_bloodtorch,0,0,pass
+window,mul_contiguous_s,library,warmup,0,200,3090800
+window,mul_contiguous_s,library,warmup,1,200,2338700
+window,mul_contiguous_s,library,sample,2,200,2500000
+window,mul_contiguous_s,library,sample,3,200,2704300
+window,mul_contiguous_s,library,sample,4,200,2797800
+window,mul_contiguous_s,library,sample,5,200,3001100
+window,mul_contiguous_s,library,sample,6,200,3614800

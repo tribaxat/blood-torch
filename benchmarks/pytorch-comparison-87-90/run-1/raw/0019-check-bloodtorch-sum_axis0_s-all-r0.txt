@@ -1,0 +1,5 @@
+info,sum_axis0_s,threads,1
+info,sum_axis0_s,workers_parallel,8
+check,sum_axis0_s,parallel_vs_library,0,0,pass
+check,sum_axis0_s,into_vs_library,0,0,pass
+sink,-3.25

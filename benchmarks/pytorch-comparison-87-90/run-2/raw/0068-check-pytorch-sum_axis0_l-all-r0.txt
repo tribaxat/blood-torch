@@ -1,0 +1,4 @@
+info,sum_axis0_l,threads,8
+check,sum_axis0_l,result_vs_bloodtorch,0,0,pass
+check,sum_axis0_l,parallel_result_vs_bloodtorch,0,0,pass
+check,sum_axis0_l,into_result_vs_bloodtorch,0,0,pass

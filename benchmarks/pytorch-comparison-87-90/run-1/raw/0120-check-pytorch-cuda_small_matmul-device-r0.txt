@@ -1,0 +1,5 @@
+info,cuda_small_matmul,threads,8
+check,cuda_small_matmul,result_vs_bloodtorch,0,0,pass
+check,cuda_small_matmul,random_pytorch_vs_float64,1.49448553e-06,8.37698429e-05,pass
+check,cuda_small_matmul,random_bloodtorch_vs_float64,1.49448553e-06,8.37698429e-05,pass
+info,cuda_small_matmul,device,NVIDIA GeForce RTX 3090

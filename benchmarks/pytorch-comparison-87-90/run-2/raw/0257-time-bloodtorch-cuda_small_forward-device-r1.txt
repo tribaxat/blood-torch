@@ -1,0 +1,9 @@
+info,device,NVIDIA GeForce RTX 3090
+window,small_forward,library,warmup,0,100,11432200
+window,small_forward,library,warmup,1,100,11586000
+window,small_forward,library,sample,2,100,11376200
+window,small_forward,library,sample,3,100,11156500
+window,small_forward,library,sample,4,100,11478900
+window,small_forward,library,sample,5,100,11597500
+window,small_forward,library,sample,6,100,12112200
+sink,2379704.2,live_bytes_at_close,0

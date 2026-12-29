@@ -1,0 +1,5 @@
+info,add_contiguous_l,threads,1
+info,add_contiguous_l,workers_parallel,8
+check,add_contiguous_l,parallel_vs_library,0,0,pass
+check,add_contiguous_l,into_vs_library,0,0,pass
+sink,-1.5

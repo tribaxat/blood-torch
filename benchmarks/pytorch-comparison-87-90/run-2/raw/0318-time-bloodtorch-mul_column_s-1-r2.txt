@@ -1,0 +1,17 @@
+info,mul_column_s,threads,1
+check,mul_column_s,into_vs_library,0,0,pass
+window,mul_column_s,library,warmup,0,200,40465500
+window,mul_column_s,into,warmup,0,200,5999600
+window,mul_column_s,into,warmup,1,200,6089700
+window,mul_column_s,library,warmup,1,200,39522600
+window,mul_column_s,library,sample,2,200,39639100
+window,mul_column_s,into,sample,2,200,5999600
+window,mul_column_s,into,sample,3,200,5981400
+window,mul_column_s,library,sample,3,200,39634400
+window,mul_column_s,library,sample,4,200,39722600
+window,mul_column_s,into,sample,4,200,5974400
+window,mul_column_s,into,sample,5,200,6015200
+window,mul_column_s,library,sample,5,200,39638800
+window,mul_column_s,library,sample,6,200,39506900
+window,mul_column_s,into,sample,6,200,6206300
+sink,-7352.5
