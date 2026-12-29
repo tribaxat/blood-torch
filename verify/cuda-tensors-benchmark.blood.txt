@@ -96,12 +96,19 @@ fn sync(what: str) needs { bloodtorch.Cuda, std.sys.Stdio } fails { std.Malforme
 }
 
 fn case_name(k: u64) -> str {
+    if k == 8 { return "sum_all" }
     if k == 0 { "upload" } else if k == 1 { "download" } else if k == 2 { "add_bcast" } else if k == 3 { "mul" } else if k == 4 { "sum_axis0" } else if k == 5 { "matmul" } else if k == 6 { "forward" } else { "backward" }
 }
 
 // One call of case `k`. Returns a value that depends on the result, for the sink.
 fn unit(mut c: bloodtorch.CudaContext, mut r: Rig, k: u64, dev: bool) -> f32
     needs { bloodtorch.Cuda } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError } {
+    if k == 8 {
+        if !dev { return r.z.view().sum([0,1],false)?.at([]) }
+        let d = bloodtorch.CudaTensor.reduce(mut c,r.dz,[0,1],false,.Sum)?
+        bloodtorch.CudaTensor.release(mut c,move d)?
+        return 0.0
+    }
     if k == 0 {
         if !dev { return r.x.clone().values()[0] }
         let d = bloodtorch.CudaTensor.upload(mut c,r.x.view())?
@@ -171,15 +178,27 @@ fn largest(t: bloodtorch.Tensor) -> f64 {
     m
 }
 
+fn fixture(name: str, x: bloodtorch.Tensor) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.with_capacity(x.values().len()*4)
+    for v in x.values() { bytes.push_u32_le(v.to_bits()) }
+    std.sys.Fs.write("$name.f32",std.bytes.Bytes.into_vec(move bytes))?
+}
+
 fn geometry(mut c: bloodtorch.CudaContext, name: str, rows: u64, inner: u64, cols: u64, reps: [u64]) -> f32
-    needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError, std.sys.IoError, std.Malformed } {
+    needs { bloodtorch.Cuda, std.sys.Stdio, std.sys.Fs } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError, std.sys.IoError, std.Malformed } {
     let sink: f32 = 0.0
     point(mut c,name,"before_setup")?
     let r = setup(mut c,rows,inner,cols)?
+    fixture("$name-x",r.x)?
+    fixture("$name-w",r.w)?
+    fixture("$name-b",r.b)?
     point(mut c,name,"after_setup")?
     // Guards, before any timing.
     let zd = bloodtorch.CudaTensor.download(c,r.dz)?
     assert zd.layout().shape() == r.z.layout().shape() && zd.values() == r.z.values()
+    let all = bloodtorch.CudaTensor.reduce(mut c,r.dz,[0,1],false,.Sum)?
+    assert bloodtorch.CudaTensor.download(c,all)?.at([]).to_bits() == r.z.view().sum([0,1],false)?.at([]).to_bits()
+    bloodtorch.CudaTensor.release(mut c,move all)?
     let cv = r.ctape.value(r.cpu,r.croot).at([])
     let dv = bloodtorch.CudaTape.download(c,r.dtape,r.droot)?.at([])
     assert std.f64.abs(dv.to_f64()-cv.to_f64()) <= 0.00001*std.f64.abs(cv.to_f64())
@@ -197,7 +216,7 @@ fn geometry(mut c: bloodtorch.CudaContext, name: str, rows: u64, inner: u64, col
     r.dev.zero_grad()
     point(mut c,name,"after_guards")?
     // Kernel launches of one device call of each case.
-    for k in 0..8 {
+    for k in 0..9 {
         let a = c.launched(.Add)
         let m = c.launched(.Mul)
         let s = c.launched(.Sum)
@@ -207,7 +226,7 @@ fn geometry(mut c: bloodtorch.CudaContext, name: str, rows: u64, inner: u64, col
     }
     point(mut c,name,"after_dispatch")?
     // Windows alternate which variant goes first, so drift does not favour one.
-    for k in 0..8 {
+    for k in 0..9 {
         for i in 0..(WARMUPS+WINDOWS) {
             let phase = if i < WARMUPS { "warmup" } else { "sample" }
             for step in 0..2 {
@@ -232,8 +251,8 @@ pub fn main() fails { std.Malformed, std.sys.IoError, bloodtorch.CudaError, bloo
         std.sys.Stdio.write_out("device ${bloodtorch.device_name()?}\n")?
         let c = bloodtorch.CudaContext.open(0)?
         let sink: f32 = 0.0
-        sink = sink+geometry(mut c,"small",64,128,128,[200,200,200,200,200,200,100,50])?
-        sink = sink+geometry(mut c,"large",512,1024,512,[10,10,10,10,10,3,3,3])?
+        sink = sink+geometry(mut c,"small",64,128,128,[200,200,200,200,200,200,100,50,100])?
+        sink = sink+geometry(mut c,"large",512,1024,512,[10,10,10,10,10,3,3,3,100])?
         let live = c.live()
         bloodtorch.CudaContext.close(move c)?
         std.sys.Stdio.write_out("sink $sink live_bytes_at_close $live\n")?

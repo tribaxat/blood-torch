@@ -144,6 +144,14 @@ Cases of the tape: 21 graphs, each with its forward value, its gradients against
 
 ## Measuring
 
+For #98 the benchmark also times `sum_all`, a reduction of the resident
+`z` over both axes with 100 calls per window. It has the same geometry
+as the loss sum and isolates the reduction from the preceding multiply.
+Use the same two warmups and five samples as below. Compare medians of
+time per call. Keep the original forward case including the square and
+transfers, the exact scalar check on these lattice inputs, the dispatch
+count, the six input hashes and every raw window before and after.
+
 ```powershell
 pwsh -NoProfile -File verify/cuda-tensors-benchmark.ps1
 ```

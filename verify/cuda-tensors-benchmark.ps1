@@ -86,6 +86,11 @@ try {
     $env:Path,$env:LIB,$env:BLOOD_CC = $old
 }
 $lines | Set-Content "$dir/raw.txt"
+$fixtures = @(Get-ChildItem "$dir/*.f32" -File | Sort-Object Name)
+if (($fixtures.Name -join ',') -ne 'large-b.f32,large-w.f32,large-x.f32,small-b.f32,small-w.f32,small-x.f32') { throw 'Missing CUDA fixture' }
+$fixtures | ForEach-Object {
+    [pscustomobject]@{file=$_.Name; bytes=$_.Length; sha256=(Get-FileHash $_.FullName).Hash}
+} | Export-Csv "$dir/fixtures.csv" -NoTypeInformation
 $windows = @(); $dispatch = @(); $memory = @()
 foreach ($line in $lines) {
     $f = $line -split ','
@@ -100,13 +105,14 @@ foreach ($line in $lines) {
 }
 # Every case has 7 windows per variant and one dispatch line, per geometry.
 foreach ($g in 'small','large') {
-    foreach ($c in 'upload','download','add_bcast','mul','sum_axis0','matmul','forward','backward') {
+    foreach ($c in 'upload','download','add_bcast','mul','sum_axis0','matmul','forward','backward','sum_all') {
         foreach ($v in 'cpu','cuda') {
             $n = @($windows | Where-Object { $_.geometry -eq $g -and $_.case -eq $c -and $_.variant -eq $v }).Count
             if ($n -ne 7) { throw "Missing windows for $g $c $v ($n)" }
         }
         if (@($dispatch | Where-Object { $_.geometry -eq $g -and $_.case -eq $c }).Count -ne 1) { throw "Missing dispatch for $g $c" }
     }
+    if (@($dispatch | Where-Object { $_.geometry -eq $g -and $_.case -eq 'sum_all' -and $_.sum -eq 1 }).Count -ne 1) { throw "Missing scalar sum launch for $g" }
     $last = @($memory | Where-Object { $_.geometry -eq $g })[-1]
     if ($last.point -ne 'after_release' -or $last.live_bytes -ne 0) { throw "Device bytes were not returned for $g" }
 }
