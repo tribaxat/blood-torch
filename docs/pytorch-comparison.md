@@ -164,3 +164,34 @@ pwsh -NoProfile -File verify/pytorch-comparison-report.ps1 -Run runs/<folder>
 ```
 
 The driver builds its own two BloodTorch programs inside the run folder. It needs the PyTorch reference environment at `.tools/torch-reference` (or `-ReferencePython`), and for the CUDA cases a CUDA 13 toolkit and an NVIDIA GPU, as in [GPU.md](../GPU.md#gpu-setup). `-NoCuda` runs the CPU cases only. CI never runs it.
+
+## Version 2
+
+Version 1 is everything above. The runs [`benchmarks/pytorch-comparison-v0.5.0`](../benchmarks/pytorch-comparison-v0.5.0/README.md) and [`benchmarks/pytorch-comparison-85-86`](../benchmarks/pytorch-comparison-85-86/README.md) used it, and the text above stays as it was for them. Version 2 adds two BloodTorch variants to the CPU operator cases ([#89](https://github.com/tribaxat/blood-torch/issues/89), [#90](https://github.com/tribaxat/blood-torch/issues/90)). Nothing else changes: the cases, sizes, calls per window, fixtures, windows, rounds, bounds, verdict rules and the GPT and CUDA cases are those of version 1, so a version 2 run stays comparable with both recorded runs. The run records `protocol_version: 2` in `environment.json`, and `report.md` says so in its header. A run without that field is version 1.
+
+### New variants, CPU operators only
+
+| Variant | What runs | Thread settings |
+| --- | --- | --- |
+| BloodTorch `parallel` | The `_parallel` form of the same operator: `matmul_parallel`, `add_parallel`, `mul_parallel` and `sum_parallel`, with `workers` equal to the number of physical cores in `environment.json` (`physical_cores`, 8 on the recorded machine). Allocates its result like `library` | `all` only. Not run in `1`, where one worker is the `library` call |
+| BloodTorch `into` | `add_into`, `mul_into` and `sum_into`, writing into one result tensor allocated once before the windows. It is single threaded. There is no `matmul_into`, so the matrix cases have no `into` variant | `1` and `all`. The setting changes only PyTorch |
+
+The existing `library` variant is unchanged and still runs in both settings. Inside one process the new variants alternate with `library` in each window, the variant that goes first changing with the window index, as the GPT variants do. The worker count is written as an `info` line (`workers_parallel`).
+
+### Correctness for the new variants
+
+Before timing, each new variant is checked as `library` is, and a failed check stops the run:
+
+- Its whole result is equal to PyTorch's, bit for bit. The lattice makes every result exact, so the rule of `library` applies.
+- Its whole result is equal to the BloodTorch `library` result, value for value (`-0.0` equals `0.0`, as in version 1). The BloodTorch process makes this check itself and prints it as a `check` line, since the PyTorch process does not see two BloodTorch results at once.
+
+For `into`, the result tensor is filled with other values before the check call, so a result that only looks right because the tensor already held it fails.
+
+### Report
+
+Every new BloodTorch variant is paired with PyTorch `library`, with the verdict rules of version 1: a `parallel` row and an `into` row for each case that has the variant, next to the `library` row. So an `add` case in `all` has three rows (`library`, `parallel` and `into`), in `1` two (`library` and `into`), and a `matmul` case has `library` in `1` and `library` and `parallel` in `all`.
+
+Timing boundaries differ between the variants, and the report says so with the rows:
+
+- `parallel` times what `library` times: the call, the allocation of its result and its release, with the worker tasks inside.
+- `into` times only the call. Its result exists before the first window and is reused by every call. PyTorch's operator allocates its result inside the window, and PyTorch's own `out=` form is not timed. So an `into` row is not like for like with PyTorch `library`. It shows what a caller who owns the result can save, which includes the page faults of a fresh large result. It carries the note `result allocated outside the window` and must not be quoted without it.
