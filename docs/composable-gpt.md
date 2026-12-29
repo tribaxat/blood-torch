@@ -135,6 +135,9 @@ pwsh -NoProfile -File verify/tensor.ps1
 
 ## Measuring
 
+The [#99 allocation profile](../benchmarks/gpt-allocations-99/README.md)
+reports the results by stage and the warm update totals.
+
 For #99 the script adds `stages.csv` to the existing protocol. On the
 untimed first-update control, record node count and heap calls and bytes
 for the composed forward including tape creation and loss, backward, and

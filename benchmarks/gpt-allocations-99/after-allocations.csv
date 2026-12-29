@@ -1,0 +1,7 @@
+"case","variant","allocs","bytes"
+"layers2_width64_rows16_ctx128","spec","56","45147392"
+"layers2_width64_rows16_ctx128","comp","286","86166720"
+"layers2_width64_rows4_ctx512","spec","56","57926864"
+"layers2_width64_rows4_ctx512","comp","286","92657856"
+"layers1_width32_rows8_ctx32","spec","33","1670952"
+"layers1_width32_rows8_ctx32","comp","171","3860948"
