@@ -439,7 +439,71 @@ fn memory(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda, 
     let free2 = c.free_bytes()?
     let drift2 = if free0 > free2 { free0-free2 } else { free2-free0 }
     note(mut t,"all memory returns after errors (drift $drift2 bytes)",c.live() == 0 && drift2 <= 67108864,"none")?
+    // A released block waits in the cache for the next request of its size and is not cleared. Fill
+    // four blocks of 4096 elements with other data, release them, and run on them: every result must be
+    // written whole, and zeros must clear its block itself.
+    let fill = rough([64,64],91)?
+    let held = Vec.new<bloodtorch.CudaTensor>()
+    for i in 0..4 { held.push(bloodtorch.CudaTensor.upload(mut c,fill.view())?) }
+    for x in move held { bloodtorch.CudaTensor.release(mut c,move x)? }
+    let ra = data([64,64],91)?
+    let rb = data([64,64],92)?
+    bin(mut t,mut c,"on blocks reused from the cache",ra.view(),rb.view())?
+    mm(mut t,mut c,"on blocks reused from the cache",ra.view(),rb.view())?
+    red(mut t,mut c,"on blocks reused from the cache",ra.view(),[0],false)?
+    let again = Vec.new<bloodtorch.CudaTensor>()
+    for i in 0..2 { again.push(bloodtorch.CudaTensor.upload(mut c,fill.view())?) }
+    for x in move again { bloodtorch.CudaTensor.release(mut c,move x)? }
+    let zeroed = bloodtorch.CudaTensor.zeros(mut c,[64,64],.F32)?
+    let hz = bloodtorch.CudaTensor.download(c,zeroed)?
+    let allzero = true
+    for v in hz.values() { if v.to_bits() != 0 { allzero = false } }
+    note(mut t,"zeros clears a block that was reused from the cache",allzero,"none")?
+    bloodtorch.CudaTensor.release(mut c,move zeroed)?
+    // Blocks of 100 different sizes pass through the cache, which holds at most 32 MiB.
+    let free3 = c.free_bytes()?
+    for i in 0..100 {
+        let big = bloodtorch.CudaTensor.zeros(mut c,[262144+i*64],.F32)?
+        bloodtorch.CudaTensor.release(mut c,move big)?
+    }
+    let free4 = c.free_bytes()?
+    let drift4 = if free3 > free4 { free3-free4 } else { free4-free3 }
+    note(mut t,"100 blocks of different sizes stay within the 32 MiB cache (drift $drift4 bytes)",c.live() == 0 && drift4 <= 33554432+67108864,"none")?
 }
+
+// The first contribution to a gradient is the contribution itself, not a sum into zeros. That differs
+// only in the sign of a zero, and the host sum into the set must erase it: -0.0 inputs give +0.0 gradients, as on the CPU.
+fn signed_zero(mut t: Tally, mut c: bloodtorch.CudaContext) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, bloodtorch.TapeError, bloodtorch.TensorError, std.sys.IoError } {
+    let neg = bloodtorch.Tensor.zeros([6])?
+    let nv = neg.values_mut()
+    for i in 0..6 { nv[i] = std.f32.from_bits(2147483648) }
+    let p = data([6],301)?
+    let cps = bloodtorch.ParamSet.new()
+    let cid = cps.add(p.clone())?
+    let ct = bloodtorch.GradTape.new(true)
+    let cv = ct.param(cps,cid)?
+    let ci = ct.input(neg.clone())
+    let cm = ct.mul(cps,cv,ci)?
+    let croot = ct.sum(cps,cm,[0],false)?
+    let cseed = bloodtorch.Tensor.zeros([])?
+    cseed.set([],1.0)
+    ct.backward_with(mut cps,croot,cseed)?
+    let dps = bloodtorch.ParamSet.new()
+    let did = dps.add(p.clone())?
+    let dt = bloodtorch.CudaTape.new()
+    let live0 = c.live()
+    let dv = bloodtorch.CudaTape.param(mut c,mut dt,dps,did)?
+    let di = bloodtorch.CudaTape.input(mut c,mut dt,neg.view())?
+    let dm = bloodtorch.CudaTape.binary(mut c,mut dt,dv,di,.Mul)?
+    let droot = bloodtorch.CudaTape.reduce(mut c,mut dt,dm,[0],false,.Sum)?
+    let dseed = bloodtorch.Tensor.zeros([])?
+    dseed.set([],1.0)
+    bloodtorch.CudaTape.backward_with(mut c,dt,mut dps,droot,dseed)?
+    bloodtorch.CudaTape.clear(mut c,mut dt)?
+    note(mut t,"gradient of -0.0 inputs is +0.0 as on the CPU",same(cps.grad(cid),dps.grad(did)) && dps.grad(did).values()[0].to_bits() == 0 && c.live() == live0,"none")?
+    bloodtorch.GradTape.release(move ct)
+}
+
 
 fn missing(mut t: Tally) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.CudaError, std.sys.IoError } {
     let one = try { let c = bloodtorch.CudaContext.open(1)?; bloodtorch.CudaContext.close(move c)?; false } catch { bloodtorch.CudaError.NoDevice { index, status } => index == 1 && status != 0, _ => false }
@@ -618,7 +682,8 @@ fn gcase(mut t: Tally, mut c: bloodtorch.CudaContext, name: str, g: G, l: u64)
     if dm { via = "$via+mul_f32" }
     if ds { via = "$via+sum_f32" }
     if dx { via = "$via+cublasSgemm_v2" }
-    note(mut t,"grad $name",ok && da && (!wants_mul || dm) && (!wants_mm || dx),via)?
+    // Some device work ran, unless an empty tensor leaves nothing to compute. A first contribution to a gradient is no longer added to zeros, so an add kernel is not always needed.
+    note(mut t,"grad $name",ok && (da || dm || ds || dx || empty) && (!wants_mul || dm) && (!wants_mm || dx),via)?
     let first = Vec.new<bloodtorch.Tensor>()
     for i in 0..ids.len() { first.push(ps.grad(ids[i]).to_owned()) }
     bloodtorch.CudaTape.backward_with(mut c,tape,mut ps,root,make_seed(fwd.layout().shape(),false)?)?
@@ -1044,6 +1109,7 @@ pub fn main() fails { std.Malformed, std.sys.IoError, bloodtorch.CudaError, bloo
         transfers(mut t,mut c)?
         memory(mut t,mut c)?
         gradients(mut t,mut c)?
+        signed_zero(mut t,mut c)?
         training(mut t,mut c)?
         tape_refusals(mut t,mut c)?
         constants(mut t,mut c)?

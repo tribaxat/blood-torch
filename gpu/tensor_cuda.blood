@@ -24,8 +24,16 @@ enum CudaError {
 struct CudaContext {
     priv index: u64, priv blas: u64, priv module: u64, priv params: u64,
     priv add: u64, priv mul: u64, priv sum: u64, priv live: u64, priv limit: u64,
-    priv hits: [u64; 4]
+    priv hits: [u64; 4],
+    // Freed device blocks kept for reuse: slot i holds pointer cptr[i] of cbytes[i] bytes, 0 when empty.
+    priv cptr: Vec<u64>, priv cbytes: Vec<u64>, priv held: u64, priv cursor: u64,
+    // Host buffers of the last backward pass, one per parameter leaf. Freed when the context is dropped.
+    priv stage: Vec<Vec<f32>>
 }
+
+// The cache holds at most 64 blocks and 32 MiB. Cached bytes are not in `live`. `close` frees them.
+const CUDA_SLOTS: u64 = 64
+const CUDA_CACHE_BYTES: u64 = 33554432
 
 // Sole owner of one device allocation. `size` counts the stored elements,
 // which may exceed the layout when the tensor was uploaded from a slice.
@@ -191,13 +199,15 @@ fn CudaContext.open(index: u64) -> CudaContext needs { Cuda } fails { CudaError 
     cuda_ok(Cuda.kernel(mut out,module,zstr("mul_f32")),.Setup)?
     let mul = out[0]
     cuda_ok(Cuda.kernel(mut out,module,zstr("sum_f32")),.Setup)?
-    CudaContext { index, blas, module, params, add, mul, sum: out[0], live: 0, limit: std.u64.MAX, hits: [0,0,0,0] }
+    CudaContext { index, blas, module, params, add, mul, sum: out[0], live: 0, limit: std.u64.MAX, hits: [0,0,0,0], cptr: Vec.filled<u64>(CUDA_SLOTS,0), cbytes: Vec.filled<u64>(CUDA_SLOTS,0), held: 0, cursor: 0, stage: Vec.new<Vec<f32>>() }
 }
 
 fn CudaContext.close(move c: CudaContext) needs { Cuda } fails { CudaError } {
+    let f = c.flush()
     let a = Cuda.drop_blas(c.blas)
     let b = Cuda.unload(c.module)
     let d = Cuda.release(c.index.to_i32())
+    cuda_ok(f,.Free)?
     cuda_ok(a,.Free)?
     cuda_ok(b,.Free)?
     cuda_ok(d,.Free)?
@@ -223,20 +233,78 @@ fn CudaContext.free_bytes(c: CudaContext) -> u64 needs { Cuda } fails { CudaErro
     free[0]
 }
 
+// Takes a cached block of exactly this size when there is one, else asks the driver. When the driver
+// refuses, the cache is freed and the request is made once more. The contents are not cleared.
 priv fn CudaContext.alloc(mut c: CudaContext, elems: u64) -> u64 needs { Cuda } fails { CudaError } {
     if elems == 0 { return 0 }
     if elems*4 > c.limit || c.live > c.limit-elems*4 { fail CudaError.OutOfMemory { bytes: elems*4, status: 0 } }
+    for i in 0..CUDA_SLOTS {
+        if c.cptr[i] != 0 && c.cbytes[i] == elems*4 {
+            let p = c.cptr[i]
+            c.cptr[i] = 0
+            c.held = c.held-elems*4
+            c.live = c.live+elems*4
+            return p
+        }
+    }
     let out = Vec.filled<u64>(1,0)
     let status = Cuda.device_alloc(mut out,elems*4)
+    if status != 0 && c.held > 0 {
+        let _ = c.flush()
+        status = Cuda.device_alloc(mut out,elems*4)
+    }
     if status != 0 { fail CudaError.OutOfMemory { bytes: elems*4, status } }
     c.live = c.live+elems*4
     out[0]
 }
 
+// Frees one cached block. Returns the driver status.
+priv fn CudaContext.evict(mut c: CudaContext, i: u64) -> i32 needs { Cuda } {
+    if c.cptr[i] == 0 { return 0 }
+    c.held = c.held-c.cbytes[i]
+    let p = c.cptr[i]
+    c.cptr[i] = 0
+    Cuda.device_free(p)
+}
+
+// Frees every cached block. Returns the first failing status.
+priv fn CudaContext.flush(mut c: CudaContext) -> i32 needs { Cuda } {
+    let bad: i32 = 0
+    for i in 0..CUDA_SLOTS {
+        let s = c.evict(i)
+        if s != 0 && bad == 0 { bad = s }
+    }
+    bad
+}
+
+// Takes a block back, which the caller has already taken out of `live`. It goes to the cache
+// when it fits, the oldest blocks making room, else to the driver.
+priv fn CudaContext.recycle(mut c: CudaContext, ptr: u64, elems: u64) -> i32 needs { Cuda } {
+    let bytes = elems*4
+    if bytes > CUDA_CACHE_BYTES { return Cuda.device_free(ptr) }
+    let at = CUDA_SLOTS
+    for i in 0..CUDA_SLOTS { if at == CUDA_SLOTS && c.cptr[i] == 0 { at = i } }
+    for round in 0..CUDA_SLOTS {
+        if at == CUDA_SLOTS || c.held+bytes > CUDA_CACHE_BYTES {
+            let v = c.cursor
+            c.cursor = (c.cursor+1) % CUDA_SLOTS
+            let _ = c.evict(v)
+            if at == CUDA_SLOTS { at = v }
+        }
+    }
+    c.cptr[at] = ptr
+    c.cbytes[at] = bytes
+    c.held = c.held+bytes
+    0
+}
+
+// For the tape file, which cannot call a private method of this one.
+priv fn cuda_give(mut c: CudaContext, ptr: u64, elems: u64) -> i32 needs { Cuda } { c.recycle(ptr,elems) }
+
 priv fn CudaContext.discard(mut c: CudaContext, ptr: u64, elems: u64) needs { Cuda } fails { CudaError } {
     if ptr == 0 { return }
     c.live = c.live-elems*4
-    cuda_ok(Cuda.device_free(ptr),.Free)?
+    cuda_ok(c.recycle(ptr,elems),.Free)?
 }
 
 // Kernels run on the default stream and are waited for, so a failure is reported by the call that caused it.
