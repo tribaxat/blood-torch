@@ -39,6 +39,12 @@ For an exact copy of the tested layout, clone this repository and add a sibling 
 
 ## Byte-model training contract
 
+On the development branch, `TrainingState.advance_at` and `advance` check
+the sampled input and target IDs against the model vocabulary. An
+out-of-range ID in a selected window returns `std.Malformed` without
+moving the sampler or updating the model. Only selected windows are
+checked. Correct the data and retry to draw the same batch.
+
 1. Call `bloodtorch.model(size)?` for `small`, `medium` or `large`. Call `g.init(seed)` once with an integer from 1 through 2,147,483,646. Keep one `bloodtorch.AdamW.new(g.count())` per training run.
 2. Pack each batch as a flat row-major array of unsigned 64-bit token IDs. For B sequences of T tokens, both arrays have B times T elements. For direct CPU rotary inference T may be 1 through 4,096. Worker training uses the [validated batch geometry](../runtime/README.md#batch-geometry). IDs 0 through 255 represent bytes and 256 marks the beginning of each document. Shift the target array one token ahead within each sampled window.
 3. `g.forward(weights, x, T)` caches the intermediate activations. Its flat logits have shape B by T by 257. Copy logits before computing loss if you need the original predictions.

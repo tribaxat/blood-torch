@@ -30,6 +30,30 @@ test "the last restartable update refuses another step without drawing a batch" 
     }
 }
 
+test "invalid sampled tokens leave the sampler and next update unchanged" {
+    provide { std.tasks.PoolTasks } {
+        let state = TrainingState.new("1x32",Tokenizer.restore([])?,false,42)?
+        let ids = Vec.new<u64>()
+        for i in 0..1024 { ids.push(i%257) }
+        let before = checkpoint(state,true)
+        let control = state.clone()
+        let expected = control.advance_at(ids,0.002,1,2,128)?
+        // At seed 42 these two overlapping windows start at 207 and 212.
+        // Only the first input uses 207. Only the final target uses 340.
+        for at in [207u64,276,340] {
+            let old = ids[at]
+            ids[at] = 257
+            let refused = try { let _ = state.advance_at(ids,0.002,1,2,128)?; false }
+                catch { std.Malformed { .. } => true }
+            assert refused && checkpoint(state,true) == before
+            ids[at] = old
+        }
+        ids[1023] = 257 // Outside the sampled windows.
+        assert state.advance_at(ids,0.002,1,2,128)? == expected
+        assert checkpoint(state,true) == checkpoint(control,true)
+    }
+}
+
 test "seeded draws advance once and keep independent streams" {
     let rng = Random { state: 1 }
     let copy = rng

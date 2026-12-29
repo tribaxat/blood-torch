@@ -73,17 +73,27 @@ fn batch(ids: [u64], mut rng: Random) -> Batch {
 }
 
 fn batch_at(ids: [u64], mut rng: Random, rows: u64, context: u64) -> Batch {
+    sampled_batch(ids,mut rng,rows,context).0
+}
+
+// Track the largest sampled ID while copying. Adjacent targets are the
+// following inputs, so check just one extra token at the end of each row.
+@inline(always)
+priv fn sampled_batch(ids: [u64], mut rng: Random, rows: u64, context: u64) -> (Batch,u64) {
     assert context > 0 && context <= 4096 && rows > 0 && rows <= 65536/context && ids.len() > context+1
     let x = Vec.with_capacity<u64>(rows*context)
     let y = Vec.with_capacity<u64>(rows*context)
+    let largest: u64 = 0
     for _ in 0..rows {
         let start = rng.draw(ids.len()-context-1)
         for i in start..(start+context) {
+            largest = std.num.max(largest,ids[i])
             x.push(ids[i])
             y.push(ids[i+1])
         }
+        largest = std.num.max(largest,ids[start+context])
     }
-    Batch { x, y }
+    (Batch { x, y },largest)
 }
 
 test "stories are separate and targets shifted by one" {

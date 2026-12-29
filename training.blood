@@ -104,10 +104,13 @@ fn TrainingState.advance_at(mut state: TrainingState, ids: [u64], rate: f32, wor
         ids.len() <= context+1 || !std.f32.is_finite(rate) || rate <= 0.0 || rate > 0.1 {
         fail std.Malformed { at: 0 }
     }
-    let b = batch_at(ids,mut state.rng,rows,context)
-    let grad = parallel_gradient(state.g,state.p,b.x,b.y,context,workers)
+    let rng = state.rng
+    let sample = sampled_batch(ids,mut rng,rows,context)
+    if sample.1 >= state.g.vocab { fail std.Malformed { at: sample.1 } }
+    let grad = parallel_gradient(state.g,state.p,sample.0.x,sample.0.y,context,workers)
     if !std.f32.is_finite(grad.loss) { fail std.Malformed { at: state.opt.step } }
     let _ = state.opt.update(mut state.p,grad.values,rate)
+    state.rng = rng
     grad.loss
 }
 
