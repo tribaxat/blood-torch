@@ -124,6 +124,8 @@ A missing reply or failed process in a successful session fails the check.
   fixtures and executable to check missing variants, checks and GPU samples,
   duplicate windows, spread thresholds and zero workers. Smoke results
   establish script functionality only.
+- The local [matrix profile](operators.md#large-matrix-profile) checks
+  lattice equality across layouts and thread counts before measuring.
 
 ## Verification record
 

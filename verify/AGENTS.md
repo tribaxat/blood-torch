@@ -50,6 +50,7 @@ CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseli
 ## Rules
 
 - Run timing scripts alone, with no concurrent builds or checks. Follow the [benchmark guide](../benchmarks/AGENTS.md) for driver refusals.
+- Run [operator-profile.ps1](operator-profile.ps1) locally for CPU kernel diagnostics. Use the [profile protocol](../docs/operators.md#large-matrix-profile). It builds the fixture and library together in a new directory under `runs/`.
 - For changes to the [comparison plan](pytorch-comparison-plan.ps1), driver or report, run the [version 3 smoke checks](../docs/pytorch-comparison.md#smoke-checks) locally. Run `pytorch-comparison-tests.ps1 -Run <smoke-folder>` after the driver exits. Keep the original records intact.
 - Run [cuda-tensors.ps1](cuda-tensors.ps1) alone on the GPU. Its [cache fixture](cuda-cache.blood.txt) belongs only in this staged check. Keep the exact case count and the zero-live-byte summary in sync with the [CUDA guide](../docs/cuda-tensors.md#check).
 - Select checks by affected behavior, including callers of shared helpers. Document changes to inputs, expected failures and supported flags in the [coverage map](../docs/test-coverage.md) and applicable protocol.

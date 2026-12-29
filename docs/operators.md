@@ -108,6 +108,28 @@ Each operator has a variant with an explicit worker count, declared `needs { std
 
 ## Verification
 
+### Large matrix profile
+
+Run `pwsh -NoProfile -File verify/operator-profile.ps1 -Suite matmul` alone.
+This release-build diagnostic times 512×1024 by 1024×512 products in all
+four storage layouts. Each input is filled with multiples of 1/4 in
+−2 through 2. Each layout and worker count must match the complete plain
+scalar reference product exactly before timing. Each of seven windows alternates which
+method starts first. Time two single-thread calls or five eight-worker
+calls per window, including result allocation and release. Discard neither
+warmup window from the record. Report the median of the last five windows.
+
+Separately time ten calls per window to zero the result or allocate and
+gather one transposed right operand. These are isolated costs and need
+not add up to the end-to-end time. Report effective input and output
+bandwidth as the two input sizes plus the result size divided by time
+(5 MiB per call). This measures useful bytes per second, independent of
+repeated reads or physical cache traffic. Preserve input hashes, allocation
+counts and all windows. The [PyTorch comparison](pytorch-comparison.md)
+supplies the cross-library results.
+
+### Correctness tests
+
 ```powershell
 pwsh -NoProfile -File build.ps1
 pwsh -NoProfile -File verify/tensor.ps1

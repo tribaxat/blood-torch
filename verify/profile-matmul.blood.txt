@@ -1,0 +1,96 @@
+namespace bloodtorch
+
+// One stored copy of each layout. Quantized inputs make every intermediate sum exact.
+priv fn profile_matrix(name: str, rows: u64, cols: u64, salt: u64, transposed: bool) -> Tensor
+    needs { std.sys.Fs } fails { TensorError, std.sys.IoError } {
+    let data = Vec.with_capacity<f32>(rows*cols)
+    let bytes = std.bytes.Bytes.with_capacity(rows*cols*4)
+    for i in 0..rows*cols {
+        let j = if transposed { (i%rows)*cols+i/rows } else { i }
+        let x = (((j+salt)*1103515245+12345)%2147483648/65536%17).to_f32()/4.0-2.0
+        data.push(x)
+        bytes.push_u32_le(x.to_bits())
+    }
+    std.sys.Fs.write("$name.f32",std.bytes.Bytes.into_vec(move bytes))?
+    if transposed { Tensor.from_vec(move data,[cols,rows])? } else { Tensor.from_vec(move data,[rows,cols])? }
+}
+
+priv fn profile_reference(a: [f32], b: [f32]) -> Tensor fails { TensorError } {
+    let result = Tensor.zeros([512,512])?
+    let out = result.values_mut()
+    for i in 0..512 {
+        for j in 0..512 {
+            let sum: f32 = 0.0
+            for k in 0..1024 { sum = sum+a[i*1024+k]*b[k*512+j] }
+            out[i*512+j] = sum
+        }
+    }
+    result
+}
+
+priv fn profile_product(name: str, a: TensorView, b: TensorView, reference: Tensor) -> f32
+    needs { std.tasks.Tasks, std.sys.Stdio } fails { TensorError, std.sys.IoError } {
+    assert a.matmul(b)?.values() == reference.values()
+    assert a.matmul_parallel(b,8)?.values() == reference.values()
+    let sink: f32 = 0.0
+    for i in 0..7 {
+        for s in 0..2 {
+            let parallel = (i+s)%2 == 1
+            let variant = if parallel { "parallel" } else { "single" }
+            let reps: u64 = if parallel { 5 } else { 2 }
+            let a0 = std.perf.heap_allocs()
+            let h0 = std.perf.heap_bytes()
+            let start = std.perf.now_ns()
+            for j in 0..reps {
+                let v = if parallel { a.matmul_parallel(b,8)? } else { a.matmul(b)? }
+                sink = sink+v.values()[j]+v.values()[262143]
+            }
+            let ns = std.perf.now_ns()-start
+            let calls = std.perf.heap_allocs()-a0
+            let bytes = std.perf.heap_bytes()-h0
+            std.sys.Stdio.write_out("window,$name,$variant,$i,$reps,$ns,$calls,$bytes\n")?
+        }
+    }
+    sink
+}
+
+pub fn main() fails { TensorError, std.sys.IoError } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let a = profile_matrix("a",512,1024,1,false)?
+        let b = profile_matrix("b",1024,512,2,false)?
+        let at = profile_matrix("at",512,1024,1,true)?
+        let bt = profile_matrix("bt",1024,512,2,true)?
+        let x = at.view().transpose(0,1)?
+        let y = bt.view().transpose(0,1)?
+        let expect = profile_reference(a.values(),b.values())?
+        let sink = profile_product("nn",a.view(),b.view(),expect)?
+        sink = sink+profile_product("nt",a.view(),y,expect)?
+        sink = sink+profile_product("tn",x,b.view(),expect)?
+        sink = sink+profile_product("tt",x,y,expect)?
+        let check = zeros(1024*512)
+        op_gather(mut check,bt.values(),0,1,1024,512,1024)
+        assert check.view_of() == b.values()
+        for variant in ["zero","gather"] {
+            for i in 0..7 {
+                let a0 = std.perf.heap_allocs()
+                let h0 = std.perf.heap_bytes()
+                let start = std.perf.now_ns()
+                for j in 0..10 {
+                    if variant == "zero" {
+                        let o = Tensor.zeros([512,512])?
+                        sink = sink+o.values()[j]
+                    } else {
+                        let buf = zeros(1024*512)
+                        op_gather(mut buf,bt.values(),0,1,1024,512,1024)
+                        sink = sink+buf[j]
+                    }
+                }
+                let ns = std.perf.now_ns()-start
+                let calls = std.perf.heap_allocs()-a0
+                let bytes = std.perf.heap_bytes()-h0
+                std.sys.Stdio.write_out("window,component,$variant,$i,10,$ns,$calls,$bytes\n")?
+            }
+        }
+        std.sys.Stdio.write_out("sink,$sink\n")?
+    }
+}
