@@ -277,9 +277,71 @@ fn TensorView.sum(v: TensorView, axes: [u64], keep: bool) -> Tensor fails { Tens
 fn TensorView.mean(v: TensorView, axes: [u64], keep: bool) -> Tensor fails { TensorError } { op_reduce(v,axes,keep,.Mean)? }
 fn TensorView.max(v: TensorView, axes: [u64], keep: bool) -> Tensor fails { TensorError } { op_reduce(v,axes,keep,.Max)? }
 
-// One m by k times k by n product. Both rows contiguous along k: dot. Rows of
-// b contiguous along n: add_scaled into the result row. Otherwise element
-// by element. Both helpers take multiples of 8, so the tail of 0 to 7 is added here.
+// Four rows of b scaled and added to one row of o. Per element the adds still go in order of p, so the
+// result equals four add_scaled calls bit for bit, but o is loaded and stored once instead of four times.
+@inline
+priv fn op_axpy4(mut o: [f32], j: u64, b: [f32], i: u64, bk: u64, n: u64, s0: f32, s1: f32, s2: f32, s3: f32) {
+    let v0 = std.simd.f32x8.splat(s0)
+    let v1 = std.simd.f32x8.splat(s1)
+    let v2 = std.simd.f32x8.splat(s2)
+    let v3 = std.simd.f32x8.splat(s3)
+    for q in 0..(n/8) {
+        let c = std.simd.f32x8.load_slice(o, j+q*8)
+        c = std.simd.f32x8.fma(v0,std.simd.f32x8.load_slice(b, i+q*8),c)
+        c = std.simd.f32x8.fma(v1,std.simd.f32x8.load_slice(b, i+bk+q*8),c)
+        c = std.simd.f32x8.fma(v2,std.simd.f32x8.load_slice(b, i+2*bk+q*8),c)
+        c = std.simd.f32x8.fma(v3,std.simd.f32x8.load_slice(b, i+3*bk+q*8),c)
+        std.simd.f32x8.store_slice(c, mut o, j+q*8)
+    }
+}
+
+// Rows of b contiguous along n: add_scaled into the result row, p in order for every element of o.
+// The helpers take multiples of 8, so the tail of 0 to 7 is added here.
+priv fn op_rows(mut o: [f32], at: u64, a: [f32], pa: u64, ai: u64, ak: u64, b: [f32], pb: u64, bk: u64, m: u64, n: u64, k: u64) {
+    let h = n/8*8
+    let g = k/4*4
+    for i in 0..m {
+        let r = at+i*n
+        let x = pa+i*ai
+        for p in 0..(g/4) {
+            let q = p*4
+            let s0 = a[x+q*ak]
+            let s1 = a[x+(q+1)*ak]
+            let s2 = a[x+(q+2)*ak]
+            let s3 = a[x+(q+3)*ak]
+            op_axpy4(mut o,r,b,pb+q*bk,bk,h,s0,s1,s2,s3)
+            for j in h..n {
+                let c = o[r+j]+s0*b[pb+q*bk+j]
+                c = c+s1*b[pb+(q+1)*bk+j]
+                c = c+s2*b[pb+(q+2)*bk+j]
+                o[r+j] = c+s3*b[pb+(q+3)*bk+j]
+            }
+        }
+        for p in g..k {
+            let s = a[x+p*ak]
+            add_scaled(mut o,r,b,pb+p*bk,h,s)
+            for j in h..n { o[r+j] = o[r+j]+s*b[pb+p*bk+j] }
+        }
+    }
+}
+
+// Copy b into row-major k by n scratch. Tiles keep the strided side in cache.
+priv fn op_gather(mut s: [f32], b: [f32], pb: u64, bk: u64, bj: u64, n: u64, k: u64) {
+    let tile: u64 = 32
+    for p0 in 0..(k+tile-1)/tile {
+        for j0 in 0..(n+tile-1)/tile {
+            let pe = if (p0+1)*tile < k { (p0+1)*tile } else { k }
+            let je = if (j0+1)*tile < n { (j0+1)*tile } else { n }
+            for p in p0*tile..pe {
+                for j in j0*tile..je { s[p*n+j] = b[pb+p*bk+j*bj] }
+            }
+        }
+    }
+}
+
+// One m by k times k by n product. Both rows contiguous along k: dot (multiples of 8, scalar tail here).
+// Every other layout goes through op_rows, after copying b into contiguous scratch when its rows are not
+// contiguous along n (cost k*n against m*n*k). a is read one element at a time there, so any stride of a works.
 priv fn op_block(mut o: [f32], at: u64, a: [f32], pa: u64, ai: u64, ak: u64, b: [f32], pb: u64, bk: u64, bj: u64, m: u64, n: u64, k: u64) {
     if ak == 1 && bk == 1 {
         let h = k/8*8
@@ -295,23 +357,12 @@ priv fn op_block(mut o: [f32], at: u64, a: [f32], pa: u64, ai: u64, ak: u64, b: 
         return
     }
     if bj == 1 {
-        let h = n/8*8
-        for i in 0..m {
-            for p in 0..k {
-                let s = a[pa+i*ai+p*ak]
-                add_scaled(mut o,at+i*n,b,pb+p*bk,h,s)
-                for j in h..n { o[at+i*n+j] = o[at+i*n+j]+s*b[pb+p*bk+j] }
-            }
-        }
+        op_rows(mut o,at,a,pa,ai,ak,b,pb,bk,m,n,k)
         return
     }
-    for i in 0..m {
-        for j in 0..n {
-            let s: f32 = 0.0
-            for p in 0..k { s = s+a[pa+i*ai+p*ak]*b[pb+p*bk+j*bj] }
-            o[at+i*n+j] = s
-        }
-    }
+    let s = zeros(k*n)
+    op_gather(mut s,b,pb,bk,bj,n,k)
+    op_rows(mut o,at,a,pa,ai,ak,s.view_of(),0,n,m,n,k)
 }
 
 // Batch axes broadcast like any other shape, strides included, so a batch of

@@ -49,7 +49,7 @@ A request that is valid but larger than the free memory is not a `TensorError`, 
 
 ## Copies and temporary memory
 
-No operator copies an operand or allocates a temporary. The only allocation is the result: one `Tensor` of the result shape, 4 bytes per element, zero filled. A test checks that each operator, also on transposed and sliced inputs, makes exactly one allocation. Broadcast operands are read with stride 0, so a stretched operand costs no memory.
+Only one operator allocates a temporary: `matmul` copies `b` into `k` by `n` scratch when its rows are not contiguous (see below). Otherwise the only allocation is the result: one `Tensor` of the result shape, 4 bytes per element, zero filled. A test checks that the other operators, also on transposed and sliced inputs, make exactly one allocation. Broadcast operands are read with stride 0, so a stretched operand costs no memory.
 
 ## Which layout takes which path
 
@@ -59,7 +59,7 @@ The vector kernels use eight FP32 lanes and unaligned loads. `kernels.dot` and `
 | --- | --- | --- |
 | Elementwise | Each operand has stride 1 or 0 on the last axis, after broadcasting. That includes contiguous tensors, row slices, a repeated row such as `[m,n] + [n]` and a repeated column such as `[m,n] - [m,1]`. Blocks of 8, then the scalar tail. | Any other last-axis stride, such as a transposed operand. Each element is read at `start + k·stride`. The start of a row is computed once per row, not per element. |
 | Reductions | `max` along a last reduced axis with stride 1. For `sum` and `mean` none is written by hand. When the last kept axis steps less than the last reduced one, as in `[N,D].sum([0])`, up to 32 neighbouring results accumulate together in a fixed stack buffer, so storage is read in order. | A loop over every element. Both walks of `sum` and `mean` add the elements of a group in the same order and give the same bits. |
-| Matmul | `dot` when the rows of `a` and the columns of `b` are both contiguous along the inner axis. This is `a` contiguous with `b` stored transposed (`nt`). `add_scaled` when the rows of `b` are contiguous, with any strides for `a`. This covers `nn` and `tn`, a transposed `a`. | Neither rule above holds: `a` transposed and `b` transposed (`tt`), or any layout with other strides. Element by element, FP32. |
+| Matmul | `dot` when the rows of `a` and the columns of `b` are both contiguous along the inner axis. This is `a` contiguous with `b` stored transposed (`nt`). Otherwise `add_scaled`, four values of the inner axis at a time, with any strides for `a`. This covers `nn`, `tn` and, after `b` is copied into contiguous `k` by `n` scratch (cost `k·n` against `m·n·k`, once per batch entry), `tt` and every other stride of `b`, including stride 0 and sliced views. | None. |
 
 Slicing keeps stride 1, so a column slice with an offset still takes a vector path.
 
