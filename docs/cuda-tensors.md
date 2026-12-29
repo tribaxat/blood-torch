@@ -82,7 +82,13 @@ It keeps these guarantees of the CPU tape, and the check exercises each:
 - **A value used twice accumulates.** Each use adds into the gradient of the value, and so does a second `backward`. `backward` never clears: `ps.zero_grad()` does, on the host.
 - **Memory returns.** `backward` frees all it allocated and `clear` frees the tape, so `live()` is back at its start.
 
-What is different from the CPU tape:
+Both tapes use the same two-lane [host digest](autograd.md#holes-and-how-they-are-closed).
+Sharing it keeps the staleness rule consistent and exercises it in CPU CI.
+It includes the sign of zero. A replacement with different values can
+still pass if its shape and edit count match and the non-cryptographic
+64-bit digest collides. Record a new tape after replacing a set.
+
+Differences from the CPU tape
 
 - The first contribution to a gradient becomes the gradient. Later ones are add kernels, as the CPU adds into zeros. That differs from adding into zeros only in the sign of a zero (-0.0 stays -0.0), and the host sum into the `ParamSet` makes it +0.0 again, so the gradients of the set match the CPU for such values. A node that receives no contribution has zeros. A sum uses no sum kernel: its gradient adds the gradient of the result, stretched by a stride-0 layout, into the gradient of the operand.
 - The gradient of a broadcast operand is a sum over the stretched axes with the Sum kernel, then a relabelling of the result to the operand's shape. The product rules read the saved operands from the tape, which are nodes, not copies.

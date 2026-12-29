@@ -56,14 +56,23 @@ Operations take the `ParamSet` because a parameter leaf is read from the set, no
 | --- | --- |
 | Write through the set, `step_sgd` or a slice from `values_mut` after recording | Caught by the count. |
 | Write and write back to the old value | Reported as `Stale`. The count is exact, the check is conservative. Record again. |
-| Another `ParamSet` passed to `backward`, with a different value and the same count (a replaced set, or a clone edited as often) | Caught by the digest. |
+| Another `ParamSet` passed to `backward`, with a different value and the same count (a replaced set, or a clone edited as often) | Reported as `Stale` if the digest differs. |
 | Another set with equal shape, count and values | Accepted. The values are the recorded ones, so the gradient is right. It adds into that set. |
 | Other shape | Caught by the shape comparison. |
 | A parameter that is not reachable from the root changes | Accepted. Only parameters in the graph of the root are checked. |
 | A `Var` from another tape, or from this tape before `clear` | Not detected when the index is in range. A `Var` carries no tape identity. Out of range is `UnknownVar`. |
-| A 64-bit FNV-1a collision in the digest, with an equal count | Possible and not handled. It needs a different tensor with the same count and the same hash. |
+| Different values with the same shape, edit count and 64-bit digest | A collision can let a replacement pass undetected. Record a fresh tape when replacing a set. |
 
-Cost: one pass over each parameter when it is registered and one when `backward` checks it.
+Both tapes use one private [tape_digest](../tape.blood) on the host. Sharing
+the two-lane implementation keeps CPU and CUDA checks consistent and lets
+CPU tests cover both. It reads the FP32 bits, including the sign of zero,
+once at registration and once at validation. This non-cryptographic digest
+cannot prove equality. An ordinary edit still changes the count independently.
+
+The [digest test](../tape_tests.blood) flips each of the 32 bits at every
+position in vectors of length 8 through 11. It also changes the sign of
+each zero and tries every pair of sign flips and every swap, including
+positions in different lanes and the final one to three elements.
 
 ### What cannot be observed
 

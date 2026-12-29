@@ -110,13 +110,26 @@ enum TapeOp {
 // `wants[k]` is false when input k needs no gradient: return zeros of its shape and skip the work.
 struct CustomBack { grad: view Tensor, inputs: Vec<view Tensor>, out: view Tensor, saved: view Vec<Tensor>, wants: Vec<bool> }
 
-// FNV-1a over the bit patterns. It catches a replaced tensor whose edit
-// count happens to match, and a clone that was edited the same number of times.
+// Both tapes compare raw host values. Process pairs in two independent lanes
+// to shorten the multiply chain. Mix the odd element before combining it with
+// the even one: shifting it into the high half lost paired signs in #87.
+// This is a 64-bit change detector. Equal stamps can still collide.
 @overflow(wrap)
 priv fn tape_digest(v: [f32]) -> u64 {
-    let h: u64 = 14695981039346656037
-    for x in v { h = (h ^ x.to_bits().to_u64())*1099511628211 }
-    h
+    let h0: u64 = 14695981039346656037
+    let h1: u64 = 14695981039346656037 ^ 1
+    let n = v.len()
+    let i: u64 = 0
+    while i+4 <= n {
+        h0 = (h0 ^ (v[i].to_bits().to_u64() ^ (v[i+1].to_bits().to_u64()*11400714819323198485)))*1099511628211
+        h1 = (h1 ^ (v[i+2].to_bits().to_u64() ^ (v[i+3].to_bits().to_u64()*11400714819323198485)))*1099511628211
+        i = i+4
+    }
+    while i < n {
+        h0 = (h0 ^ v[i].to_bits().to_u64())*1099511628211
+        i = i+1
+    }
+    ((h0*1099511628211) ^ h1)*1099511628211 ^ n
 }
 
 // Values are owned by the tape. A parameter is not copied: its leaf records

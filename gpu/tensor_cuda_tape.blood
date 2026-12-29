@@ -14,27 +14,6 @@ enum CudaTapeOp {
     MatMul { a: Var, b: Var }
 }
 
-// FNV-1a over the bit patterns as tape_digest, but on pairs of values and in two lanes, so that fewer
-// multiplies sit on one chain. The odd element of a pair is spread over the word first: placed in the high
-// half it would only ever flip bit 63, and two such flips in a lane would cancel. The value is private to this tape: it only has to differ when the values differ.
-@overflow(wrap)
-priv fn cuda_digest(v: [f32]) -> u64 {
-    let h0: u64 = 14695981039346656037
-    let h1: u64 = 14695981039346656037 ^ 1
-    let n = v.len()
-    let i: u64 = 0
-    while i+4 <= n {
-        h0 = (h0 ^ (v[i].to_bits().to_u64() ^ (v[i+1].to_bits().to_u64()*11400714819323198485)))*1099511628211
-        h1 = (h1 ^ (v[i+2].to_bits().to_u64() ^ (v[i+3].to_bits().to_u64()*11400714819323198485)))*1099511628211
-        i = i+4
-    }
-    while i < n {
-        h0 = (h0 ^ v[i].to_bits().to_u64())*1099511628211
-        i = i+1
-    }
-    ((h0*1099511628211) ^ h1)*1099511628211 ^ n
-}
-
 // Owns the device value of every node. It has no destructor: call `clear`
 // before closing the context.
 struct CudaTape { priv vals: Vec<CudaTensor>, priv ops: Vec<CudaTapeOp> }
@@ -76,7 +55,7 @@ fn CudaTape.param(mut c: CudaContext, mut t: CudaTape, ps: ParamSet, id: ParamId
     if id.at >= ps.values.len() { fail TapeError.UnknownParam }
     let p = ps.values[id.at]
     let d = CudaTensor.upload(mut c,p.view())?
-    t.push(move d,CudaTapeOp.Leaf { slot: id.at, shape: p.layout(), edits: p.edits(), digest: cuda_digest(p.values()) })
+    t.push(move d,CudaTapeOp.Leaf { slot: id.at, shape: p.layout(), edits: p.edits(), digest: tape_digest(p.values()) })
 }
 
 // A constant. It keeps the layout of the view and never receives a gradient.
@@ -210,7 +189,7 @@ fn CudaTape.backward_with(mut c: CudaContext, t: CudaTape, mut ps: ParamSet, roo
             if t.ops[i] is .Leaf { slot, shape, edits, digest } {
                 if slot >= ps.values.len() { fail TapeError.UnknownParam }
                 let p = ps.values[slot]
-                if p.layout().shape() != shape.shape() || p.edits() != edits || cuda_digest(p.values()) != digest {
+                if p.layout().shape() != shape.shape() || p.edits() != edits || tape_digest(p.values()) != digest {
                     fail TapeError.Stale { param: ParamId { at: slot } }
                 }
             }
