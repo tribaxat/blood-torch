@@ -63,6 +63,26 @@ The vector kernels use eight FP32 lanes and unaligned loads. `kernels.dot` and `
 
 Slicing keeps stride 1, so a column slice with an offset still takes a vector path.
 
+## Multithreaded variants
+
+Each operator has a variant with an explicit worker count, declared `needs { std.tasks.Tasks }` and `fails { TensorError }`. The caller provides the scheduler, as for `parallel_gradient`. The existing operators are unchanged and need no scheduler.
+
+| Single thread | Multithreaded |
+| --- | --- |
+| `a.add(b)`, `sub`, `mul`, `div` | `a.add_parallel(b, workers)`, `sub_parallel`, `mul_parallel`, `div_parallel` |
+| `v.sum(axes, keep)`, `mean`, `max` | `v.sum_parallel(axes, keep, workers)`, `mean_parallel`, `max_parallel` |
+| `a.matmul(b)` | `a.matmul_parallel(b, workers)` |
+
+| Topic | Contract |
+| --- | --- |
+| Result | The same bits as the single-thread operator, for every worker count and every layout. The results are divided over workers: a range of flat positions for elementwise operators, a range of results for reductions, a range of whole rows (counted over all batches) for matmul. Each result is computed by the same code in the same order as on one thread, so nothing is summed in a different order. |
+| Errors | Identical to the single-thread operator, in the same order, before the result is allocated. |
+| `workers` | The most chunks that run at once. 0 and 1 run on one thread and are not an error. More than the width of the scheduler or the number of chunks is allowed and runs as many as it can. |
+| Threshold | Below 65,536 units of work the call runs on one thread, because starting tasks costs more than it saves (about 3 to 5 µs per call). A unit is one result element for `add`, `sub`, `mul` and `div`, one multiply-add (`m·n·k` over all batches) for `matmul`, one input element for `sum`, `mean` and `max`. The measured break-even sits near 32,000 to 65,000 for these on the recorded machine; one constant keeps the rule simple. |
+| Limits | A reduction is divided by results, so a reduction to one result (every axis, or a single column) runs on one thread. A matmul is divided by rows, so one row runs on one thread. A `matmul` whose `b` rows are not contiguous copies `b` into scratch once per chunk and batch entry, so each running chunk holds up to `k·n` extra elements. |
+| Allocation | The result is allocated, and zero filled, by the calling thread before the workers start. For `add`, `sub`, `mul` and `div` that fill and the first write to new pages is more than half of the time of a large call, so these gain little: a 4096 by 2048 `add` takes about the same with 8 workers. Reusing result storage would remove that cost; these functions do not. |
+| Autograd | `GradTape` still calls the single-thread operators. |
+
 ## Verification
 
 ```powershell
@@ -71,6 +91,6 @@ pwsh -NoProfile -File verify/tensor.ps1
 .tools\bin\blood.exe test -k operators      # after the session setup in stack.md
 ```
 
-`operators_tests.blood` compares every operator with a scalar reference written over `TensorView.at`. Tolerances are stated at the top of that file: elementwise results and all results on the exact fixtures (multiples of 1/4) must be bit equal. Fixtures that are not exact use 1e-6 times the sum of the absolute terms, which is above the bound for the sizes tested (at most 14·2^-24 = 8.3e-7), though not by a large margin. The tests cover rectangular and odd sizes (1, 7, 8, 9, 15, 17, 33), broadcast, transposed and sliced inputs, rank 0 and rank 8, zero lengths and every refusal.
+`operators_tests.blood` compares every operator with a scalar reference written over `TensorView.at`. Tolerances are stated at the top of that file: elementwise results and all results on the exact fixtures (multiples of 1/4) must be bit equal. Fixtures that are not exact use 1e-6 times the sum of the absolute terms, which is above the bound for the sizes tested (at most 14·2^-24 = 8.3e-7), though not by a large margin. The tests of the multithreaded variants compare the bits with the single-thread operator for 0, 1, 2, 3, 8 and 64 workers, on shapes above and below the threshold, odd and rank 3 shapes, broadcast, transposed and sliced views, batched matmul, empty results and every refusal. The tests cover rectangular and odd sizes (1, 7, 8, 9, 15, 17, 33), broadcast, transposed and sliced inputs, rank 0 and rank 8, zero lengths and every refusal.
 
 `verify/operators-benchmark.ps1` times each operator against a plain scalar loop on the same fixture and writes raw windows to a new folder in `runs/`. It refuses to run beside another `bloodtorch` process. `std.perf.heap_bytes` only counts up, so the allocation figures are bytes requested by one call, not a live peak. It is not part of CI. [Recorded results](../benchmarks/operators/README.md) state what is faster and what is not.

@@ -46,6 +46,17 @@ priv fn op_pos(l: Layout, index: [u64; 8], axes: u64) -> u64 {
     at
 }
 
+// Index of row-major position `flat` over the first `rank` axes: the inverse of op_bump counting.
+priv fn op_unravel(mut index: [u64; 8], dims: [u64; 8], rank: u64, flat: u64) {
+    let rest = flat
+    let k = rank
+    while k > 0 {
+        k = k-1
+        index[k] = rest % dims[k]
+        rest = rest / dims[k]
+    }
+}
+
 priv fn op_scalar(op: Arith, x: f32, y: f32) -> f32 {
     match op { .Add => x+y, .Sub => x-y, .Mul => x*y, .Div => x/y }
 }
@@ -96,28 +107,46 @@ priv fn op_row(mut o: [f32], at: u64, a: [f32], i: u64, sa: u64, b: [f32], j: u6
     }
 }
 
-priv fn op_binary(a: TensorView, b: TensorView, op: Arith) -> Tensor fails { TensorError } {
+// Both operands stretched to the result shape, and the zeroed result.
+priv fn op_operands(a: TensorView, b: TensorView) -> (TensorView, TensorView, Tensor) fails { TensorError } {
     let rank = if a.layout.rank > b.layout.rank { a.layout.rank } else { b.layout.rank }
     let dims = op_shape(a.layout.shape(),b.layout.shape())?
     // Both calls check the size of the result, which is also the size of each stretched view.
     let x = a.broadcast(dims[0..rank])?
     let y = b.broadcast(dims[0..rank])?
-    let out = Tensor.zeros(dims[0..rank])?
-    if out.layout().len() == 0 { return out }
+    (x,y,Tensor.zeros(dims[0..rank])?)
+}
+
+// Fills the results from flat position `lo` on, as many as `o` holds. Every element is one operation
+// on two inputs, so a range gives the same bits as the whole result.
+priv fn op_fill(mut o: [f32], lo: u64, x: TensorView, y: TensorView, dims: [u64; 8], op: Arith) {
+    let rank = x.layout.rank
     let l = x.layout
     let m = y.layout
     let n = if rank == 0 { 1 } else { dims[rank-1] }
     let sa = if rank == 0 { 1 } else { l.steps[rank-1] }
     let sb = if rank == 0 { 1 } else { m.steps[rank-1] }
     let outer = if rank == 0 { 0 } else { rank-1 }
-    let o = out.values_mut()
+    let end = lo+o.len()
+    let row = lo/n
     let index: [u64; 8] = [0,0,0,0,0,0,0,0]
-    let row: u64 = 0
-    while true {
-        op_row(mut o,row*n,x.data,op_pos(l,index,outer),sa,y.data,op_pos(m,index,outer),sb,n,op)
+    op_unravel(mut index,dims,outer,row)
+    while row*n < end {
+        let from = if lo > row*n { lo-row*n } else { 0 }
+        let to = if end < (row+1)*n { end-row*n } else { n }
+        op_row(mut o,row*n+from-lo,x.data,op_pos(l,index,outer)+from*sa,sa,y.data,op_pos(m,index,outer)+from*sb,sb,to-from,op)
         row = row+1
-        if !op_bump(mut index,dims,outer) { break }
+        let _ = op_bump(mut index,dims,outer)
     }
+}
+
+priv fn op_binary(a: TensorView, b: TensorView, op: Arith) -> Tensor fails { TensorError } {
+    let p = op_operands(a,b)?
+    let out = p.2
+    if out.layout().len() == 0 { return out }
+    let l = out.layout()
+    let o = out.values_mut()
+    op_fill(mut o,0,p.0,p.1,l.dims,op)
     out
 }
 
@@ -157,8 +186,8 @@ priv fn op_peak(src: [f32], base: u64, step: u64, n: u64, from: f32) -> (f32, bo
 // as [N,D] over axis 0. Up to 32 neighbouring results accumulate together, so
 // each stretch of storage is read once, not once per result. Each result still
 // adds the same elements in the same order as the walk in op_reduce. The first
-// `kept` axes of `l` are kept.
-priv fn op_columns(mut o: [f32], src: [f32], l: Layout, kept: u64, group: u64, fold: Fold) {
+// `kept` axes of `l` are kept. Fills the results from flat position `lo` on, as many as `o` holds.
+priv fn op_columns(mut o: [f32], lo: u64, src: [f32], l: Layout, kept: u64, group: u64, fold: Fold) {
     let top = fold is .Max
     let start: f64 = if top { std.f32.NEG_INFINITY.to_f64() } else { -0.0 }
     let len = l.dims[kept-1]
@@ -166,12 +195,15 @@ priv fn op_columns(mut o: [f32], src: [f32], l: Layout, kept: u64, group: u64, f
     let runs: [u64; 8] = [1,1,1,1,1,1,1,1]
     for i in kept..l.rank { runs[i-kept] = l.dims[i] }
     let outer: [u64; 8] = [0,0,0,0,0,0,0,0]
-    let row: u64 = 0
-    while true {
+    let end = lo+o.len()
+    let row = lo/len
+    op_unravel(mut outer,l.dims,kept-1,row)
+    while row*len < end {
         let base = op_pos(l,outer,kept-1)
-        let c: u64 = 0
-        while c < len {
-            let w = if len-c < 64 { len-c } else { 64 }
+        let c = if lo > row*len { lo-row*len } else { 0 }
+        let stop = if end < (row+1)*len { end-row*len } else { len }
+        while c < stop {
+            let w = if stop-c < 64 { stop-c } else { 64 }
             let acc: [f64; 64] = [0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,
                 0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,
                 0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,
@@ -197,7 +229,7 @@ priv fn op_columns(mut o: [f32], src: [f32], l: Layout, kept: u64, group: u64, f
                 if !op_bump(mut index,runs,l.rank-kept) { break }
             }
             for j in 0..w {
-                o[row*len+c+j] = match fold {
+                o[row*len+c+j-lo] = match fold {
                     .Sum => acc[j].to_f32(),
                     .Mean => (acc[j]/group.to_f64()).to_f32(),
                     .Max => if acc[j] == acc[j] { acc[j].to_f32() } else { std.f32.NAN },
@@ -206,7 +238,7 @@ priv fn op_columns(mut o: [f32], src: [f32], l: Layout, kept: u64, group: u64, f
             c = c+w
         }
         row = row+1
-        if !op_bump(mut outer,l.dims,kept-1) { break }
+        let _ = op_bump(mut outer,l.dims,kept-1)
     }
 }
 
@@ -232,7 +264,11 @@ priv fn op_sums4(src: [f32], b0: u64, b1: u64, b2: u64, b3: u64, n: u64) -> [f64
     [c0,c1,c2,c3]
 }
 
-priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor fails { TensorError } {
+// A reduction decided and allocated: the result, and what the walk needs. `work` is false when the
+// result is already complete (empty, or a group with no elements).
+priv struct OpPlan { out: Tensor, pl: Layout, kept: u64, group: u64, work: bool }
+
+priv fn op_plan(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> OpPlan fails { TensorError } {
     let l = v.layout
     let seen: u64 = 0
     for a in axes {
@@ -268,27 +304,36 @@ priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor 
     if hole < l.rank && fold is .Max && ol.len() > 0 { fail TensorError.Range { axis: hole, start: 0, end: 1, len: 0 } }
     let w = v.permute(order[0..l.rank])?
     let out = Tensor.zeros(dims[0..r])?
-    if ol.len() == 0 { return out }
+    if ol.len() == 0 { return OpPlan { out, pl: l, kept: 0, group, work: false } }
     let o = out.values_mut()
     // A sum of nothing is 0, which the new tensor already holds. A mean of nothing is 0/0.
     if hole < l.rank {
         if fold is .Mean { for i in 0..o.len() { o[i] = std.f32.NAN } }
-        return out
+        return OpPlan { out, pl: l, kept: 0, group, work: false }
     }
     let pl = w.layout
-    let kept = l.rank-axes.len()
-    if kept > 0 && kept < l.rank && pl.steps[kept-1] < pl.steps[l.rank-1] {
-        op_columns(mut o,v.data,pl,kept,group,fold)
-        return out
+    OpPlan { out, pl, kept: l.rank-axes.len(), group, work: true }
+}
+
+// Whether the walk goes over blocks of neighbouring results, as op_columns does.
+priv fn op_leading(pl: Layout, kept: u64) -> bool { kept > 0 && kept < pl.rank && pl.steps[kept-1] < pl.steps[pl.rank-1] }
+
+// Fills the results from flat position `lo` on, as many as `o` holds. Each result depends on its own group
+// alone, so a range gives the same bits as the whole result.
+priv fn op_fill_reduced(mut o: [f32], lo: u64, src: [f32], pl: Layout, kept: u64, group: u64, fold: Fold) {
+    if op_leading(pl,kept) {
+        op_columns(mut o,lo,src,pl,kept,group,fold)
+        return
     }
+    let total = o.len()
     // One run lies along the last reduced axis, so it never crosses into another
     // group. With no reduced axis every element is a run of its own.
-    let single = kept == l.rank
-    let n = if single { 1 } else { pl.dims[l.rank-1] }
-    let sn = if single { 0 } else { pl.steps[l.rank-1] }
-    let outer = if single { l.rank } else { l.rank-1 }
-    let src = v.data
+    let single = kept == pl.rank
+    let n = if single { 1 } else { pl.dims[pl.rank-1] }
+    let sn = if single { 0 } else { pl.steps[pl.rank-1] }
+    let outer = if single { pl.rank } else { pl.rank-1 }
     let index: [u64; 8] = [0,0,0,0,0,0,0,0]
+    op_unravel(mut index,pl.dims,outer,lo*(group/n))
     // -0.0 is the identity of a sum that keeps the sign of an all -0.0 group.
     let acc: f64 = -0.0
     let peak: f32 = std.f32.NEG_INFINITY
@@ -298,8 +343,7 @@ priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor 
     let top = fold is .Max
     // Each result is one run along a contiguous last axis: add four runs side by side.
     if !top && sn == 1 && !single && group == n {
-        let runs = ol.len()
-        while at+4 <= runs {
+        while at+4 <= total {
             let b0 = op_pos(pl,index,outer)
             let _ = op_bump(mut index,pl.dims,outer)
             let b1 = op_pos(pl,index,outer)
@@ -312,10 +356,8 @@ priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor 
             for q in 0..4 { o[at+q] = if fold is .Mean { (s[q]/group.to_f64()).to_f32() } else { s[q].to_f32() } }
             at = at+4
         }
-        // The last bump wrapped the index, so with nothing left the walk below must not start.
-        if at == runs { return out }
     }
-    while true {
+    while at < total {
         let base = op_pos(pl,index,outer)
         if top {
             let m = op_peak(src,base,sn,n,peak)
@@ -335,8 +377,16 @@ priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor 
             peak = std.f32.NEG_INFINITY
             nan = false
         }
-        if !op_bump(mut index,pl.dims,outer) { break }
+        let _ = op_bump(mut index,pl.dims,outer)
     }
+}
+
+priv fn op_reduce(v: TensorView, axes: [u64], keep: bool, fold: Fold) -> Tensor fails { TensorError } {
+    let p = op_plan(v,axes,keep,fold)?
+    let out = p.out
+    if !p.work { return out }
+    let o = out.values_mut()
+    op_fill_reduced(mut o,0,v.data,p.pl,p.kept,p.group,fold)
     out
 }
 fn TensorView.sum(v: TensorView, axes: [u64], keep: bool) -> Tensor fails { TensorError } { op_reduce(v,axes,keep,.Sum)? }
@@ -433,7 +483,7 @@ priv fn op_block(mut o: [f32], at: u64, a: [f32], pa: u64, ai: u64, ak: u64, b: 
 
 // Batch axes broadcast like any other shape, strides included, so a batch of
 // matrices times one matrix reads the one matrix for every batch.
-fn TensorView.matmul(a: TensorView, b: TensorView) -> Tensor fails { TensorError } {
+priv fn op_product(a: TensorView, b: TensorView) -> Tensor fails { TensorError } {
     let la = a.layout
     let lb = b.layout
     if la.rank < 2 { fail TensorError.Rank { rank: la.rank } }
@@ -448,27 +498,126 @@ fn TensorView.matmul(a: TensorView, b: TensorView) -> Tensor fails { TensorError
     let br = if ra > rb { ra } else { rb }
     dims[br] = m
     dims[br+1] = n
-    let out = Tensor.zeros(dims[0..br+2])?
-    if out.layout().len() == 0 || k == 0 { return out }
+    Tensor.zeros(dims[0..br+2])?
+}
+
+// Fills whole result rows, counted over all batches, from row `first` on, as many as `o` holds.
+// Each row depends on one row of a and all of b, so any range gives the same bits as the whole result.
+priv fn op_product_rows(mut o: [f32], first: u64, a: TensorView, b: TensorView, ol: Layout) {
+    let la = a.layout
+    let lb = b.layout
+    let ra = la.rank-2
+    let rb = lb.rank-2
+    let br = ol.rank-2
+    let m = la.dims[ra]
+    let k = la.dims[ra+1]
+    let n = lb.dims[rb+1]
     let sa: [u64; 8] = [0,0,0,0,0,0,0,0]
     let sb: [u64; 8] = [0,0,0,0,0,0,0,0]
     for i in 0..br {
-        if i+ra >= br { if la.dims[i+ra-br] == dims[i] { sa[i] = la.steps[i+ra-br] } }
-        if i+rb >= br { if lb.dims[i+rb-br] == dims[i] { sb[i] = lb.steps[i+rb-br] } }
+        if i+ra >= br { if la.dims[i+ra-br] == ol.dims[i] { sa[i] = la.steps[i+ra-br] } }
+        if i+rb >= br { if lb.dims[i+rb-br] == ol.dims[i] { sb[i] = lb.steps[i+rb-br] } }
     }
-    let o = out.values_mut()
+    let end = first+o.len()/n
+    let row = first
     let index: [u64; 8] = [0,0,0,0,0,0,0,0]
-    let batch: u64 = 0
-    while true {
+    op_unravel(mut index,ol.dims,br,row/m)
+    while row < end {
         let pa = la.offset
         let pb = lb.offset
         for i in 0..br {
             pa = pa+index[i]*sa[i]
             pb = pb+index[i]*sb[i]
         }
-        op_block(mut o,batch*m*n,a.data,pa,la.steps[ra],la.steps[ra+1],b.data,pb,lb.steps[rb],lb.steps[rb+1],m,n,k)
-        batch = batch+1
-        if !op_bump(mut index,dims,br) { break }
+        let skip = row%m
+        let rows = if m-skip < end-row { m-skip } else { end-row }
+        op_block(mut o,(row-first)*n,a.data,pa+skip*la.steps[ra],la.steps[ra],la.steps[ra+1],b.data,pb,lb.steps[rb],lb.steps[rb+1],rows,n,k)
+        row = row+rows
+        let _ = op_bump(mut index,ol.dims,br)
+    }
+}
+
+fn TensorView.matmul(a: TensorView, b: TensorView) -> Tensor fails { TensorError } {
+    let out = op_product(a,b)?
+    if out.layout().len() == 0 || a.layout.dims[a.layout.rank-1] == 0 { return out }
+    let l = out.layout()
+    let o = out.values_mut()
+    op_product_rows(mut o,0,a,b,l)
+    out
+}
+
+// Multithreaded variants. Each result element is computed by the same code in the same order as on one
+// thread, and only the split of the results over workers differs, so every worker count gives the same bits.
+// Below PARALLEL_MIN units of work, or with fewer than 2 workers, the call runs on one thread.
+// The unit is one result element for add, sub, mul and div, one multiply-add for matmul and one input
+// element for sum, mean and max.
+const PARALLEL_MIN: u64 = 65536
+
+// Length of each chunk of `total` results over `workers`, a multiple of `unit`.
+priv fn op_chunk(total: u64, workers: u64, unit: u64) -> u64 {
+    let each = (total+workers-1)/workers
+    (each+unit-1)/unit*unit
+}
+
+priv fn op_binary_parallel(a: TensorView, b: TensorView, op: Arith, workers: u64) -> Tensor
+    needs { std.tasks.Tasks } fails { TensorError } {
+    let p = op_operands(a,b)?
+    let out = p.2
+    let l = out.layout()
+    if l.len() == 0 { return out }
+    let x = p.0
+    let y = p.1
+    let o = out.values_mut()
+    if workers < 2 || l.len() < PARALLEL_MIN {
+        op_fill(mut o,0,x,y,l.dims,op)
+    } else {
+        let chunk = op_chunk(l.len(),workers,64)
+        std.tasks.par_for_chunks_mut(mut o,chunk) { i, mut part => op_fill(mut part,i*chunk,x,y,l.dims,op) }
+    }
+    out
+}
+
+fn TensorView.add_parallel(a: TensorView, b: TensorView, workers: u64) -> Tensor needs { std.tasks.Tasks } fails { TensorError } { op_binary_parallel(a,b,.Add,workers)? }
+fn TensorView.sub_parallel(a: TensorView, b: TensorView, workers: u64) -> Tensor needs { std.tasks.Tasks } fails { TensorError } { op_binary_parallel(a,b,.Sub,workers)? }
+fn TensorView.mul_parallel(a: TensorView, b: TensorView, workers: u64) -> Tensor needs { std.tasks.Tasks } fails { TensorError } { op_binary_parallel(a,b,.Mul,workers)? }
+fn TensorView.div_parallel(a: TensorView, b: TensorView, workers: u64) -> Tensor needs { std.tasks.Tasks } fails { TensorError } { op_binary_parallel(a,b,.Div,workers)? }
+
+// Results split by flat position; a chunk is a multiple of 64 when the walk is over blocks of 64 columns, else of 4.
+priv fn op_reduce_parallel(v: TensorView, axes: [u64], keep: bool, fold: Fold, workers: u64) -> Tensor
+    needs { std.tasks.Tasks } fails { TensorError } {
+    let p = op_plan(v,axes,keep,fold)?
+    let out = p.out
+    if !p.work { return out }
+    let o = out.values_mut()
+    let src = v.data
+    let pl = p.pl
+    let kept = p.kept
+    let group = p.group
+    if workers < 2 || o.len() < 2 || o.len()*group < PARALLEL_MIN {
+        op_fill_reduced(mut o,0,src,pl,kept,group,fold)
+    } else {
+        let chunk = op_chunk(o.len(),workers,if op_leading(pl,kept) { 64 } else { 4 })
+        std.tasks.par_for_chunks_mut(mut o,chunk) { i, mut part => op_fill_reduced(mut part,i*chunk,src,pl,kept,group,fold) }
+    }
+    out
+}
+
+fn TensorView.sum_parallel(v: TensorView, axes: [u64], keep: bool, workers: u64) -> Tensor needs { std.tasks.Tasks } fails { TensorError } { op_reduce_parallel(v,axes,keep,.Sum,workers)? }
+fn TensorView.mean_parallel(v: TensorView, axes: [u64], keep: bool, workers: u64) -> Tensor needs { std.tasks.Tasks } fails { TensorError } { op_reduce_parallel(v,axes,keep,.Mean,workers)? }
+fn TensorView.max_parallel(v: TensorView, axes: [u64], keep: bool, workers: u64) -> Tensor needs { std.tasks.Tasks } fails { TensorError } { op_reduce_parallel(v,axes,keep,.Max,workers)? }
+
+fn TensorView.matmul_parallel(a: TensorView, b: TensorView, workers: u64) -> Tensor needs { std.tasks.Tasks } fails { TensorError } {
+    let out = op_product(a,b)?
+    let l = out.layout()
+    let k = a.layout.dims[a.layout.rank-1]
+    if l.len() == 0 || k == 0 { return out }
+    let o = out.values_mut()
+    if workers < 2 || l.len()*k < PARALLEL_MIN {
+        op_product_rows(mut o,0,a,b,l)
+    } else {
+        let n = l.dims[l.rank-1]
+        let each = op_chunk(l.len()/n,workers,1)
+        std.tasks.par_for_chunks_mut(mut o,each*n) { i, mut part => op_product_rows(mut part,i*each,a,b,l) }
     }
     out
 }
