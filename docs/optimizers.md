@@ -55,6 +55,12 @@ moments, counters and settings unchanged.
 
 ## Saving and restoring
 
+Saving rechecks the current settings and counters. Invalid settings or
+a counter above 10¹² return `BadConfig`. At the limit a state can still be
+saved and restored. A step that would advance the global counter or an
+unfrozen AdamW counter past that limit returns `BadConfig` before any
+update. A frozen entry keeps its count. The version 1 layout is unchanged.
+
 `opt.save(ps)` returns the optimizer's settings, its counters and the moments as bytes. Values are not included: save them with the model. `opt.load(ps, bytes)` replaces the whole optimizer, settings included. It fails with `Malformed` or `Mismatch` and leaves `opt` and `ps` unchanged, unless the bytes are complete and name the same entries, shapes and order as `ps`. The sizes it allocates come from `ps`, never from a count in the bytes, and it rejects trailing bytes and any NaN or infinity. After `load`, the next update equals that of the saved optimizer in every bit. `verify/optimizers.ps1` shows this across two processes and shows that a state with a wrong name or a damaged byte is refused.
 
 ### Byte format, version 1

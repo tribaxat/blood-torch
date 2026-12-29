@@ -109,6 +109,7 @@ fn Optimizer.step(mut o: Optimizer, mut ps: ParamSet) -> f32 fails { OptimError 
     let rate = o.schedule.rate(o.steps)
     let squared: f64 = 0.0
     for i in 0..o.frozen.len() {
+        if o.kind == .Adamw && !o.frozen[i] && o.states[i].step >= optim_max_steps() { fail OptimError.BadConfig }
         if !o.frozen[i] { for x in ps.grads[i].values() { squared = squared+x.to_f64()*x.to_f64() } }
     }
     let norm = std.f64.sqrt(squared).to_f32()
@@ -166,7 +167,11 @@ priv fn optim_max_steps() -> u64 { 1000000000000 }
 
 fn Optimizer.save(o: Optimizer, ps: ParamSet) -> Vec<u8> fails { OptimError } {
     if !o.fits(ps) { fail OptimError.Mismatch }
+    if !optim_config_ok(o.kind,o.schedule,o.decay,o.clip,o.beta2) { fail OptimError.BadConfig }
     if o.steps > optim_max_steps() { fail OptimError.BadConfig }
+    if o.kind == .Adamw {
+        for state in o.states { if state.step > optim_max_steps() { fail OptimError.BadConfig } }
+    }
     let b =std.bytes.Bytes.with_capacity(64)
     b.push_u32_le(optim_magic())
     b.push_u32_le(Optimizer.format_version())

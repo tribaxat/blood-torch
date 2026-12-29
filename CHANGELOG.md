@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [#104](https://github.com/tribaxat/blood-torch/issues/104) rejects invalid [optimizer settings and counters](docs/optimizers.md#saving-and-restoring) before saving and prevents an active AdamW entry from advancing beyond the reloadable limit.
+
 - [#94](https://github.com/tribaxat/blood-torch/issues/94) records the [combined composed GPT benchmark](benchmarks/composable-gpt-88/README.md). At context 128 the composed update measured 86.20 ms and 57.94 MB peak resident memory, compared with 189.20 ms and 80.42 MB before fusion and subsequent CPU changes.
 - [#100](https://github.com/tribaxat/blood-torch/issues/100) raises the parallel matrix cutoff to 262,144 multiply-adds. The [release measurements](benchmarks/thresholds-100/README.md) show eight-worker costs by operator family, including arithmetic slowdowns.
 - [#99](https://github.com/tribaxat/blood-torch/issues/99) reduces heap traffic in tape construction, custom backward rules and the optimizer. The [two-layer composed GPT](benchmarks/gpt-allocations-99/README.md) requested 286 allocations per warm update, down from 702. Parameter updates remain transactional.
