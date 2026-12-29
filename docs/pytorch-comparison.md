@@ -273,6 +273,9 @@ a sampler that exited early confirmed the revised driver rejects it.
 
 ## Specialized trainer diagnostic
 
+The [alternating rebuilds](../benchmarks/specialized-95/README.md)
+did not reproduce the historical 0.74–0.80 ratio.
+
 For #95 run `pwsh -NoProfile -File verify/specialized-comparison.ps1` alone
 on a clean checkout. This separate CPU experiment compares three unmodified
 Blood programs built in release mode from Git archives. Use `1c0a091` as the

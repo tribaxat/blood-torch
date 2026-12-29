@@ -121,6 +121,7 @@ The [#92 allocation profile](benchmarks/elementwise-92/README.md) compares first
 The [#98 CUDA profile](benchmarks/cuda-loss-98/README.md) measures scalar sums and complete forward passes on one RTX 3090.
 The [#99 composed GPT profile](benchmarks/gpt-allocations-99/README.md) separates forward, backward and optimizer allocations.
 The [#100 threshold measurements](benchmarks/thresholds-100/README.md) cover the eight multithreaded CPU operators.
+The [#95 alternating rebuilds](benchmarks/specialized-95/README.md) did not reproduce the earlier specialized trainer speedup.
 
 This **v0.5.0 baseline** times the tensor operators, a GPT training update and the CUDA tensors against PyTorch 2.16 on the same fixtures. Every case passed its correctness checks before timing. Ratio is BloodTorch time divided by PyTorch time, so above 1 BloodTorch is slower.
 
