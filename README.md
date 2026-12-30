@@ -481,7 +481,7 @@ These studies compare configurations within BloodTorch. Each report records its 
 | [Checkpoint compatibility](benchmarks/v040-checkpoints/README.md) | The v0.4.0 recheck covered 30 comparisons. [Latest recheck](benchmarks/pytorch-comparison-91-101/verification.txt) |
 | [CPU operators](benchmarks/operators/README.md) | The small product with a transposed right operand took 331 µs against 3,759 µs for a scalar Blood loop. |
 | [CUDA tensors](benchmarks/cuda-tensors/README.md) | The original large backward took 3.75 ms on CUDA vs 30.46 ms on the CPU tape. The small backward was slower on CUDA. |
-| [Composed GPT](benchmarks/composable-gpt/README.md) · [After fusion](benchmarks/composable-gpt-88/README.md) | Composed / dedicated update time went from 1.40–1.60× to 0.65–0.72× on those single-thread fixtures. |
+| [Composed GPT](benchmarks/composable-gpt/README.md) · [After fusion](benchmarks/composable-gpt-88/README.md) · [Task groups](benchmarks/composable-gpt-threads-99/README.md) | Composed / dedicated update time went from 1.40–1.60× to 0.65–0.72× on those single-thread fixtures. Split into task groups, the composed update took 0.88–1.14× the split dedicated one. |
 | [Matrix layouts](benchmarks/matmul-91/README.md) | The large plain product went from 22.84 to 10.73 ms on one thread and 7.97 to 2.06 ms on eight workers. |
 | [Output allocation](benchmarks/elementwise-92/README.md) | Large parallel addition fell from 8.366 to 7.559 ms. Small addition rose from 0.219 to 0.228 ms. |
 | [Trainer rebuilds](benchmarks/specialized-95/README.md) | The apparent 20–26% default-thread gain in the earlier comparison did not repeat. |

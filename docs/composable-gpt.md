@@ -164,7 +164,7 @@ provide { std.tasks.PoolTasks } {
 | Counts | `groups` 0 and 1 take the single-thread path. More groups than rows means one row per run. |
 | Bits | Groups 0 and 1 give the bits of `loss` and `backward` on one tape. For a count above 1 each run is computed alone and the runs are added in run order, so the bits do not depend on the scheduler. The tests compare `Tasks.Deterministic` with `PoolTasks` at the pool width of the test machine. These bits differ from one tape by roundings. `groups` therefore belongs to the training recipe: a run resumed with another count follows another rounding path. Checkpoints do not record it. |
 | Refusals | A time of 0 or above 4096, ids that are not whole rows, and targets of another length take the single-thread path, which refuses them. If a run refuses, the whole batch is computed once more on one tape and its refusal is returned, so the error and its position are those of `loss` and `backward`. A refusal adds nothing. |
-| Memory | Not measured yet. The runs' tapes together hold the activations of the whole batch, as one tape does. Until the runs are added, each run also holds one gradient per parameter node: two for the tied embedding table, one for every other entry. A refusal by a run costs one more pass of the whole batch on one tape. |
+| Memory | The runs' tapes together hold the activations of the whole batch, as one tape does. In the [#99 threads record](../benchmarks/composable-gpt-threads-99/README.md) the peak resident size rose from 58.27 to 61.97 MB at context 128 and from 7.53 to 10.59 MB at context 32. Until the runs are added, each run also holds one gradient per parameter node: two for the tied embedding table, one for every other entry. A refusal by a run costs one more pass of the whole batch on one tape. |
 
 `gpt_tape_tests.blood` checks the one-group bits, equal bits under `Tasks.Deterministic` and 20 repeats under `PoolTasks` for 2, 3, 4 and 8 groups over five rows, the distance to one tape, accumulation onto existing gradients, and eight refusals against those of one tape.
 
@@ -182,6 +182,14 @@ memory with the original run.
 
 The [#99 allocation profile](../benchmarks/gpt-allocations-99/README.md)
 reports the results by stage and the warm update totals.
+
+The [#99 threads record](../benchmarks/composable-gpt-threads-99/README.md)
+at `c4a20de` times both trainers on one thread and split into task
+groups. With eight groups at context 128 the composed update took
+22.913 and 19.931 ms in two runs, against 94.797 and 87.981 ms on one
+tape and 20.927 and 19.365 ms for the specialized trainer split the
+same way. Across the three cases the split composed update took
+0.88–1.14 times the split specialized one.
 
 For #99 the script adds `stages.csv` to the existing protocol. On the
 untimed first-update control, record node count and heap calls and bytes

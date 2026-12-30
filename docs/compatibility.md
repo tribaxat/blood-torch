@@ -217,7 +217,7 @@ Contiguous `add` and `mul` are slower than the plain loop, and `matmul` with bot
 ### Not measured
 
 - GPT training on the CUDA tensor tape. The specialized CUDA trainer uses a separate path.
-- The composed GPT beyond the recorded shapes, multiple CPU threads for that model, and its time to a fixed validation target.
+- The composed GPT beyond the recorded shapes, including with task groups beyond the [three recorded cases](../benchmarks/composable-gpt-threads-99/README.md), and its time to a fixed validation target.
 - The composed GPT on the CUDA trainer, and the CUDA trainer against the CUDA tape.
 - The classifier and the custom layer: the checks time nothing and no report records a time for them.
 - Other hardware and a rerun of the original three single-run profiles at the v3 revision.
