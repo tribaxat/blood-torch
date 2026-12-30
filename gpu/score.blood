@@ -1,0 +1,71 @@
+namespace bloodtorch
+
+// Forward-only FP32 graph for held-out windows in the trainer's batch shape.
+// It stays open across updates and copies the current weights for each score.
+struct Scorer { d: Device, input: u64, loss: u64, targets: u64, bytes: u64, replays: u64 = 0 }
+
+fn Scorer.open(t: GpuTrainer, budget: u64) -> Scorer needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    let g = t.g
+    let ctx = t.context
+    if g.memory || g.absolute_head != 0 { fail std.Malformed { at: 0 } }
+    let plan = Plan { targets: t.targets, commands: Vec.new<Command>() }
+    let w = g.width
+    let _ = plan.reserve(g.count())
+    let input = plan.reserve(2*plan.targets+5)
+    let loss = plan.reserve(plan.targets+1)
+    let table = plan.reserve(ctx*64)
+    if tiled_attention(ctx) { plan.tile = plan.reserve(plan.targets*(w/32)*query_tile()) }
+    let x = plan.reserve(plan.targets*w)
+    plan.clear(loss,1)
+    embedding(mut plan,w,input,x,0,false)
+    let scratch = plan.slots
+    for i in 0..g.layers {
+        // Every layer reuses the same scratch. Its output is reserved last, so it
+        // lands on the previous layer's output, which mid has already consumed.
+        plan.slots = scratch
+        let b = g.block(i)
+        let n1 = layer_norm(mut plan,x,w,b.n1,0,0,0)
+        let qkv = dense(mut plan,n1,b.qkv,0)
+        let heads = attend(mut plan,ctx,qkv,w,table)
+        let mid = dense(mut plan,heads.out,b.out,x)
+        let n2 = layer_norm(mut plan,mid,w,b.n2,0,0,0)
+        let pre = dense(mut plan,n2,b.up,0)
+        let slope = plan.reserve(4*plan.targets*w)
+        let hidden = activation(mut plan,pre,slope,4*plan.targets*w)
+        x = dense(mut plan,hidden,b.down,mid)
+    }
+    let last = layer_norm(mut plan,x,w,g.start(g.layers),0,0,0)
+    let logits = dense(mut plan,last,g.head(),0)
+    // The training loss kernel also overwrites the logits, which nothing reads here.
+    prob_kernel(mut plan,logits,plan.targets,input+plan.targets,loss,g.vocab,false,0,false)
+    if plan.slots > budget/4 { fail std.Malformed { at: plan.slots } }
+    let d = prepare(plan)?
+    d.put(table,rotation_table(ctx))?
+    Scorer { d, input, loss, targets: plan.targets, bytes: plan.slots*4 }
+}
+
+// Sum the loss of ids[i+1] after ids[i] in nats. Rows are consecutive windows.
+// Attention is causal, so padding after the last target cannot change a loss.
+fn Scorer.nats(mut s: Scorer, t: GpuTrainer, ids: [u64]) -> f64 needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    check(Cuda.copy(s.d.base,t.d.base,t.g.count()*4),"copy scorer weights")?
+    let n = ids.len()-1
+    let total: f64 = 0.0
+    let first: u64 = 0
+    while first < n {
+        let count = std.num.min(n-first,s.targets)
+        let packet = zeros(2*s.targets)
+        for i in 0..count {
+            packet[i] = ids[first+i].to_f32()
+            packet[s.targets+i] = ids[first+i+1].to_f32()
+        }
+        s.d.put(s.input,packet)?
+        s.d.step()?
+        s.replays = s.replays+1
+        let losses = zeros(count)
+        s.d.get(s.loss+1,mut losses)?
+        for v in losses { total = total+v.to_f64() }
+        first = first+count
+    }
+    if !std.f64.is_finite(total) { fail std.Malformed { at: n } }
+    total
+}

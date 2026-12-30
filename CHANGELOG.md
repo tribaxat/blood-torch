@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [#106](https://github.com/tribaxat/blood-torch/issues/106) scores whole batches of windows in one GPU pass when a CUDA worker `score` sets `"cuda":true`. It previously replayed the single-token decoder and reopened it after every update. The [scoring graph](docs/decode.md) stays open while training and copies the current weights for each score. The default CPU scorer and the request and reply fields are unchanged.
+
 ## [0.6.0](https://github.com/tribaxat/blood-torch/compare/v0.5.0...v0.6.0) — 2026-12-29
 
 - [#104](https://github.com/tribaxat/blood-torch/issues/104) reuses the CPU matrix kernel for the specialized GPT's input and weight gradients. The [projection test](training_tests.blood) checks the original accumulation order bit for bit. The [paired CPU diagnostic](benchmarks/pytorch-comparison-91-101/cpu/README.md) measured 27–30% lower four-layer update time at defaults. [Two v3 comparisons at d5e579f](benchmarks/pytorch-comparison-91-101/README.md) measured 54.77 and 52.97 ms against eager PyTorch's 38.35 and 38.73 ms.

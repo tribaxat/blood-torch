@@ -73,6 +73,7 @@ to the shared protocol only. Check device-specific implementations separately.
 | `begin`, `micro`, `cancel` in accumulate | Weighting, incomplete state, invalid masks and counts, retry against a clean two-chunk snapshot | accumulation.ps1, precision.ps1, worker-boundaries.ps1 |
 | `teacher`, `fit` | Rehearsal, batch geometry, long contexts and vocabulary compatibility | attention.ps1, batches.ps1, vocabulary.ps1 |
 | `stream`, `encode`, `score` | Byte boundaries, BPE, partial windows, bounded host streaming and cursor recovery | worker-boundaries.ps1, stream.ps1, vocabulary.ps1, batches.ps1 |
+| `score` with `cuda` | CPU agreement at every window and batch boundary, square and tiled attention, current weights after an update, restore, rehearsal and context change, exact budget boundary | decode.ps1 |
 | `logits`, `generate`, `prefill`, `decode`, `reset` | Absolute positions, seed replay, unavailable CPU cache, CUDA invalidation and fallback | worker-boundaries.ps1, decode.ps1 |
 | `adapt`, `load_adapter`, `save_adapter`, `clear_adapter` in adjust | Readout changes the score, clearing restores baseline, fresh process restores adapted score, base bytes remain identical | adapters.ps1 |
 | `index`, `read`, `ablated`, `xray` | Known continuation, corrupt checksum, four ordered losses, isolated head masking on live and averaged models and normalized attention | inspection.ps1 |
@@ -92,7 +93,7 @@ A missing reply or failed process in a successful session fails the check.
   learned-memory shapes and `check-batch 8x320 4 128`.
 - Build the CUDA worker and run the starred scripts in the verification guide
   with `-Gpu`, except the large ladder. These cover distill and precision.
-  Run `decode.ps1` for cached decoding and `cuda-tensors.ps1` for tensor_cuda
+  Run `decode.ps1` for cached decoding and batched scoring, and `cuda-tensors.ps1` for tensor_cuda
   and tensor_cuda_tape. The [CUDA tensor check](cuda-tensors.md#check)
   exercises per-context allocation and free faults, bounded reuse, and gradient
   replay after a failed eviction. Keep the [numerical limits](baseline.md#what-must-match).

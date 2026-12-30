@@ -93,7 +93,7 @@ In Blood use `TrainingState.advance_at` or `GpuTrainer.open_batch` for explicit 
 
 ## Inference on CUDA
 
-Use [cached prefill and decode](../docs/decode.md) or add `"cuda":true` to eligible score and greedy generation requests. Check the returned backend for selection. The default host path transfers only weights for inference.
+Use [cached prefill and decode](../docs/decode.md) or add `"cuda":true` to eligible score and greedy generation requests. Check the returned backend for selection. A CUDA score evaluates whole batches of windows and keeps its graph open across updates, which suits frequent validation. The default host path transfers only weights for inference.
 
 A refused live restore preserves the current prefix. An accepted restore
 or teacher replacement invalidates it. Run [decode.ps1](../verify/decode.ps1)

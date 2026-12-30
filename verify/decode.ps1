@@ -51,6 +51,18 @@ function Compare-Logits([int[]]$Ids,$Cached) {
     if ($Cached.token -ne $best) { throw 'Greedy mismatch' }
     $worst
 }
+# Batched scoring must agree with the CPU scorer and use whole batches of windows.
+function Compare-Score([string[]]$Docs,[int]$Targets) {
+    $cpu=Receive-Packet @{op='score';docs=$Docs}
+    $gpu=Receive-Packet @{op='score';docs=$Docs;cuda=$true}
+    if ($cpu.backend -or $gpu.backend -ne 'cuda' -or $gpu.tokens -ne $cpu.tokens -or $gpu.bytes -ne $cpu.bytes -or
+        $gpu.replays -ne [math]::Ceiling($cpu.tokens/$Targets) -or !([math]::Abs($cpu.bits-$gpu.bits) -le 0.0001)) {
+        throw "Batched score differs at $($cpu.tokens) tokens: $($cpu | ConvertTo-Json -Compress) $($gpu | ConvertTo-Json -Compress)"
+    }
+    $script:scoreError=[math]::Max($scoreError,[math]::Abs($cpu.bits-$gpu.bits))
+    $gpu
+}
+$scoreError=0.0
 $open=@{size='small';context=128;rows=1;docs=@('A red kite. '*50);seed=42}
 $prompt='The kite'
 $prefill=@{op='prefill';prompt=$prompt;logits=$true}
@@ -114,6 +126,55 @@ $proc=Start-Decoder @{size='small';memory=$true;docs=@()}
 try {
     if ((Receive-Packet $prefill).error -ne 'unsupported_cache' -or !(Receive-Packet $q).bits) {throw 'Missing CPU fallback'}
 } finally {Stop-Decoder}
+$story='Mia walks over the hill. The red kite is home! '*120
+$train=@{docs=@('A red kite over a green hill. '*200);seed=42}
+foreach ($case in @{size='4x64';rows=4;context=128},@{size='1x32';rows=3;context=256},@{size='2x64';rows=2;context=1024},
+    @{size='small';rows=2;context=128;dtype='bf16'}) {
+    $targets=$case.rows*$case.context
+    $proc=Start-Decoder ($case+$train)
+    try {
+        # A document of n bytes scores n+1 tokens.
+        foreach ($length in 1,($case.context-2),($case.context-1),$case.context,($targets-1),$targets,(2*$targets+5)) {
+            $null=Compare-Score $story.Substring(0,$length) $targets
+        }
+        $null=Compare-Score 'Tom','','took the kite' $targets
+        $before=Compare-Score $story.Substring(0,300) $targets
+        $null=Receive-Packet @{op='save';path="$dir/$($case.size)-$($case.context).btr";resume=$true;versioned=$true}
+        if ((Receive-Packet @{op='step';rate=0.01}).step -ne 1) {throw 'Missing update'}
+        $after=Compare-Score $story.Substring(0,300) $targets
+        # The graph stays open, so only the packets are uploaded again. The weights must be new.
+        if ($after.upload_bytes -ne 8*$targets*$after.replays -or $after.arena_bytes -ne $before.arena_bytes -or
+            [math]::Abs($after.bits-$before.bits) -lt 0.001) {throw 'Score did not follow the update'}
+        if ((Receive-Packet @{op='restore';path="$dir/$($case.size)-$($case.context).btr"}).step -ne 0) {throw 'Missing restore'}
+        $restored=Compare-Score $story.Substring(0,300) $targets
+        if ([math]::Abs($restored.bits-$before.bits) -gt 0.0001) {throw 'Score did not follow the restore'}
+    } finally {Stop-Decoder}
+}
+$proc=Start-Decoder $open
+try {
+    $first=Compare-Score $story.Substring(0,300) 128
+    $null=Receive-Packet $prefill
+    if ((Receive-Packet $next).backend -ne 'cuda') {throw 'No decoder after a score'}
+    $null=Compare-Score $story.Substring(0,300) 128
+    if ((Receive-Packet $next).error -ne 'prefill_required') {throw 'Score kept the active prefix'}
+    $workspace=(Receive-Packet @{op='plan'}).cuda.workspace
+    $null=Receive-Packet @{op='save';path="$dir/teacher.bt";versioned=$true}
+    $null=Receive-Packet @{op='teacher';path="$dir/teacher.bt";docs=$open.docs}
+    $null=Compare-Score $story.Substring(0,300) 128
+    if ((Receive-Packet @{op='fit';steps=2;rate=0.002}).steps -ne 2) {throw 'Missing rehearsal'}
+    $null=Compare-Score $story.Substring(0,300) 128
+    if ((Receive-Packet @{op='context';context=256;rows=2}) -ne 256) {throw 'Missing context'}
+    $null=Compare-Score $story.Substring(0,600) 512
+} finally {Stop-Decoder}
+foreach ($spare in 0,1) {
+    $proc=Start-Decoder ($open+@{device_budget_bytes=$workspace+$first.arena_bytes-$spare})
+    try {
+        $reply=Receive-Packet @{op='score';docs=@($story.Substring(0,300));cuda=$true}
+        if ([bool]$reply.backend -eq [bool]$spare -or [math]::Abs($reply.bits-$first.bits) -gt 0.0001 -or
+            (Receive-Packet @{op='step';rate=0.002}).step -ne 1) {throw "Wrong budget boundary at -$spare"}
+    } finally {Stop-Decoder}
+}
+"batched score max_error=$scoreError arena_bytes=$($first.arena_bytes)"
 $plan = & "$root/bloodtorch.exe" plan small 1 128 257 8 | ConvertFrom-Json
 $proc=Start-Decoder @{size='small';rows=1;docs=@();device_budget_bytes=$plan.plan.cuda.workspace}
 try {
