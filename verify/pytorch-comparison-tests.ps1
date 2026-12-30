@@ -16,8 +16,8 @@ foreach ($limit in 25,40) {
 $root = Split-Path $PSScriptRoot
 $dir = (Resolve-Path -LiteralPath $Run).Path
 $meta = (Get-Content "$dir/environment.json" -Raw | ConvertFrom-Json).meta
-if (!$meta.smoke -or $meta.protocol_version -ne 3 -or !(Test-Path "$dir/NOT-FOR-PUBLICATION.txt")) {
-    throw 'Provide a local protocol 3 smoke run with fixtures and the built Blood program'
+if (!$meta.smoke -or $meta.protocol_version -ne 4 -or !(Test-Path "$dir/NOT-FOR-PUBLICATION.txt")) {
+    throw 'Provide a local protocol 4 smoke run with fixtures and the built Blood program'
 }
 $work = (New-Item -ItemType Directory -Path "$root/runs/comparison-tests-$([guid]::NewGuid())").FullName
 Write-Host "Smoke checks in runs/$(Split-Path $work -Leaf)"
@@ -31,7 +31,7 @@ $info = @(Import-Csv "$work/info.csv")
 Assert-ComparisonPlan $meta $checks $missing $windows $activity $info
 & pwsh -NoProfile -File "$PSScriptRoot/pytorch-comparison-report.ps1" -Run $work *> "$work/control.log"
 if ($LASTEXITCODE -or !(Select-String -Path "$work/report.md" -SimpleMatch 'SMOKE RUN') -or
-    @(Import-Csv "$work/report.csv").Count -ne $(if ($meta.cuda) { 152 } else { 136 })) { throw 'Smoke report control failed' }
+    @(Import-Csv "$work/report.csv").Count -ne $(if ($meta.cuda) { 160 } else { 144 })) { throw 'Smoke report control failed' }
 
 function Test-PlanRefusal($Name, $Expected, $BadChecks, $BadWindows, $BadActivity, $BadInfo=$info, $BadMeta=$meta) {
     $copy = (New-Item -ItemType Directory -Path "$work/$Name").FullName
@@ -79,6 +79,13 @@ $partial = @($windows | Where-Object { !($_.case -eq 'add_row_s' -and $_.variant
 Test-PlanRefusal variant 'Missing planned variant window' $checks $partial $activity
 $partial = @($checks | Where-Object { !($_.case -eq 'add_row_s' -and $_.phase -eq 'check' -and $_.what -eq 'parallel_vs_library') })
 Test-PlanRefusal check 'Missing planned check' $partial $windows $activity
+# Protocol version 4: the composed GPT split into task groups, in threads "all" only.
+$partial = @($windows | Where-Object { !($_.case -eq 'gpt_l2w64_r16_c32' -and $_.variant -eq 'composed_groups') })
+Test-PlanRefusal groups-variant 'Missing planned variant window' $checks $partial $activity
+$partial = @($checks | Where-Object { !($_.case -eq 'gpt_l2w64_r16_c32' -and $_.phase -eq 'check' -and $_.what -eq 'eager_vs_composed_groups.loss0') })
+Test-PlanRefusal groups-check 'Missing planned check' $partial $windows $activity
+$partial = @($info | Where-Object { !($_.case -eq 'gpt_l2w64_r4_c512' -and $_.name -eq 'threads_composed_groups' -and $_.round -eq '1') })
+Test-PlanRefusal groups-count 'Missing thread record' $checks $windows $activity -BadInfo $partial
 foreach ($what in 'parallel_vs_library','eager.clipping_active') {
     $bad = @(Import-Csv "$work/checks.csv")
     $change = $bad | Where-Object what -eq $what | Select-Object -First 1

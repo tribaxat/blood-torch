@@ -47,7 +47,7 @@ One update is forward, mean cross-entropy over all targets, backward, global gra
 | PyTorch `eager` | The model run eagerly, `torch.optim.AdamW` and `clip_grad_norm_` |
 | PyTorch `compiled` | `torch.compile(model)` with default settings. The loss, backward through AOTAutograd, clipping and the optimizer step run as in `eager`. Compilation happens before timing. If it fails, the case is reported unavailable with the reason |
 
-Each report row pairs one BloodTorch variant with one PyTorch variant, so each GPT case yields four rows per thread setting.
+Each report row pairs one BloodTorch variant with one PyTorch variant, so each GPT case yields four rows per thread setting. Version 4 adds `composed_groups` and two more rows in `all` ([Version 4](#version-4)).
 
 ### CUDA
 
@@ -95,14 +95,14 @@ The GPT bounds come from [Composable GPT](composable-gpt.md), which tests the co
 
 ## Threads
 
-In this protocol BloodTorch's tensor operators and the composed GPT run on one thread, whatever the machine offers. It does not call [GptTape.parallel_backward](composable-gpt.md#threads). The specialized trainer can split a batch by sequences. So each case runs under two settings:
+Up to version 3 BloodTorch's tensor operators and the composed GPT run on one thread, whatever the machine offers. Version 4 adds a composed variant split into task groups in the `all` setting ([Version 4](#version-4)). The specialized trainer can split a batch by sequences. So each case runs under two settings:
 
 | Setting | BloodTorch | PyTorch |
 | --- | --- | --- |
 | `1` | Operators and composed GPT as always. Specialized: `gradient` on one thread | `torch.set_num_threads(1)`, `torch.set_num_interop_threads(1)`, `OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1` |
 | `all` | Operators and composed GPT unchanged, still one thread. Specialized: `parallel_gradient` over `min(rows, 8)` task groups. The worker caps groups at 8 | PyTorch's default thread count. The record states it, which is the physical core count on the test machine |
 
-So in the `all` rows BloodTorch uses one thread for every operator and for the composed GPT, and PyTorch uses many. That is the honest comparison of what each library does by default. It does not say what a multithreaded BloodTorch operator would do. The CUDA cases have no thread setting, and PyTorch runs with its default. The thread counts actually in force are written to the output (`info` lines).
+So in the `all` rows BloodTorch uses one thread for every operator and for the `composed` GPT, and PyTorch uses many. From version 4 the `composed_groups` rows split the composed GPT into the task groups of the specialized trainer. That is the honest comparison of what each library does by default. It does not say what a multithreaded BloodTorch operator would do. The CUDA cases have no thread setting, and PyTorch runs with its default. The thread counts actually in force are written to the output (`info` lines).
 
 ## Timing
 
@@ -289,6 +289,21 @@ a duplicate window, contradictory results and a widened GPT loss bound.
 One worker passed and zero returned `std.Malformed`. Synthetic spreads
 of 1.6 and 1.600001 left only the latter flagged. A separate test with
 a sampler that exited early confirmed the revised driver rejects it.
+
+## Version 4
+
+Version 3 is everything above. The [two runs at d5e579f](../benchmarks/pytorch-comparison-91-101/README.md) used it, and the text above stays as it was for them. Version 4 adds one BloodTorch variant to the four GPT cases in the `all` thread setting ([#99](https://github.com/tribaxat/blood-torch/issues/99)). Everything else is that of version 3: the cases, sizes, calls per window, fixtures, warmup and sample windows, rounds, bounds, verdict rules, idle guard, GPU monitoring and the CUDA cases. The `composed` and `specialized` variants run as before in both settings. The run records `protocol_version: 4` in `environment.json`, and `report.md` says so in its header. The version 4 reporter refuses earlier folders. Report version 3 data with the reporter at `d5e579f`.
+
+| Variant | What runs | Thread settings |
+| --- | --- | --- |
+| BloodTorch `composed_groups` | The composed GPT of `composed`, with `GptTape.parallel_backward` over `min(rows, 8)` task groups in place of `loss` and `backward`, then the same `Optimizer` step and `zero_grad`. That is the group count of `specialized` in `all`: 8 groups for 16 and 8 rows, 4 for 4 rows | `all` only. With one group it would be `composed` |
+
+- **Correctness.** The BloodTorch process writes the update-0 gradient and the four loss and norm pairs of `composed_groups` as it does for `composed`. The PyTorch process compares both PyTorch variants with them by the GPT bounds of version 1, and a failed check stops the run. With more than one group the bits differ from `composed` by roundings, see [threads](composable-gpt.md#threads). The bounds stay the same.
+- **Thread record.** The BloodTorch process writes the group count as the `info` line `threads_composed_groups`. The plan requires it in `all` for the initial check and every timed round, with the value above.
+- **Order.** In `all` the three BloodTorch variants of a GPT case run in one process, on its default `PoolTasks` pool. Window `i` runs `specialized`, `composed` and `composed_groups` rotated left by `i mod 3`, so the first one changes with the window index, as for the operator variants of version 2. In `1` the two variants alternate as before. So in `all` the `composed` and `specialized` windows have other neighbours than in version 3.
+- **Report.** Each GPT case in `all` has two more rows: `composed_groups` against `eager` and against `compiled`. A full run has 160 rows, 144 with `-NoCuda`.
+
+The [smoke checks](#smoke-checks) are those of version 3. `pytorch-comparison-tests.ps1` also refuses copies that lack a `composed_groups` window, its check or its group-count record.
 
 ## Specialized trainer diagnostic
 

@@ -127,9 +127,11 @@ A missing reply or failed process in a successful session fails the check.
   fixtures. Use `pytorch-comparison-report.ps1 -Run <folder>` only after a
   complete run. [Protocol v3](pytorch-comparison.md#version-3) checks the
   plan independently in the report, samples GPU activity during CUDA cases
-  and flags round-median spreads above 1.6. After a local smoke run,
+  and flags round-median spreads above 1.6. [Protocol v4](pytorch-comparison.md#version-4)
+  adds the composed GPT split into task groups. After a local smoke run,
   run `pytorch-comparison-tests.ps1 -Run <smoke-folder>` with its original
   fixtures and executable to check missing variants, checks and GPU samples,
+  a missing `composed_groups` window, check or group count,
   duplicate windows, spread thresholds and zero workers. Smoke results
   establish script functionality only.
 - The local [matrix profile](operators.md#large-matrix-profile) checks

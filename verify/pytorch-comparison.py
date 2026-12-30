@@ -199,8 +199,12 @@ def gradient_max_ratio(grads, flat):
     return worst if offset == flat.numel() else math.inf
 
 
-def check_gpt(case, variant, tr, out, x, y):
-    """Update 0's loss, norm and gradients, then the loss and norm of updates 1 to 3, against both BloodTorch trainers."""
+GPT_TAGS = {"composed": "comp", "specialized": "specialized", "composed_groups": "compgroups"}
+
+
+def check_gpt(case, variant, tr, out, x, y, threads):
+    """Update 0's loss, norm and gradients, then the loss and norm of updates 1 to 3, against every BloodTorch trainer.
+    With threads "all" that includes composed_groups (protocol version 4)."""
     global failed
     loss0, grads = tr.gradients(x[0], y[0])
     losses, norms = [], []
@@ -213,8 +217,8 @@ def check_gpt(case, variant, tr, out, x, y):
     clipped = max(norms) > 1.0
     emit("check", case, f"{variant}.clipping_active", f"{max(norms):.9g}", "1", "pass" if clipped else "fail")
     failed = failed or not clipped
-    for ours in ("composed", "specialized"):
-        tag = "comp" if ours == "composed" else "specialized"
+    for ours in ("composed", "specialized") + (("composed_groups",) if threads == "all" else ()):
+        tag = GPT_TAGS[ours]
         scalars = load(f"{out}/{case}.{tag}.scalars.f32", (2 * BATCHES,))
         flat = load_flat(f"{out}/{case}.{tag}.grad.f32")
         name = f"{variant}_vs_{ours}"
@@ -244,7 +248,7 @@ def run_gpt(mode, directory, out, case, threads, smoke):
         try:
             started = time.perf_counter()
             tr = Trainer((layers, width), flat, variant == "compiled")
-            check_gpt(case, variant, tr, out, x, y)
+            check_gpt(case, variant, tr, out, x, y, threads)
             if variant == "compiled":
                 emit("info", case, "compile_and_check_seconds", f"{time.perf_counter() - started:.1f}")
             trainers[variant] = tr

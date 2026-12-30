@@ -268,7 +268,7 @@ function Read-Lines($lines, [string]$Side, [object]$Job, [string]$Mode, [int]$Ro
             if ($case -cne $Job.case) { throw "Unavailable record for another case: $line" }
             $unavailable.Add([pscustomobject]@{ side = $Side; phase = $Mode; round = $Round; config = $Job.config; case = $f[1]; variant = $f[2]; reason = ($f[3..($f.Count-1)] -join ',') })
         } elseif ($f[0] -eq 'info') {
-            if ($f[2] -in 'threads','threads_composed','threads_specialized','workers_parallel' -and $case -cne $Job.case) {
+            if ($f[2] -in 'threads','threads_composed','threads_specialized','threads_composed_groups','workers_parallel' -and $case -cne $Job.case) {
                 throw "Thread record for another case: $line"
             }
             $infos.Add([pscustomobject]@{ side = $Side; phase = $Mode; round = $Round; config = $Job.config; case = $f[1]; name = $f[2]; value = ($f[3..($f.Count-1)] -join ',') })
@@ -297,7 +297,7 @@ $cublasBlood = if ($haveCuda) {
 }
 $smiHeader = if ($haveCuda) { & nvidia-smi 2>$null | Select-String 'CUDA UMD Version|CUDA Version' | Select-Object -First 1 }
 $meta = [ordered]@{
-    protocol_version = 3
+    protocol_version = 4
     cuda = $haveCuda
     plan = $jobs
     gpu_sample_interval_ms = 10
@@ -335,8 +335,8 @@ $meta = [ordered]@{
     torch_float32_matmul_precision = $pt['matmul_precision']
     torch_tf32_matmul = $pt['tf32_matmul']
     parallel_workers = $physicalCores
-    bloodtorch_variants = 'BloodTorch variant parallel (all only): the _parallel operator with workers = parallel_workers (the physical cores). Variant into (both settings): add_into, mul_into and sum_into into one result allocated before the windows, one thread, timing the call only'
-    thread_settings = 'one thread: BloodTorch operators and composed GPT as always, the specialized trainer with gradient() on one thread, PyTorch with torch.set_num_threads(1), set_num_interop_threads(1), OMP_NUM_THREADS=1 and MKL_NUM_THREADS=1. all: BloodTorch operators and composed GPT unchanged on one thread, the specialized trainer with parallel_gradient over min(rows, 8) task groups, PyTorch with its default thread count (torch_default_threads)'
+    bloodtorch_variants = 'BloodTorch variant parallel (all only): the _parallel operator with workers = parallel_workers (the physical cores). Variant into (both settings): add_into, mul_into and sum_into into one result allocated before the windows, one thread, timing the call only. GPT variant composed_groups (all only, protocol version 4): GptTape.parallel_backward over min(rows, 8) task groups, then the Optimizer step of composed'
+    thread_settings = 'one thread: BloodTorch operators and composed GPT as always, the specialized trainer with gradient() on one thread, PyTorch with torch.set_num_threads(1), set_num_interop_threads(1), OMP_NUM_THREADS=1 and MKL_NUM_THREADS=1. all: BloodTorch operators and composed GPT unchanged on one thread, the specialized trainer with parallel_gradient over min(rows, 8) task groups, composed_groups with GptTape.parallel_backward over the same groups (protocol version 4), PyTorch with its default thread count (torch_default_threads)'
     blood_build = 'blood build --release, default CPU target; the PTX of CUDA is assembled by the driver'
     scale = $scale
     rounds = $Rounds

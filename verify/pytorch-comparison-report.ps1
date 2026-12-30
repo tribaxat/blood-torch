@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 $dir = (Resolve-Path -LiteralPath $Run).Path
 . "$PSScriptRoot/pytorch-comparison-plan.ps1"
 $meta = (Get-Content -Raw "$dir/environment.json" | ConvertFrom-Json).meta
-if ($meta.protocol_version -ne 3) { throw 'Use the historical reporter for this run. Expected protocol version 3.' }
+if ($meta.protocol_version -ne 4) { throw 'Use the historical reporter for this run. Expected protocol version 4.' }
 $allWindows = @(Import-Csv "$dir/windows.csv")
 $checks = @(Import-Csv "$dir/checks.csv")
 $unavailable = @(Import-Csv "$dir/unavailable.csv")
@@ -88,13 +88,13 @@ if (!$meta.smoke -and $meta.rounds -ne 3) { $off += "rounds $($meta.rounds) inst
 if (!$meta.smoke -and ($meta.warmup_windows -ne 2 -or $meta.sample_windows -ne 5)) { $off += "windows $($meta.warmup_windows) and $($meta.sample_windows) instead of 2 and 5" }
 if ($meta.dirty) { $off += 'the checkout had uncommitted changes' }
 if ($off) { $md.Add("**DEVIATES FROM THE PROTOCOL: $($off -join '; '). Not a protocol run.**"); $md.Add('') }
-$md.Add('Protocol version 3. Notes flag a largest-to-smallest round median ratio above 1.6 on either side. All windows remain in the record.')
+$md.Add('Protocol version 4. Notes flag a largest-to-smallest round median ratio above 1.6 on either side. All windows remain in the record.')
 if ($meta.cuda) { $md.Add("GPU activity during timed processes is in gpu-activity.csv ($($activity.Count) samples).") }
 $md.Add('')
 $md.Add("BloodTorch $($meta.bloodtorch_version) at revision ``$($meta.revision)`` (clean checkout: $(-not $meta.dirty)), Blood ``$($meta.blood)``, PyTorch ``$($meta.torch)`` with CUDA $($meta.torch_cuda), Python $($meta.python).")
 $md.Add("$($meta.cpu), $($meta.physical_cores) cores and $($meta.logical_cores) logical, PyTorch default threads $($meta.torch_default_threads). GPU: $($meta.gpu). Rounds: $($meta.rounds), windows per round: $($meta.warmup_windows) warmup and $($meta.sample_windows) sample.")
 $md.Add('')
-$md.Add('Time per call, median of the sample windows of all rounds. Ratio is BloodTorch divided by PyTorch: below 1, BloodTorch takes less time. BloodTorch `parallel` (threads `all`) is the `_parallel` operator with one worker per physical core. BloodTorch `into` writes into a result allocated before the windows and times only the call, while PyTorch allocates inside the window, so `into` rows are not like for like (protocol version 2). Threads: `1` is one thread on both sides, `all` the default of each side (see the protocol), `device` the GPU.')
+$md.Add('Time per call, median of the sample windows of all rounds. Ratio is BloodTorch divided by PyTorch: below 1, BloodTorch takes less time. BloodTorch `parallel` (threads `all`) is the `_parallel` operator with one worker per physical core. BloodTorch `into` writes into a result allocated before the windows and times only the call, while PyTorch allocates inside the window, so `into` rows are not like for like (protocol version 2). BloodTorch `composed_groups` (threads `all`) is the composed GPT through `GptTape.parallel_backward` over the same task groups as `specialized` (protocol version 4). Threads: `1` is one thread on both sides, `all` the default of each side (see the protocol), `device` the GPU.')
 $md.Add('')
 $md.Add('| Case | Threads | BloodTorch | PyTorch | BloodTorch median | PyTorch median | Ratio | Verdict | Note |')
 $md.Add('| --- | --- | --- | --- | ---: | ---: | ---: | --- | --- |')

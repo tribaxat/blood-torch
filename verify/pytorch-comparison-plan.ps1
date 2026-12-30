@@ -37,6 +37,7 @@ function Get-ComparisonPlan([bool]$HaveCuda, [bool]$Smoke) {
                 default { 2 }
             }
             $blood = @('specialized','composed')
+            if ($job.config -eq 'all') { $blood += 'composed_groups' }
             $torch = @('eager','compiled')
             $checks = foreach ($v in $torch) {
                 "pytorch:$v.clipping_active"
@@ -89,7 +90,7 @@ function Get-ComparisonTree([string]$Root, [switch]$Smoke, [string]$ExpectedRevi
 }
 
 function Assert-ComparisonMetadata($Meta, [switch]$BeforeTiming) {
-    if ($Meta.protocol_version -ne 3) { throw 'Expected protocol version 3 with a verifiable plan' }
+    if ($Meta.protocol_version -ne 4) { throw 'Expected protocol version 4 with a verifiable plan' }
     if ($Meta.dirty -isnot [bool] -or $Meta.revision -isnot [string] -or $Meta.revision -cnotmatch '^[a-f0-9]{40}$') {
         throw 'Invalid comparison revision or checkout status'
     }
@@ -112,7 +113,7 @@ function Assert-ComparisonPlan($Meta, $Checks, $Unavailable, $Windows, $Activity
     Assert-ComparisonMetadata $Meta -BeforeTiming:$BeforeTiming
     $plan = @(Get-ComparisonPlan $Meta.cuda $Meta.smoke)
     if ((ConvertTo-Json $plan -Compress -Depth 6) -cne (ConvertTo-Json $Meta.plan -Compress -Depth 6)) {
-        throw 'Recorded plan differs from protocol version 3'
+        throw 'Recorded plan differs from protocol version 4'
     }
     $rounds = if ($BeforeTiming) { 0 } else { $Meta.rounds }
     $missing = [hashtable]::new([StringComparer]::Ordinal)
@@ -138,6 +139,7 @@ function Assert-ComparisonPlan($Meta, $Checks, $Unavailable, $Windows, $Activity
             if ($job.case -like 'gpt_*') {
                 $expectedThreads["$key/bloodtorch/threads_composed"] = 1
                 $expectedThreads["$key/bloodtorch/threads_specialized"] = if ($one) { 1 } elseif ($job.case -like '*_r4_*') { 4 } else { 8 }
+                if (!$one) { $expectedThreads["$key/bloodtorch/threads_composed_groups"] = if ($job.case -like '*_r4_*') { 4 } else { 8 } }
             } elseif ($job.device -eq 'cpu') {
                 $expectedThreads["$key/bloodtorch/threads"] = 1
                 if (!$one) { $expectedThreads["$key/bloodtorch/workers_parallel"] = $Meta.parallel_workers }
@@ -165,7 +167,7 @@ function Assert-ComparisonPlan($Meta, $Checks, $Unavailable, $Windows, $Activity
     }
     if ($missing.Count) { throw "Unexpected unavailable variant $($missing.Keys | Select-Object -First 1)" }
     foreach ($row in $Info) {
-        if ($row.name -notin 'threads','threads_composed','threads_specialized','workers_parallel') { continue }
+        if ($row.name -notin 'threads','threads_composed','threads_specialized','threads_composed_groups','workers_parallel') { continue }
         $key = "$($row.case)/$($row.config)/$($row.round)/$($row.side)/$($row.name)"
         if (!$expectedThreads.ContainsKey($key) -or "$($row.value)" -cne "$($expectedThreads[$key])" -or
             $row.phase -cne $(if ($row.round -eq '0') { 'check' } else { 'time' })) { throw "Invalid thread record $key" }
