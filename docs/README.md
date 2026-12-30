@@ -23,6 +23,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Configuration](configuration.md) | Choose a model shape or look up historical settings |
 | [Memory](memory.md) | Estimate or limit memory before training |
 | [Snapshots](snapshots.md) | Save, resume or change a model file format |
+| [Release 0.6.2](release-0.6.2.md) | Upgrade from v0.6.1, above all if you use an imported GPT-2 model with text that is not plain ASCII |
 | [Release 0.6.1](release-0.6.1.md) | Upgrade from v0.6.0 and score held-out text on the GPU while training |
 | [Release 0.6.0](release-0.6.0.md) | Upgrade from v0.5.0 and review CPU and CUDA performance, replay and API changes |
 | [Release 0.5.0](release-0.5.0.md) | Upgrade from v0.4.0, check tested combinations or read the v0.4.0 file recheck |

@@ -4,10 +4,10 @@ The package name is `bloodtorch`. [The consumer package](../examples/one-step/pa
 
 ## Install from GitHub
 
-Pin the v0.6.1 tag in a Blood 0.0.25 project with Git installed. Code written for v0.6.0 needs no change. Review [upgrading from v0.5.0](release-0.6.0.md#upgrading) for the new output-shape error.
+Pin the v0.6.2 tag in a Blood 0.0.25 project with Git installed. Code written for v0.6.0 or v0.6.1 needs no change. If you use an imported GPT-2 model, read [the v0.6.2 upgrade notes](release-0.6.2.md#upgrading). Review [upgrading from v0.5.0](release-0.6.0.md#upgrading) for the new output-shape error.
 
 ```powershell
-blood pkg add github:tribaxat/blood-torch@v0.6.1 --name bloodtorch --caps Scheduler
+blood pkg add github:tribaxat/blood-torch@v0.6.2 --name bloodtorch --caps Scheduler
 blood check
 ```
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.6.2](https://github.com/tribaxat/blood-torch/compare/v0.6.1...v0.6.2) — 2026-12-30
 
 - Text for [imported GPT-2 models](runtime/README.md#files-and-recovery) (BTP1) is now split by the Unicode letter and number categories of the GPT-2 pattern. Numbers such as `²` and `Ⅷ`, vowel signs and circled letters previously counted as letters. Token IDs for such text can differ from v0.6.1. Adapters and external indexes made from such text with an earlier release hold the old token IDs, so retrain or rebuild them. ASCII text, the file format and tokenizers trained by BloodTorch are unchanged.
 
