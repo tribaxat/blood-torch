@@ -12,7 +12,7 @@ The library API, training, checkpoint formats and worker requests are unchanged.
 
 Pin the [library dependency](library.md#install-from-github) to `v0.6.2` and commit the updated lockfile. Code written for v0.6.0 or v0.6.1 needs no change. From v0.5.0, follow the [v0.6.0 upgrade notes](release-0.6.0.md#upgrading) first. Rebuild the CPU worker if you use it with imported models.
 
-**Adapters and external indexes for imported models.** If you made one with v0.6.1 or earlier from text with non-ASCII numbers, marks or symbols, retrain or rebuild it. It holds the old token IDs and still loads without an error.
+**Adapters and external indexes for imported models.** If you made one with v0.6.1 or earlier from text with non-ASCII numbers, combining marks or circled letters, retrain or rebuild it. It holds the old token IDs and still loads without an error.
 
 ## Check against published GPT-2
 
@@ -21,7 +21,7 @@ The published GPT-2 small files (`openai-community/gpt2` at revision `607a30d`) 
 | Compared | Result |
 | --- | --- |
 | Token IDs | Equal in all 117,435 texts: every Unicode character in several contexts, 100,000 random mixtures, 30 edge cases and 29 source files. v0.6.1 differs in 6,854 of the random mixtures. |
-| Greedy text | Equal for four prompts, each continued to 128 tokens |
+| Greedy text | At every step of four greedy continuations by Hugging Face, each up to 128 tokens in total, BloodTorch prefers the same next token. |
 | Logits | 11 sequences of 1 to 128 tokens. The best token agrees at every position. The largest distance to PyTorch in 64-bit is 0.0088, for logits up to 339. PyTorch's own 32-bit result is up to 0.0092 away from it. |
 | CPU worker | Token IDs for 3,030 documents are equal to Hugging Face's. Its logits for the last token of seven sequences are bit for bit those of the library. |
 

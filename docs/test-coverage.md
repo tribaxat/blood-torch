@@ -203,8 +203,10 @@ when the affected behavior changes.
   and the attention, precision and accumulation benchmarks. The full pilot,
   large GPU ladder, fresh tool installation and release-tag installation
   were also outside this run.
-- The synthetic BTP1 case checks positions and refusal on a tiny model. Published GPT-2 weights are not part of any check here. They were [compared once with Hugging Face](release-0.6.2.md#check-against-published-gpt-2) for v0.6.2.
-  It does not establish compatibility with every converted model. Concurrent
+- The synthetic BTP1 case checks positions and refusal on a tiny model.
+  It does not establish compatibility with every converted model. Published
+  GPT-2 small was [compared once with Hugging Face](release-0.6.2.md#check-against-published-gpt-2)
+  for v0.6.2, outside the checks listed here. Concurrent
   save races, physical device loss and other GPU
   architectures need separate tests before changes to those paths.
 
