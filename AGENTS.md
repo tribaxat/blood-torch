@@ -43,6 +43,8 @@ Use these [project skills](docs/ai-setup.md) from the active checkout. The linke
 - [Code review](.agents/skills/bloodtorch-code-review/SKILL.md) for implementations, build scripts and tests.
 - [Documentation](.agents/skills/bloodtorch-docs/SKILL.md) for every change. Update affected guides, commands, examples and contracts in the same change or explain why they remain accurate.
 
+Codex finds the skills in `.agents/skills/`. Claude Code does not look there, so each skill has an entry in `.claude/skills/` with the same name and description that points to the shared file. Edit the instructions only in `.agents/skills/`.
+
 Review independently of the implementation. Apply both reviews when scopes overlap. Report findings with location, impact and evidence. Fix them and repeat affected checks.
 
 ## Working agreements

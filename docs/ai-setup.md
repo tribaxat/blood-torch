@@ -18,19 +18,22 @@ Owner: tribaxat. The 29 December 2026 update builds on `1fa3927`. The owner chos
 
 Use the skills from the checkout under review. Each skill lives in its own directory under `.agents/skills/` and inherits the [root rules](../AGENTS.md). The skills introduce no new commands, data contracts or permissions for those directories.
 
+Codex finds them there. Claude Code only lists project skills in `.claude/skills/`, so on 30 December 2026 each skill got an entry there with the same name and description that points to the shared file. Edit the instructions only in `.agents/skills/`, and change a name or description in both places.
+
 | Skill | Use it for |
 | --- | --- |
 | [$bloodtorch-setup-review](../.agents/skills/bloodtorch-setup-review/SKILL.md) | Independent checks of instructions, layout and verification policy against the approved baseline |
 | [$bloodtorch-code-review](../.agents/skills/bloodtorch-code-review/SKILL.md) | Independent checks of code, builds and tests against expected behavior and a counterexample |
 | [$bloodtorch-docs](../.agents/skills/bloodtorch-docs/SKILL.md) | Every change, including the reason when the existing documentation remains accurate |
 
-Use both reviews for overlapping changes. Record the location, impact and evidence for each finding. The implementer fixes issues and reruns affected checks. No client-specific instruction file, hooks, agent evaluations, CI changes or new dependencies are part of this update.
+Use both reviews for overlapping changes. Record the location, impact and evidence for each finding. The implementer fixes issues and reruns affected checks. No client-specific instruction file, hooks, agent evaluations, CI changes or new dependencies are part of the 29 December update.
 
 ## How to verify
 
 1. Follow the root links to the examples guide, its parent and the three skills. Follow the [translation example](test-coverage.md#library) to its tests and worker check.
 2. In the [compiler environment](stack.md#commands), disable the verdict cache and run `.tools\bin\blood.exe test --list` and `.tools\bin\blood.exe test -k translation`. Check the names and the number executed. Run `build.ps1`, the matching [verification scripts](../verify/AGENTS.md) and `verify/candidate.ps1` on committed HEAD.
 3. On 29 December 2026, Codex CLI 0.180.0 listed the three skills and included the root guide once in `codex debug prompt-input` from the checkout root, `examples/gpt`, `runtime/cpu`, `gpu`, `verify` and `benchmarks`. Each nested check included its scoped guide. Check locally after client upgrades. Keep the full prompt private. Automatic selection and other clients remain unverified.
+4. On 30 December 2026, a new session of Claude Code 2.1.358 listed the three skills from the checkout root and from `runtime`. Started by name, `bloodtorch-docs` opened the shared file completely. Codex CLI 0.180.0 still listed each skill once in both places. To repeat the check, read `skills` in the first line of `claude -p "ok" --output-format stream-json --verbose`.
 
 ## Setup checks, 29 December 2026
 
