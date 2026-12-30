@@ -1,0 +1,65 @@
+namespace bloodtorch
+
+// The byte lengths of the pieces an imported tokenizer merges within.
+priv fn external_pieces(text: str) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let at: u64 = 0
+    while at < text.len() {
+        let end = external_end(text,at)
+        out.push(end-at)
+        at = end
+    }
+    out
+}
+
+test "imported BPE merges letters only with letters, native BPE is unchanged" {
+    // The merge joins "a" to 0xC2, the first byte of both U+00AA and U+00B2.
+    let pairs = [Merge { left: 97, right: 194 }]
+    let external = Tokenizer.from_pairs(pairs,true)?
+    let native = Tokenizer.restore(pairs)?
+    assert external.encode("a\u{aa}") == [257u64,170].to_vec()
+    assert external.encode("a\u{b2}") == [97u64,194,178].to_vec()
+    assert external.documents(["a\u{b2}"]) == [256u64,97,194,178].to_vec()
+    assert native.encode("a\u{b2}") == [257u64,178].to_vec()
+}
+
+test "imported BPE splits by Unicode letter and number categories" {
+    // Letters with letters: Latin, ordinal indicator, Han, Devanagari.
+    assert external_pieces("a\u{e9}\u{aa}\u{4e2d}\u{915}") == [11u64].to_vec()
+    // Numbers of every kind stay together and apart from letters: Nd, No, Nl.
+    assert external_pieces("a1\u{663}\u{b2}\u{bd}\u{2167}b") == [1u64,10,1].to_vec()
+    // Alphabetic without being letters: a vowel sign and a circled letter.
+    assert external_pieces("\u{915}\u{93f}\u{915}") == [3u64,3,3].to_vec()
+    assert external_pieces("a\u{24b6}!b") == [1u64,4,1].to_vec()
+    // One leading space joins the next piece of any class.
+    assert external_pieces("a \u{b2} \u{93f}  b") == [1u64,3,4,1,2].to_vec()
+}
+
+// The number of characters in a table and the sum of their code points, or zeros if it is out of order.
+priv fn table_totals(table: [u32]) -> (u64,u64) {
+    let count: u64 = 0
+    let sum: u64 = 0
+    for i in 0..table.len()/2 {
+        let first = table[2*i].to_u64()
+        let last = table[2*i+1].to_u64()
+        if first > last || (i > 0 && first <= table[2*i-1].to_u64()+1) { return (0,0) }
+        count = count+last-first+1
+        sum = sum+(first+last)*(last-first+1)/2
+    }
+    (count,sum)
+}
+
+test "category ranges have the Unicode 16 totals and agree with the standard library" {
+    let letters = table_totals(LETTERS)
+    let numbers = table_totals(NUMBERS)
+    assert letters.0 == 141028 && letters.1 == 15240929258
+    assert numbers.0 == 1911 && numbers.1 == 110651895
+    for i in 0..0x110000 {
+        if i >= 0xD800 && i <= 0xDFFF { continue }
+        let c = std.text.Char(i.to_u32())
+        let letter = in_ranges(LETTERS,c)
+        let number = in_ranges(NUMBERS,c)
+        if letter && (number || !std.text.is_alphabetic(c)) { std.test.fail_msg("letter $i") }
+        if number && !std.text.is_alphanumeric(c) { std.test.fail_msg("number $i") }
+    }
+}

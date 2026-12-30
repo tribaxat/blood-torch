@@ -131,3 +131,15 @@ $bytes[12] = 4
 [IO.File]::WriteAllBytes($frozen.base,$bytes)
 $null = Invoke-WorkerFixture @($frozen) 'std.Malformed'
 Write-Output 'BTP1 absolute positions, frozen training and invalid head width passed'
+
+# The same shape with zero weights and one merge that joins "a" to 0xC2, the
+# first byte of both U+00AA, a letter, and U+00B2, a number.
+$merged = [byte[]]::new($bytes.Length+8+4*$width)
+[Buffer]::BlockCopy([uint32[]]($header[0..4]+@(1,97,194)),0,$merged,0,32)
+$frozen.base = "$dir/merged.btp"
+[IO.File]::WriteAllBytes($frozen.base,$merged)
+$r = Invoke-WorkerFixture @($frozen,@{op='encode';docs=@("a$([char]0xAA)","a$([char]0xB2)")})
+if ($r[0].vocab -ne 258 -or ($r[1].ids -join ',') -ne '256,257,170,256,97,194,178') {
+    throw "Imported tokenizer joined a number to a letter: $($r[1].ids -join ',')"
+}
+Write-Output 'The imported tokenizer separates non-ASCII numbers from letters'

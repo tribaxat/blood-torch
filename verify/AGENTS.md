@@ -36,7 +36,7 @@ See the [coverage map](../docs/test-coverage.md) for inputs, expectations and re
 | Training arguments, file creation, evaluation and scoring | `cli.ps1` |
 | Rank-four, recall and translation readouts | `adapters.ps1` |
 | Reading, ablation, xray, quiz, projection and suffix index, including [moving averages](../runtime/README.md#batch-geometry) | `inspection.ps1` |
-| Worker errors, masked retries, generation and frozen models | `worker-boundaries.ps1` |
+| Worker errors, masked retries, generation, frozen models and their tokenizer | `worker-boundaries.ps1` |
 | CPU profiling refusal and exact sampler replay | `profile-replay.ps1` |
 | Library and streamed [snapshot writers](../docs/snapshots.md#verification) | `snapshot-writers.ps1` |
 | Root scratch exclusion and invalid UTF-8 in an archive | `build-inputs.ps1` with Git and the pinned compiler, then `candidate.ps1` after commit |
@@ -59,6 +59,7 @@ CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseli
 - Select checks by affected behavior, including callers of shared helpers. Document changes to inputs, expected failures and supported flags in the [coverage map](../docs/test-coverage.md) and applicable protocol.
 - Exercise a rejection with a single invalid input and a valid control. Verify the specific error, exit status and any required unchanged state. A crash cannot establish a typed refusal.
 - Python and C++ files here are optional references. No required check may depend on them.
+- After changing the letter and number ranges in `tokenizer.blood`, run `python -I verify/categories.py check` with Python 3.14, which has the same Unicode version.
 - A script must fail on a missing reply, a wrong reply count or a nonzero exit code. Check `$LASTEXITCODE` after native commands.
 - Use synthetic input and a unique output path. Never write into `benchmarks/` from a check.
 - Keep thresholds and fixed inputs. `baseline-v1.json` is a frozen protocol, so a new workload needs a new protocol file.

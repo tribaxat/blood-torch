@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Text for [imported GPT-2 models](runtime/README.md#files-and-recovery) (BTP1) is now split by the Unicode letter and number categories of the GPT-2 pattern. Numbers such as `²` and `Ⅷ`, vowel signs and circled letters previously counted as letters. Token IDs for such text can differ from v0.6.1. Adapters and external indexes made from such text with an earlier release hold the old token IDs, so retrain or rebuild them. ASCII text, the file format and tokenizers trained by BloodTorch are unchanged.
+
 ## [0.6.1](https://github.com/tribaxat/blood-torch/compare/v0.6.0...v0.6.1) — 2026-12-30
 
 - [#106](https://github.com/tribaxat/blood-torch/issues/106) scores whole batches of windows in one GPU pass when a CUDA worker `score` sets `"cuda":true`. It previously replayed the single-token decoder and reopened it after every update. The [scoring graph](docs/decode.md) stays open while training and copies the current weights for each score. Requests and the default CPU scorer are unchanged. The reply keeps its fields, but `replays` now counts batches and `cache_bytes` is 0. In the [matched runs](benchmarks/gpu-scoring-106/README.md) the 8×320 model reached 4 bits per byte in a median 113 ms, against 441 ms before and 1,034 ms with the CPU scorer. PyTorch with CUDA Graphs took 379 ms, or about 169 ms without its start-up costs.

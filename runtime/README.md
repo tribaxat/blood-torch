@@ -103,8 +103,8 @@ to compare the next token and logits with an uninterrupted session.
 
 - BT01 retains the original 257-token inference layout. BT02 adds a memory flag, merge count and ordered merge pairs before the weights. Neither format stores input documents.
 - BTR1 adds the optimizer step, batch RNG position and both moment arrays. BTR2 also stores a moving average for evaluation. Supply the same dataset when resuming. External samplers and training policies must restore their own state.
-- BTP1 is the frozen CPU interchange for converted GPT-2 weights with absolute positions. It uses the first 128 positions, transposed projection matrices and a byte-first vocabulary. The supported head width is divisible by eight. It cannot be used for full-backbone updates.
-- BTA1 stores a vocabulary-restricted translation readout. Ordinary rank-four factors are stored separately in JSON. Both can contribute to scoring together. When both are loaded, `save_adapter` writes the translation readout and `clear_adapter` clears both. Keep each adapter and the external index separately from a base export.
+- BTP1 is the frozen CPU interchange for converted GPT-2 weights with absolute positions. It uses the first 128 positions, transposed projection matrices and a byte-first vocabulary. The supported head width is divisible by eight. Text is split with the GPT-2 pattern and the letter and number categories of Unicode 16. It cannot be used for full-backbone updates.
+- BTA1 stores a vocabulary-restricted translation readout. Ordinary rank-four factors are stored separately in JSON. Both can contribute to scoring together. When both are loaded, `save_adapter` writes the translation readout and `clear_adapter` clears both. Keep each adapter and the external index separately from a base export. For a BTP1 model, retrain or rebuild those made with v0.6.1 or earlier from text with non-ASCII numbers, marks or symbols, because its [token IDs changed](../CHANGELOG.md). Loading does not detect this.
 
 Floating-point atomic reductions on CUDA can give slightly different trajectories. Exact CPU continuation requires the same worker count, batch selection and optimizer settings.
 
