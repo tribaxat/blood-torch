@@ -440,6 +440,8 @@ How long did it take to reach four bits per byte? The [matched study](benchmarks
 
 The larger worker trained faster but reached the target later. It copied weights to the CPU for evaluation while PyTorch scored on the GPU. All 18 trials reached the target, including a slow small-model graph run retained in the [trial data](benchmarks/matched/trials.csv).
 
+After v0.6.0 the CUDA worker can score whole windows on the GPU with `"cuda":true`. In a [separate run](benchmarks/gpu-scoring-106/README.md) the 8 × 320 model then reached the target in a median 113 ms, against 379 ms for PyTorch graph. The CPU scorer remains the default.
+
 </details>
 
 <details>

@@ -1,0 +1,89 @@
+{
+  "size": "8x320",
+  "seed": 91,
+  "mode": "worker",
+  "version": "NVIDIA GeForce RTX 3090",
+  "rows": 4,
+  "initial_bits": 8.24399464173581,
+  "initial_score_ms": 211.99959993828088,
+  "first_loss": 5.683671,
+  "time_to_4_bits_ms": 1529.539299895987,
+  "process_ms": 3246.6185999801382,
+  "checkpoint_sha256": "0c8161cf81d54d759869003ee4e46d2224e68c125aef41211a723d9810272b63",
+  "batch_sha256": "e44b4879e1985adf5128e5cadb1de10888e3f9be382108537b054be8bb2c2b05",
+  "validation_sha256": "b35d9b37db729af4314a97f6c71ebc4fbb979c2795bb0f14822b8a9c7903f688",
+  "windows": [
+    {
+      "through": 4,
+      "train_ms": 22.36950001679361,
+      "compute_ms": 21.560319999999997,
+      "eval_inclusive_ms": 198.00929992925376,
+      "last_loss": 3.2598217,
+      "bits_per_byte": 4.4236422585586945,
+      "delta_mib": 668
+    },
+    {
+      "through": 8,
+      "train_ms": 20.69469995331019,
+      "compute_ms": 19.912704,
+      "eval_inclusive_ms": 400.1673999009654,
+      "last_loss": 2.7854686,
+      "bits_per_byte": 4.144576871640307,
+      "delta_mib": 668
+    },
+    {
+      "through": 12,
+      "train_ms": 21.380399935878813,
+      "compute_ms": 20.039488,
+      "eval_inclusive_ms": 679.535299888812,
+      "last_loss": 2.7487078,
+      "bits_per_byte": 4.176650081411393,
+      "delta_mib": 668
+    },
+    {
+      "through": 16,
+      "train_ms": 21.550399949774146,
+      "compute_ms": 20.067232,
+      "eval_inclusive_ms": 962.6801998820156,
+      "last_loss": 2.7351012,
+      "bits_per_byte": 4.340045711643103,
+      "delta_mib": 668
+    },
+    {
+      "through": 20,
+      "train_ms": 21.592600038275123,
+      "compute_ms": 20.10112,
+      "eval_inclusive_ms": 1237.4272998422384,
+      "last_loss": 2.6735682,
+      "bits_per_byte": 4.00670162509266,
+      "delta_mib": 668
+    },
+    {
+      "through": 24,
+      "train_ms": 21.442700061015785,
+      "compute_ms": 20.030464000000002,
+      "eval_inclusive_ms": 1529.539299895987,
+      "last_loss": 2.2240388,
+      "bits_per_byte": 3.618195514348225,
+      "delta_mib": 668
+    },
+    {
+      "through": 28,
+      "train_ms": 21.053200005553663,
+      "compute_ms": 19.999744,
+      "eval_inclusive_ms": 1756.4411999192089,
+      "last_loss": 1.8329818,
+      "bits_per_byte": 3.57907165507138,
+      "delta_mib": 668
+    },
+    {
+      "through": 32,
+      "train_ms": 20.873400033451617,
+      "compute_ms": 19.983359999999998,
+      "eval_inclusive_ms": 1962.2035999782383,
+      "last_loss": 1.6164049,
+      "bits_per_byte": 3.409525686906654,
+      "delta_mib": 668
+    }
+  ]
+}

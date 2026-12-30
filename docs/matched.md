@@ -17,6 +17,6 @@ Set the quality target to at most **4.0 bits per byte** on a separate 127-byte t
 
 ## Worker with GPU scoring
 
-Mode `worker-cuda` was added on 30 December 2026 for [#106](https://github.com/tribaxat/blood-torch/issues/106), before its first run. It repeats the worker trial with `"cuda":true` on every score, so all programs evaluate on the GPU. Everything else is unchanged. Report it as a separate row. The `worker` row keeps the default CPU scorer, and the [v0.4.0 record](../benchmarks/matched/README.md) has no such variant.
+Mode `worker-cuda` was added on 30 December 2026 for [#106](https://github.com/tribaxat/blood-torch/issues/106), before its first run. It repeats the worker trial with `"cuda":true` on every score, so all programs evaluate on the GPU. Everything else is unchanged. Report it as a separate row. The `worker` row keeps the default CPU scorer, and the [v0.4.0 record](../benchmarks/matched/README.md) has no such variant. The [scoring record](../benchmarks/gpu-scoring-106/README.md) has the results before and after the change.
 
 The mode saves its own initial checkpoint, whose hash must equal the one from `worker`. A reply without `backend:"cuda"` stops the trial. The initial validation stays outside time-to-quality for every mode, but the worker opens its scoring graph there. Each report therefore records it as `initial_score_ms`. State it next to the result.

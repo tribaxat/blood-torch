@@ -1,0 +1,89 @@
+{
+  "size": "small",
+  "seed": 42,
+  "mode": "eager",
+  "version": "2.16.0+cu132",
+  "rows": 16,
+  "initial_bits": 8.078928044318646,
+  "initial_score_ms": 144.56089993473142,
+  "first_loss": 5.557167053222656,
+  "time_to_4_bits_ms": 244.41080004908144,
+  "process_ms": 4788.476299960166,
+  "checkpoint_sha256": "f9e798e421815a3676afcab4958098baee4821227abd1463d87750fc784ee1c0",
+  "batch_sha256": "5b116b9c00326ee2d56b0ceb18683e1e060efae64d3bfa78a3dd0f840b4876db",
+  "validation_sha256": "b35d9b37db729af4314a97f6c71ebc4fbb979c2795bb0f14822b8a9c7903f688",
+  "windows": [
+    {
+      "through": 4,
+      "train_ms": 112.1655999450013,
+      "compute_ms": 111.2514533996582,
+      "eval_inclusive_ms": 114.6805000025779,
+      "last_loss": 4.665431976318359,
+      "bits_per_byte": 6.556133354024396,
+      "delta_mib": 352
+    },
+    {
+      "through": 8,
+      "train_ms": 28.90010003466159,
+      "compute_ms": 28.34435224533081,
+      "eval_inclusive_ms": 146.09930000733584,
+      "last_loss": 3.9867987632751465,
+      "bits_per_byte": 5.637470262830871,
+      "delta_mib": 352
+    },
+    {
+      "through": 12,
+      "train_ms": 29.280600021593273,
+      "compute_ms": 28.705471992492676,
+      "eval_inclusive_ms": 177.86500009242445,
+      "last_loss": 3.38649320602417,
+      "bits_per_byte": 4.802394705037,
+      "delta_mib": 352
+    },
+    {
+      "through": 16,
+      "train_ms": 30.48069996293634,
+      "compute_ms": 29.913151741027832,
+      "eval_inclusive_ms": 210.85200004745275,
+      "last_loss": 2.8912525177001953,
+      "bits_per_byte": 4.14311252197405,
+      "delta_mib": 352
+    },
+    {
+      "through": 20,
+      "train_ms": 31.072000041604042,
+      "compute_ms": 30.490912437438965,
+      "eval_inclusive_ms": 244.41080004908144,
+      "last_loss": 2.5166759490966797,
+      "bits_per_byte": 3.665225613797572,
+      "delta_mib": 352
+    },
+    {
+      "through": 24,
+      "train_ms": 28.918800060637295,
+      "compute_ms": 28.363423824310303,
+      "eval_inclusive_ms": 275.82490001805127,
+      "last_loss": 2.215273857116699,
+      "bits_per_byte": 3.305776998395537,
+      "delta_mib": 352
+    },
+    {
+      "through": 28,
+      "train_ms": 29.027199954725802,
+      "compute_ms": 28.474143981933594,
+      "eval_inclusive_ms": 307.35599994659424,
+      "last_loss": 1.957979440689087,
+      "bits_per_byte": 2.9725708879736863,
+      "delta_mib": 352
+    },
+    {
+      "through": 32,
+      "train_ms": 29.398399987258017,
+      "compute_ms": 28.832767486572266,
+      "eval_inclusive_ms": 339.26109992899,
+      "last_loss": 1.699484944343567,
+      "bits_per_byte": 2.6691723014223947,
+      "delta_mib": 352
+    }
+  ]
+}

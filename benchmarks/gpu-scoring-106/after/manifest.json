@@ -1,0 +1,13 @@
+{
+  "revision": "7cbf5efbb35ade9fe9940301ba718083e4a1cde0",
+  "dirty": false,
+  "started_utc": "2026-12-30T12:25:58.3448223Z",
+  "blood": "blood 0.0.25 (#02fef4fd, store vintage #e480e909)",
+  "python": "Python 3.14.6",
+  "worker_sha256": "E5D3FFCC10B774AF78D60C9F542439125385F6125032B2764EA5281B98192248",
+  "gpu": "NVIDIA GeForce RTX 3090, 621.14, 24576 MiB",
+  "cpu": "AMD Ryzen 7 5700X 8-Core Processor",
+  "dtype": "fp32",
+  "status": "complete",
+  "finished_utc": "2026-12-30T12:27:28.1955170Z"
+}
