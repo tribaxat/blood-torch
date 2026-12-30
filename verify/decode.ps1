@@ -129,8 +129,9 @@ try {
 $story='Mia walks over the hill. The red kite is home! '*120
 $train=@{docs=@('A red kite over a green hill. '*200);seed=42}
 foreach ($case in @{size='4x64';rows=4;context=128},@{size='1x32';rows=3;context=256},@{size='2x64';rows=2;context=1024},
-    @{size='small';rows=2;context=128;dtype='bf16'}) {
-    $targets=$case.rows*$case.context
+    @{size='1x32';rows=2;context=160},@{size='2x32';rows=40;context=128},@{size='small';rows=2;context=128;dtype='bf16'}) {
+    # A scoring batch has the session's rows, up to the default batch of the context.
+    $targets=[math]::Min($case.rows,[math]::Floor(2048/$case.context))*$case.context
     $proc=Start-Decoder ($case+$train)
     try {
         # A document of n bytes scores n+1 tokens.

@@ -467,6 +467,8 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         if !plan.fits(cuda_backend(),host,device) { return "{\"error\":\"memory_budget\"}" }
         if ctx != j.context || rows != j.rows {
             j.backend.download(mut j.state)?
+            // Both trainers coexist while the next one opens. Leave it the scorer's memory.
+            j.backend.drop_scorer()?
             let next = open_backend(j.state,ctx,rows,j.workers,j.accumulating,j.precision) ?? { return "{\"error\":\"backend_unavailable\"}" }
             j.backend.close()?
             j.backend = move next

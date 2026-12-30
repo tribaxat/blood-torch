@@ -1,14 +1,16 @@
 namespace bloodtorch
 
-// Forward-only FP32 graph for held-out windows in the trainer's batch shape.
-// It stays open across updates and copies the current weights for each score.
+// Forward-only FP32 graph for held-out windows. It stays open across updates
+// and copies the current weights for each score. A replay always runs the whole
+// batch, so its rows are capped at the default batch however large the trainer's is.
 struct Scorer { d: Device, input: u64, loss: u64, targets: u64, bytes: u64, replays: u64 = 0 }
 
 fn Scorer.open(t: GpuTrainer, budget: u64) -> Scorer needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
     let g = t.g
     let ctx = t.context
     if g.memory || g.absolute_head != 0 { fail std.Malformed { at: 0 } }
-    let plan = Plan { targets: t.targets, commands: Vec.new<Command>() }
+    let rows = std.num.min(t.targets/ctx,default_rows(ctx))
+    let plan = Plan { targets: rows*ctx, commands: Vec.new<Command>() }
     let w = g.width
     let _ = plan.reserve(g.count())
     let input = plan.reserve(2*plan.targets+5)
@@ -40,6 +42,7 @@ fn Scorer.open(t: GpuTrainer, budget: u64) -> Scorer needs { Cuda, std.sys.Stdio
     prob_kernel(mut plan,logits,plan.targets,input+plan.targets,loss,g.vocab,false,0,false)
     if plan.slots > budget/4 { fail std.Malformed { at: plan.slots } }
     let d = prepare(plan)?
+    errdefer { d.close() ?? () }
     d.put(table,rotation_table(ctx))?
     Scorer { d, input, loss, targets: plan.targets, bytes: plan.slots*4 }
 }

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- [#106](https://github.com/tribaxat/blood-torch/issues/106) scores whole batches of windows in one GPU pass when a CUDA worker `score` sets `"cuda":true`. It previously replayed the single-token decoder and reopened it after every update. The [scoring graph](docs/decode.md) stays open while training and copies the current weights for each score. The default CPU scorer and the request and reply fields are unchanged.
+- [#106](https://github.com/tribaxat/blood-torch/issues/106) scores whole batches of windows in one GPU pass when a CUDA worker `score` sets `"cuda":true`. It previously replayed the single-token decoder and reopened it after every update. The [scoring graph](docs/decode.md) stays open while training and copies the current weights for each score. Requests and the default CPU scorer are unchanged. The reply keeps its fields, but `replays` now counts batches and `cache_bytes` is 0.
 
 ## [0.6.0](https://github.com/tribaxat/blood-torch/compare/v0.5.0...v0.6.0) — 2026-12-29
 
