@@ -1,5 +1,7 @@
 # BloodTorch
 
+[![BloodPkg](https://bloodpkg.org/badge/tribaxat/blood-torch.svg)](https://bloodpkg.org/pkg/tribaxat/blood-torch/)
+
 Train a GPT on your CPU or an NVIDIA GPU in [Blood](https://github.com/anomalyco/blood). Start with the command-line trainer, send batches to a persistent worker, or build your own model with tensors, automatic differentiation and optimizers. **Training runs without Python or PyTorch.**
 
 [Quick start](#quick-start) · [Examples](#examples) · [Benchmarks](#benchmarks) · [Documentation](docs/README.md) · [Changelog](CHANGELOG.md)
