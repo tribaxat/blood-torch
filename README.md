@@ -83,6 +83,23 @@ The next CPU loss and full resume snapshot matched byte for byte. A separate one
 
 </details>
 
+### Scoring while training on CUDA
+
+New in v0.6.1, a [CUDA worker](runtime/README.md) can check held-out text on the GPU between updates. Add `"cuda":true` to the request. The reply contains `"backend":"cuda"` when the GPU was used.
+
+```json
+{"op":"score","docs":["A red kite on the hill."],"cuda":true}
+```
+
+Milliseconds to reach four bits per byte, lower is better. Each value is the median of three seeds on one RTX 3090, with a score after every four updates.
+
+| Model | CPU scorer (default) | GPU scorer, v0.6.0 | GPU scorer, v0.6.1 | PyTorch graph, measured | PyTorch graph, without start-up |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Small | 41.0 | 134.8 | **25.4** | 162.9 | 38.8 |
+| 8 × 320 | 1,034.3 | 441.3 | **113.0** | 379.4 | 168.9 |
+
+The measured PyTorch time includes its first-use costs and graph capture. The worker prepares its graphs before the timed period, so the last column estimates PyTorch without them. Rarer scoring gains less. Models with a memory head, moving averages, adapters, an index or more than 1,024 token IDs still score on the CPU. [Raw data and limits](benchmarks/gpu-scoring-106/README.md) · [Memory and eligibility](docs/decode.md)
+
 ### How the results changed
 
 The same 96 comparisons appear in all six reports. Each row compares BloodTorch with the PyTorch build measured alongside it. Equal requires overlapping sample ranges and a median ratio between 0.95 and 1.05 inclusive.
@@ -440,7 +457,7 @@ How long did it take to reach four bits per byte? The [matched study](benchmarks
 
 The larger worker trained faster but reached the target later. It copied weights to the CPU for evaluation while PyTorch scored on the GPU. All 18 trials reached the target, including a slow small-model graph run retained in the [trial data](benchmarks/matched/trials.csv).
 
-After v0.6.0 the CUDA worker can score whole windows on the GPU with `"cuda":true`. In a [separate run](benchmarks/gpu-scoring-106/README.md) the 8 × 320 model then reached the target in a median 113 ms, against 379 ms for PyTorch graph. The CPU scorer remains the default.
+Since v0.6.1 the worker can also [score on the GPU](#scoring-while-training-on-cuda).
 
 </details>
 

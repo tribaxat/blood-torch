@@ -2,7 +2,9 @@
 
 [Protocol](../../docs/matched.md#worker-with-gpu-scoring) · before: [manifest](before/manifest.json), [trials](before/trials.csv) · after: [manifest](after/manifest.json), [trials](after/trials.csv)
 
-With `"cuda":true` the worker scores whole windows in one GPU pass ([#106](https://github.com/tribaxat/blood-torch/issues/106)). On the 8×320 model it reached 4 bits per byte in a median 113 ms. PyTorch with CUDA Graphs took 379 ms in the same run, the previous GPU path 441 ms and the default CPU scorer 1,034 ms. On the small model it took 25.4 ms, against 41.0 ms with the default CPU scorer.
+With `"cuda":true` the worker scores whole windows in one GPU pass ([#106](https://github.com/tribaxat/blood-torch/issues/106)). On the 8×320 model it reached 4 bits per byte in a median 113 ms, against 441 ms with the previous GPU path and 1,034 ms with the default CPU scorer. On the small model it took 25.4 ms, against 41.0 ms with the default CPU scorer.
+
+PyTorch with CUDA Graphs took 379 ms on 8×320 in the same run. That includes its first-use costs and graph capture, while the worker prepares its graphs before the timed period. Without them PyTorch would need [about 169 ms](#pytorch-start-up-costs).
 
 Measured on 30 December 2026 on one RTX 3090 (driver 621.14) and Ryzen 7 5700X, Blood 0.0.25, CPython 3.14.6 and PyTorch 2.16.0+cu132. FP32, seeds 42, 73 and 91, one score of 128 targets after every four updates. *Before* is [a5ca165](https://github.com/tribaxat/blood-torch/commit/a5ca165b09ce3a16056b0f2cfebb9ca1724d8f88), which has the runtime of v0.6.0. *After* is [7cbf5ef](https://github.com/tribaxat/blood-torch/commit/7cbf5efbb35ade9fe9940301ba718083e4a1cde0). Both checkouts were clean. A first *after* run used the code before review fixes. It is not recorded here.
 
@@ -22,6 +24,23 @@ Median and range across the three seeds, in milliseconds.
 | 8×320 | PyTorch eager | GPU | 636.5 (519–855) | 643.4 (514–727) |
 
 All 48 trials reached the target. In every mode it was crossed at the same update: 20 on the small model, and 20, 16 and 24 for the three seeds on 8×320.
+
+## PyTorch start-up costs
+
+The [protocol](../../docs/matched.md#boundaries) counts everything after the initial score. PyTorch runs its first eager updates in that period and captures its training graph during updates 5–8. Its scoring stays eager in every mode. Its first four updates on 8×320 took 188 ms in graph mode, against 24 ms later. The worker builds its training graph when the session opens and its scoring graph at the initial score, so its first four updates took 21 ms.
+
+This estimate removes the difference. For each seed it multiplies the number of windows up to the target by the median training and scoring time of updates 9–32. It was added after the runs and is not part of the protocol.
+
+| Model | Mode | Measured, after | Estimate without start-up |
+| --- | --- | ---: | ---: |
+| small | Worker, default | 41.0 | 39.4 |
+| small | Worker, `"cuda":true` | 25.4 | 24.0 |
+| small | PyTorch graph | 162.9 | 38.8 |
+| small | PyTorch eager | 242.7 | 159.2 |
+| 8×320 | Worker, default | 1,034.3 | 1,058.8 |
+| 8×320 | Worker, `"cuda":true` | 113.0 | 112.7 |
+| 8×320 | PyTorch graph | 379.4 | 168.9 |
+| 8×320 | PyTorch eager | 643.4 | 531.1 |
 
 ## Time per score
 
@@ -59,6 +78,7 @@ With GPU scoring, updates now take as long as with the default worker. The previ
 
 - This is a short run on synthetic text with a score after every four updates. The gain shrinks when scores are rarer.
 - CUDA reductions are not bit-exact, so 8×320 trajectories of the same seed differ between runs and the final scores of the two worker modes differ in both directions. On equal weights `verify/decode.ps1` requires the GPU and CPU scores to agree within 0.0001 bits per byte.
+- The measured PyTorch times include start-up costs that a longer run would spread over more updates. Use the estimate to compare steady speed.
 - Time to 4 bits per byte excludes the initial score in every mode. The first GPU score after the driver's kernel cache is cleared also compiles the graph. That case was not measured here.
 - The worker replays its whole batch of four or 16 rows even though the text fills one. PyTorch scores a single row.
 - The [v0.4.0 record](../matched/README.md) used other revisions and has no GPU-scored worker row. Do not mix its numbers with these.
