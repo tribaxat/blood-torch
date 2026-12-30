@@ -17,7 +17,7 @@ $info | ConvertTo-Json | Set-Content "$dir/manifest.json"
 foreach ($size in 'small','8x320') {
     foreach ($seed in 42,73,91) {
         $reference=$null
-        $modes=if ($seed -eq 73) { 'worker','eager','graph' } else { 'worker','graph','eager' }
+        $modes=if ($seed -eq 73) { 'worker','worker-cuda','eager','graph' } else { 'worker','worker-cuda','graph','eager' }
         foreach ($mode in $modes) {
             if (Get-Process -Name bloodtorch-cpu,bloodtorch-cuda,bloodtorch-gpu,bloodtorch -ErrorAction SilentlyContinue) {
                 throw 'Concurrent trainer detected'

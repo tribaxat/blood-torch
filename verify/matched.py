@@ -11,7 +11,7 @@ import time
 
 root = Path(__file__).resolve().parents[1]
 args = argparse.ArgumentParser()
-args.add_argument("mode", choices=("worker", "graph", "eager"))
+args.add_argument("mode", choices=("worker", "worker-cuda", "graph", "eager"))
 args.add_argument("size", choices=("small", "8x320"))
 args.add_argument("seed", type=int)
 args.add_argument("directory", type=Path)
@@ -38,7 +38,8 @@ for step in range(32):
         packet.extend(train[offset:offset + 129])
     packets.append(packet)
 raw = b"".join(struct.pack(f"<{len(p)}H", *p) for p in packets)
-checkpoint = base / "initial.bt"
+gpu_score = args.mode == "worker-cuda"
+checkpoint = base / ("initial-cuda.bt" if gpu_score else "initial.bt")
 worker = None
 
 
@@ -59,7 +60,7 @@ def used_mib():
 
 
 before = used_mib()
-if args.mode == "worker":
+if args.mode in ("worker", "worker-cuda"):
     cuda = Path(os.getenv("BLOODTORCH_CUDA", root / ".tools/cu13"))
     env = os.environ.copy()
     env["PATH"] = f"{cuda}/bin/x86_64;{cuda}/bin;" + env["PATH"]
@@ -78,7 +79,10 @@ if args.mode == "worker":
         return reply["loss"]
 
     def score():
-        return request(dict(op="score", docs=[held]))["bits"]
+        reply = request(dict(op="score", docs=[held], cuda=gpu_score))
+        if (reply.get("backend") == "cuda") != gpu_score:
+            raise ValueError("unexpected scoring backend")
+        return reply["bits"]
 
     version = info["device"]
 else:
@@ -153,7 +157,9 @@ records = []
 elapsed = 0.0
 hit = None
 try:
+    start = time.perf_counter()
     initial = score()
+    initial_ms = 1000 * (time.perf_counter() - start)
     for window in range(8):
         compute_ms = 0.0
         start = time.perf_counter()
@@ -181,7 +187,7 @@ finally:
         if worker.wait(timeout=30):
             raise RuntimeError("worker exit failed")
 report = dict(size=args.size, seed=seed, mode=args.mode, version=version, rows=rows,
-              initial_bits=initial, first_loss=first, time_to_4_bits_ms=hit,
+              initial_bits=initial, initial_score_ms=initial_ms, first_loss=first, time_to_4_bits_ms=hit,
               process_ms=1000 * (time.perf_counter() - start_process),
               checkpoint_sha256=hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
               batch_sha256=hashlib.sha256(raw).hexdigest(), validation_sha256=hashlib.sha256(held.encode()).hexdigest(),
