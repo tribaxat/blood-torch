@@ -12,7 +12,7 @@ Tested at revision `7ae6e82`, with this file edited afterwards to name it (libra
 | A backward rule, a plain `fn(CustomBack) -> Vec<Tensor>` that returns one gradient per input | Accumulation into the parents' gradients, the skip of parents that need none, the shape checks, staleness and unknown-variable checks |
 | A `Devices` declaration | `Devices.has` and `Devices.require`, and `GradTape.require` for a whole tape. `CudaTape.custom` is the device-side refusal |
 
-The pieces are in [tape.blood](../tape.blood). `custom` is the one place where a package outside the library puts a node on the tape. The closed `TapeOp` enum is unchanged except for the one `Custom` variant, and the three matches in `backward_with` name it, so the compiler still rejects a forgotten variant.
+The pieces are in [tape.blood](../tape.blood). `custom` is the one place where a package outside the library puts a node on the tape. The closed `TapeOp` enum is unchanged except for the one `Custom` variant, and the three matches in `backward_parts` name it, so the compiler still rejects a forgotten variant.
 
 ## Walkthrough: a scaled softsign
 

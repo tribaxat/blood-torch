@@ -143,7 +143,32 @@ pwsh -NoProfile -File verify/tensor.ps1
 .tools\bin\blood.exe test -k composed           # after the session setup in docs/stack.md
 ```
 
-`gpt_tape_tests.blood` covers: the fused attention, GELU and loss nodes against the compositions they replaced, in value and gradient, and under `GradCheck`; hand values, `-inf` handling, a shift of 1e4, refusals and `GradCheck` of `softmax` and of `rotary` (two head widths); the flat to named and named to flat maps and their refusals; the whole model against the specialized trainer for logits, loss, every gradient, both moments and the weights after an update, in four shapes (two layers and one head with several rows, two heads and three rows, a context of 2, a context of 1), a context of 128 and an update without clipping; four synchronized updates; four free-running updates; the same gradients through `Optimizer` and `AdamW` bit for bit; a future token changing no earlier logit in any row, with a row alone equal to the same row in a batch and the inference tape equal to the recording one; tied accumulation against a model with a separate head entry; `to_tensor` over permuted, sliced, stretched, scalar and empty views; and the gradient of a matrix shared by a batch.
+`gpt_tape_tests.blood` covers: the fused attention, GELU and loss nodes against the compositions they replaced, in value and gradient, and under `GradCheck`; hand values, `-inf` handling, a shift of 1e4, refusals and `GradCheck` of `softmax` and of `rotary` (two head widths); the flat to named and named to flat maps and their refusals; the whole model against the specialized trainer for logits, loss, every gradient, both moments and the weights after an update, in four shapes (two layers and one head with several rows, two heads and three rows, a context of 2, a context of 1), a context of 128 and an update without clipping; four synchronized updates; four free-running updates; the same gradients through `Optimizer` and `AdamW` bit for bit; a future token changing no earlier logit in any row, with a row alone equal to the same row in a batch and the inference tape equal to the recording one; tied accumulation against a model with a separate head entry; `to_tensor` over permuted, sliced, stretched, scalar and empty views; and the gradient of a matrix shared by a batch. The tests of [threads](#threads) are listed there.
+
+## Threads
+
+`GptTape.parallel_backward(mut ps, ids, targets, time, groups)` computes what `loss` and `backward` compute on one tape, with the rows split into `groups` runs of whole rows. Each run has its own tape and is one task. It returns the loss and adds the gradient into `ps`. It does not clear the gradients or take a step. The caller provides the scheduler, as for `parallel_gradient`, and a package that provides `PoolTasks` needs the `.Scheduler` capability.
+
+```blood
+// built and opt as in the first example, ids and targets of rows*128 tokens
+provide { std.tasks.PoolTasks } {
+    let loss = built.0.parallel_backward(mut built.1,ids,targets,128,8)?
+    let _ = opt.step(mut built.1)?
+    built.1.zero_grad()
+}
+```
+
+| Topic | Contract |
+| --- | --- |
+| Split | Run `i` takes rows `i*rows/groups` up to `(i+1)*rows/groups`. Its backward seed is its share of the rows, its loss is weighted by the same share, and the runs are added in run order. Each run's loss is the mean over its own rows, so the weighted sum is the mean over the batch. |
+| Counts | `groups` 0 and 1 take the single-thread path. More groups than rows means one row per run. |
+| Bits | Groups 0 and 1 give the bits of `loss` and `backward` on one tape. For a count above 1 each run is computed alone and the runs are added in run order, so the bits do not depend on the scheduler. The tests compare `Tasks.Deterministic` with `PoolTasks` at the pool width of the test machine. These bits differ from one tape by roundings. `groups` therefore belongs to the training recipe: a run resumed with another count follows another rounding path. Checkpoints do not record it. |
+| Refusals | A time of 0 or above 4096, ids that are not whole rows, and targets of another length take the single-thread path, which refuses them. If a run refuses, the whole batch is computed once more on one tape and its refusal is returned, so the error and its position are those of `loss` and `backward`. A refusal adds nothing. |
+| Memory | Not measured yet. The runs' tapes together hold the activations of the whole batch, as one tape does. Until the runs are added, each run also holds one gradient per parameter node: two for the tied embedding table, one for every other entry. A refusal by a run costs one more pass of the whole batch on one tape. |
+
+`gpt_tape_tests.blood` checks the one-group bits, equal bits under `Tasks.Deterministic` and 20 repeats under `PoolTasks` for 2, 3, 4 and 8 groups over five rows, the distance to one tape, accumulation onto existing gradients, and eight refusals against those of one tape.
+
+For a model of your own, use the two calls `parallel_backward` is made of. [`GradTape.backward_parts`](autograd.md#semantics) returns the gradients of one tape as parts without writing them, and `ParamSet.add_parts` adds them. Build one tape per run inside `std.tasks.par_map`, seed each root with its run's weight, and add the parts in run order after every run succeeded. The library has no generic version that takes the model as a closure: Blood 0.0.25 refuses a closure parameter used inside a task (`worker_violation` at build time, although `blood check` accepts it).
 
 ## Measuring
 
@@ -169,15 +194,15 @@ After validating the embedding, the composed model reserves tape capacity
 for the remaining nodes, including 26 per transformer block. This avoids
 repeated growth. The [optimizer](optimizers.md) still checks a whole
 update before committing it. A first [custom contribution](extending.md)
-can supply the parent's gradient buffer. The tape still runs on one thread.
+can supply the parent's gradient buffer. One tape still runs on one thread. [Threads](#threads) splits a batch over several tapes.
 
-[`verify/gpt-benchmark.ps1`](../verify/gpt-benchmark.ps1) times one update of both trainers on one thread, the same weights, ids and targets, with two warm-up windows and five sample windows per case, the order within a window pair alternating. Before any timing it compares the first update and stops if the loss differs by more than 1e-5, any gradient by more than 1e-4 of the largest gradient of the same named parameter (the bound of the tests), or the weights differ by as much as the largest weight (a coarse sanity check only; the tests hold the weight bound). It records input hashes, source hashes, raw windows, bytes and calls requested from the heap by one warm update, and the peak resident size of one process per trainer. It is not run in CI. One run on a quiet machine is recorded in [benchmarks/composable-gpt](../benchmarks/composable-gpt/README.md): the composed update took 1.40 to 1.60 times as long as the specialized one, more at longer contexts. That run is of the model before the fused nodes above.
+[`verify/gpt-benchmark.ps1`](../verify/gpt-benchmark.ps1) times one update of both trainers on one thread, and of both with the rows split into 8 task groups (`parallel_gradient` and `parallel_backward`, variants `spec8` and `comp8`), the same weights, ids and targets, with two warm-up windows and five sample windows per case, the order within a window rotating. Before the threaded variants were added the order alternated between the two single-thread variants. Before any timing it compares the first update and stops if the loss differs by more than 1e-5, any gradient by more than 1e-4 of the largest gradient of the same named parameter (the bound of the tests), or the weights differ by as much as the largest weight (a coarse sanity check only; the tests hold the weight bound). It also compares the first loss and gradient of `comp8` with those of `comp` by the same loss and gradient bounds. It records the pool width and the group count of each case, at most 8 and at most the rows, and refuses a pool of width 1. The heap counters see only the calling thread, so only `spec` and `comp` have heap records. Peak processes set up `spec` and `comp` as before and train the named variant. Runs before the threaded variants had two variants, an alternating order and three checks per case. Compare them with later runs by their `spec` and `comp` rows only, and note that the windows now have other neighbours. It records input hashes, source hashes, raw windows, bytes and calls requested from the heap by one warm update, and the peak resident size of one process per trainer. It is not run in CI. One run on a quiet machine is recorded in [benchmarks/composable-gpt](../benchmarks/composable-gpt/README.md): the composed update took 1.40 to 1.60 times as long as the specialized one, more at longer contexts. That run is of the model before the fused nodes above.
 
 ## Where the composed update is still slower or larger
 
 Read from timing each node of a recorded update, on a shared machine, so as order only.
 
-- **Matrix products.** Projections and their gradients use the [blocked CPU kernels](operators.md#which-layout-takes-which-path). The tape runs these operations on one thread.
+- **Matrix products.** Projections and their gradients use the [blocked CPU kernels](operators.md#which-layout-takes-which-path). A tape runs these operations on one thread, also inside a group of [`parallel_backward`](#threads).
 - **Bias adds and gradients.** Every bias add is a node with its own output, and its gradient is a reduction over the rows through the f64 column path of `op_reduce`, one conversion and add per element.
 - **Custom nodes.** A rule returns a gradient tensor. The tape can adopt its storage for a first contribution, with a pass to preserve signed zero. It adds subsequent contributions to the parent's buffer.
 - **Attention is not blocked.** The kernel walks the keys of a query one by one over the whole context, as the specialized trainer does, so at long contexts it is bound by reads of k and v that no longer fit in cache.

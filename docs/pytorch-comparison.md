@@ -95,7 +95,7 @@ The GPT bounds come from [Composable GPT](composable-gpt.md), which tests the co
 
 ## Threads
 
-BloodTorch's tensor operators and the composed GPT run on one thread, whatever the machine offers. The specialized trainer can split a batch by sequences. So each case runs under two settings:
+In this protocol BloodTorch's tensor operators and the composed GPT run on one thread, whatever the machine offers. It does not call [GptTape.parallel_backward](composable-gpt.md#threads). The specialized trainer can split a batch by sequences. So each case runs under two settings:
 
 | Setting | BloodTorch | PyTorch |
 | --- | --- | --- |

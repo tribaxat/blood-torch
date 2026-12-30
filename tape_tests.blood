@@ -447,3 +447,55 @@ test "a smaller set than the leaf was recorded against is refused" {
         }
     }
 }
+
+test "backward_parts returns one part per parameter node and backward_with adds exactly those" {
+    // y = w*b + w*w with w registered twice: two leaves of one slot, and a seed that is not all ones.
+    let ps = ParamSet.new()
+    let w = ps.add(flat_tensor([1.5,-2.0])?)?
+    let b = ps.add(flat_tensor([0.5,3.0])?)?
+    let t = GradTape.new(true)
+    let w1 = t.param(ps,w)?
+    let w2 = t.param(ps,w)?
+    let bv = t.param(ps,b)?
+    let y = t.add(ps,t.mul(ps,w1,bv)?,t.mul(ps,w2,w2)?)?
+    let seed = flat_tensor([1.0,-0.5])?
+    let parts = t.backward_parts(ps,y,seed)?
+    // Node order, nothing written yet.
+    assert parts.len() == 3 && parts[0].slot == w.at && parts[1].slot == w.at && parts[2].slot == b.at
+    assert parts[0].grad.values() == [0.5,-1.5] && parts[1].grad.values() == [3.0,2.0] && parts[2].grad.values() == [1.5,1.0]
+    assert grads_are(ps,w,[0.0,0.0]) && grads_are(ps,b,[0.0,0.0])
+    ps.add_parts(parts)?
+    assert grads_are(ps,w,[3.5,0.5]) && grads_are(ps,b,[1.5,1.0])
+    // backward_with on the same graph gives the same bits.
+    ps.zero_grad()
+    t.backward_with(mut ps,y,seed)?
+    assert grads_are(ps,w,[3.5,0.5]) && grads_are(ps,b,[1.5,1.0])
+}
+
+test "add_parts checks every part first and refuses an unknown slot, another shape or an edited value" {
+    let ps = ParamSet.new()
+    let a = ps.add(flat_tensor([1.0,2.0])?)?
+    let b = ps.add(flat_tensor([3.0,4.0])?)?
+    let t = GradTape.new(true)
+    let y = t.mul(ps,t.param(ps,a)?,t.param(ps,b)?)?
+    let parts = t.backward_parts(ps,y,flat_tensor([1.0,1.0])?)?
+    // The part for slot a is valid each time and comes first: it must not be added either.
+    let short = ParamSet.new()
+    let _ = short.add(flat_tensor([1.0,2.0])?)?
+    let unknown: Option<TapeError> = try { short.add_parts(parts)?; Option.None } catch { e => .Some(e) }
+    assert unknown == Option.Some(TapeError.UnknownParam) && grads_are(short,a,[0.0,0.0])
+    let wide = ParamSet.new()
+    let _ = wide.add(flat_tensor([1.0,2.0])?)?
+    let _ = wide.add(flat_tensor([3.0,4.0,5.0])?)?
+    let shape: Option<TapeError> = try { wide.add_parts(parts)?; Option.None } catch { e => .Some(e) }
+    assert shape == Option.Some(TapeError.Stale { param: b }) && grads_are(wide,a,[0.0,0.0])
+    ps.set(b,[0],9.0)
+    let edited: Option<TapeError> = try { ps.add_parts(parts)?; Option.None } catch { e => .Some(e) }
+    assert edited == Option.Some(TapeError.Stale { param: b }) && grads_are(ps,a,[0.0,0.0]) && grads_are(ps,b,[0.0,0.0])
+    // Control: a set with the same shapes and unedited values takes them.
+    let copy = ParamSet.new()
+    let _ = copy.add(flat_tensor([1.0,2.0])?)?
+    let _ = copy.add(flat_tensor([3.0,4.0])?)?
+    copy.add_parts(parts)?
+    assert grads_are(copy,a,[3.0,4.0]) && grads_are(copy,b,[1.0,2.0])
+}

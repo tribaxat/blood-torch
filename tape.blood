@@ -244,10 +244,13 @@ priv fn tape_take(mut grads: Vec<Tensor>, i: u64) -> Tensor fails { TapeError } 
     try { std.Vec.replace(mut grads,i,move empty)? } catch { std.NotFound { .. } => fail TapeError.UnknownVar }
 }
 
-// The seed has the shape of the root. Nothing is written to the set until
-// every reachable parameter is verified and every gradient is computed, so a
-// refusal leaves all gradients as they were.
-fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor) fails { TapeError } {
+// The gradient of one parameter node from backward_parts, not yet added to a set. `edits` is the
+// parameter's edit count when it was computed, so a later write to the value makes the part stale.
+struct GradPart { priv slot: u64, priv edits: u64, priv grad: Tensor }
+
+// backward_with without the last step: returns the gradient of every parameter node, in node order,
+// and writes nothing. The same checks in the same order. A parameter used by two nodes gives two parts.
+fn GradTape.backward_parts(t: GradTape, ps: ParamSet, root: Var, seed: Tensor) -> Vec<GradPart> fails { TapeError } {
     if !t.record { fail TapeError.NotRecording }
     t.check(ps,root)?
     if t.operand(ps,root).layout().shape() != seed.layout().shape() { fail TapeError.SeedShape }
@@ -428,11 +431,44 @@ fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor
             }
         }
     }
+    let leaves: u64 = 0
     for i in 0..n {
         if live[i] {
-            if t.ops[i] is .Leaf { slot, .. } { tape_need(mut grads,t,ps,i)?; ps.grads[slot].add_from(grads[i]) }
+            if t.ops[i] is .Leaf { .. } { tape_need(mut grads,t,ps,i)?; leaves = leaves+1 }
         }
     }
+    let parts = Vec.with_capacity<GradPart>(leaves)
+    let i: u64 = 0
+    for g in move grads {
+        if live[i] {
+            if t.ops[i] is .Leaf { slot, .. } { parts.push(GradPart { slot, edits: ps.values[slot].edits(), grad: move g }) }
+        }
+        i = i+1
+    }
+    parts
+}
+
+// Adds parts into the gradients of the set, in order. Every part is checked first, so a refusal adds
+// nothing: UnknownParam for a slot the set lacks, Stale for a value whose shape or edit count changed.
+fn ParamSet.add_parts(mut ps: ParamSet, parts: [GradPart]) fails { TapeError } {
+    tape_check_parts(ps,parts)?
+    for p in parts { ps.grads[p.slot].add_from(p.grad) }
+}
+
+priv fn tape_check_parts(ps: ParamSet, parts: [GradPart]) fails { TapeError } {
+    for p in parts {
+        if p.slot >= ps.values.len() { fail TapeError.UnknownParam }
+        let v = ps.values[p.slot]
+        if v.layout().shape() != p.grad.layout().shape() || v.edits() != p.edits { fail TapeError.Stale { param: ParamId { at: p.slot } } }
+    }
+}
+
+// The seed has the shape of the root. Nothing is written to the set until
+// every reachable parameter is verified and every gradient is computed, so a
+// refusal leaves all gradients as they were.
+fn GradTape.backward_with(t: GradTape, mut ps: ParamSet, root: Var, seed: Tensor) fails { TapeError } {
+    let parts = t.backward_parts(ps,root,seed)?
+    ps.add_parts(parts)?
 }
 
 // Seed of ones. Only a root with exactly one element has a default seed.

@@ -420,3 +420,56 @@ fn GptTape.loss(m: GptTape, mut t: GradTape, ps: ParamSet, ids: [u64], targets: 
     errdefer { gpt_tape_rewind(mut t,n) }
     gpt_tape_loss(mut t,ps,logits,targets)?
 }
+
+// The loss of some rows on a tape of their own and its gradient with the seed `weight`. Writes nothing.
+priv fn gpt_tape_group(m: GptTape, ps: ParamSet, ids: [u64], targets: [u64], time: u64, weight: f32) -> (f32, Vec<GradPart>) fails { TapeError } {
+    let t = GradTape.new(true)
+    let loss = m.loss(mut t,ps,ids,targets,time)?
+    let value = t.value(ps,loss).values()[0]
+    let seed = tape_zeros(t.value(ps,loss).layout().shape())?
+    let w = seed.values_mut()
+    w[0] = weight
+    (value, t.backward_parts(ps,loss,seed)?)
+}
+
+// The loss of GptTape.loss, returned, and its gradient added into ps, with the rows split into `groups`
+// runs that are tasks. Each run is weighted by its share of the rows and added in run order, so the bits
+// depend on `groups` but not on the scheduler or its width. groups 0 or 1 gives the bits of loss and
+// backward on one tape. More groups than rows means one row each. A refusal adds nothing and is the one
+// the single-thread path gives.
+fn GptTape.parallel_backward(m: GptTape, mut ps: ParamSet, ids: [u64], targets: [u64], time: u64, groups: u64) -> f32 needs { std.tasks.Tasks } fails { TapeError } {
+    let rows = if time == 0 { 0 } else { ids.len()/time }
+    let g = std.num.min(groups,rows)
+    // Lengths that cannot be split by rows take the single-thread path, which refuses them.
+    if g < 2 || time > 4096 || ids.len()%time != 0 || targets.len() != ids.len() {
+        let one = gpt_tape_group(m,ps,ids,targets,time,1.0)?
+        ps.add_parts(one.1)?
+        return one.0
+    }
+    let indices = Vec.new<u64>()
+    for i in 0..g { indices.push(i) }
+    let results = std.tasks.par_map(indices) { i =>
+        let lo = (i*rows/g)*time
+        let hi = ((i+1)*rows/g)*time
+        let weight = ((i+1)*rows/g-i*rows/g).to_f32()/rows.to_f32()
+        try gpt_tape_group(m,ps,ids[lo..hi],targets[lo..hi],time,weight)
+    }
+    let done = Vec.with_capacity<(f32, Vec<GradPart>)>(g)
+    let failed: Option<TapeError> = .None
+    for r in move results {
+        match move r { .Ok(v) => done.push(move v), .Err(e) => if failed == Option.None { failed = .Some(e) } }
+    }
+    // A run sees only its own rows and positions. Name the refusal as the whole batch on one tape does.
+    if failed is .Some(e) {
+        let _ = gpt_tape_group(m,ps,ids,targets,time,1.0)?
+        fail e
+    }
+    for i in 0..g { tape_check_parts(ps,done[i].1)? }
+    let loss: f32 = 0.0
+    for i in 0..g {
+        let weight = ((i+1)*rows/g-i*rows/g).to_f32()/rows.to_f32()
+        loss = loss+done[i].0*weight
+        ps.add_parts(done[i].1)?
+    }
+    loss
+}

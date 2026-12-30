@@ -786,3 +786,140 @@ test "the fused GELU and loss nodes equal the operations they replaced and pass 
     let s = (GradCheck {}).run(mut qs,{ (mut p: ParamSet, g: bool) -> f32 => gt_node_run(mut p,g,4,0,0,0) ?? std.f32.NAN })
     assert s.ok() && s.checked == 42
 }
+
+
+// The loss and the flat gradient of one update on a fresh copy of the weights, on one tape.
+priv fn gt_one_tape(g: GPT, p: [f32], ids: [u64], tgt: [u64], time: u64) -> (f32, Vec<f32>) fails { TapeError, GptTapeError } {
+    let built = GptTape.new(g,p)?
+    let ps = built.1
+    let t = GradTape.new(true)
+    let loss = built.0.loss(mut t,ps,ids,tgt,time)?
+    let value = t.value(ps,loss).values()[0]
+    t.backward(mut ps,loss)?
+    (value, built.0.grads_flat(ps)?)
+}
+
+// The same through parallel_backward.
+priv fn gt_grouped(g: GPT, p: [f32], ids: [u64], tgt: [u64], time: u64, groups: u64) -> (f32, Vec<f32>) needs { std.tasks.Tasks } fails { TapeError, GptTapeError } {
+    let built = GptTape.new(g,p)?
+    let ps = built.1
+    let loss = built.0.parallel_backward(mut ps,ids,tgt,time,groups)?
+    (loss, built.0.grads_flat(ps)?)
+}
+
+priv fn gt_bits(a: [f32], b: [f32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].to_bits() != b[i].to_bits() { return false } }
+    true
+}
+
+test "parallel backward with one group has the bits of loss and backward on one tape" {
+    let g = GPT { layers: 1, width: 32 }
+    let p = gt_init(g,29)
+    let ids = gt_ids(20,g.vocab,3)
+    let tgt = gt_ids(20,g.vocab,5)
+    let one = gt_one_tape(g,p,ids,tgt,4)?
+    let row = gt_one_tape(g,p,ids[0..4],tgt[0..4],4)?
+    provide { std.tasks.PoolTasks } {
+        for groups in [0u64,1] {
+            let s = gt_grouped(g,p,ids,tgt,4,groups)?
+            assert s.0.to_bits() == one.0.to_bits() && gt_bits(s.1,one.1)
+        }
+        // One row cannot be split, so any count takes the one-tape path.
+        let s = gt_grouped(g,p,ids[0..4],tgt[0..4],4,8)?
+        assert s.0.to_bits() == row.0.to_bits() && gt_bits(s.1,row.1)
+    }
+    // Control: the compared gradients are not all zero.
+    let nonzero = false
+    for x in one.1 { if x != 0.0 { nonzero = true } }
+    assert nonzero
+}
+
+test "parallel backward gives the same bits for every scheduler width and stays near one tape" {
+    let g = GPT { layers: 1, width: 32 }
+    let p = gt_init(g,29)
+    // Five rows of four: 2 and 3 groups are uneven, 8 groups are cut to 5.
+    let ids = gt_ids(20,g.vocab,3)
+    let tgt = gt_ids(20,g.vocab,5)
+    let one = gt_one_tape(g,p,ids,tgt,4)?
+    for groups in [2u64,3,4,8] {
+        let a = provide { std.tasks.Tasks.Deterministic } { gt_grouped(g,p,ids,tgt,4,groups)? }
+        provide { std.tasks.PoolTasks } {
+            for k in 0..20 {
+                let b = gt_grouped(g,p,ids,tgt,4,groups)?
+                assert b.0.to_bits() == a.0.to_bits() && gt_bits(b.1,a.1)
+            }
+        }
+        // The groups round differently from one tape: within the bound of the specialized trainer's split.
+        assert std.f32.abs(a.0-one.0) <= 0.00001 && gt_maxdiff(a.1,one.1) <= 0.00001
+    }
+}
+
+test "parallel backward adds to the gradients already in the set" {
+    let g = GPT { layers: 1, width: 32 }
+    let built = GptTape.new(g,gt_init(g,37))?
+    let m = built.0
+    let ps = built.1
+    let ids = gt_ids(24,g.vocab,4)
+    let tgt = gt_ids(24,g.vocab,8)
+    provide { std.tasks.PoolTasks } {
+        let l1 = m.parallel_backward(mut ps,ids,tgt,4,3)?
+        let first = m.grads_flat(ps)?
+        let l2 = m.parallel_backward(mut ps,ids,tgt,4,3)?
+        let second = m.grads_flat(ps)?
+        assert l1.to_bits() == l2.to_bits()
+        let twice = Vec.new<f32>()
+        let nonzero = false
+        for x in first { twice.push(x+x); if x != 0.0 { nonzero = true } }
+        assert nonzero && gt_maxdiff(second,twice) <= 0.00001
+    }
+}
+
+// The refusal of loss and backward on one tape, then that of parallel_backward with 4 groups.
+priv fn gt_refusals(m: GptTape, mut ps: ParamSet, ids: [u64], tgt: [u64], time: u64) -> (Option<TapeError>, Option<TapeError>) needs { std.tasks.Tasks } {
+    let one: Option<TapeError> = try { let t = GradTape.new(true); let l = m.loss(mut t,ps,ids,tgt,time)?; t.backward(mut ps,l)?; Option.None } catch { e => .Some(e) }
+    let split: Option<TapeError> = try { let _ = m.parallel_backward(mut ps,ids,tgt,time,4)?; Option.None } catch { e => .Some(e) }
+    (one, split)
+}
+
+test "parallel backward refuses what one tape refuses, with the same error, and adds nothing" {
+    let g = GPT { layers: 1, width: 32 }
+    let built = GptTape.new(g,gt_init(g,31))?
+    let m = built.0
+    let ps = built.1
+    let v = g.vocab
+    // Eight rows of four, two rows per group: position 27 is row 6, the second group from the end.
+    let ids = gt_ids(32,v,1)
+    let tgt = gt_ids(32,v,2)
+    let bad_id = gt_ids(32,v,1)
+    bad_id[27] = v
+    let bad_tgt = gt_ids(32,v,2)
+    bad_tgt[30] = v+5
+    let both = gt_ids(32,v,2)
+    both[2] = v
+    provide { std.tasks.PoolTasks } {
+        let r = gt_refusals(m,mut ps,bad_id,tgt,4)
+        assert r.0 == Option.Some(TapeError.BadIndex { at: 27, value: v }) && r.1 == r.0
+        let r = gt_refusals(m,mut ps,ids,bad_tgt,4)
+        assert r.0 == Option.Some(TapeError.BadIndex { at: 30, value: v+5 }) && r.1 == r.0
+        // A bad target in the first group and a bad id in a later one: one tape reports the id first.
+        let r = gt_refusals(m,mut ps,bad_id,both,4)
+        assert r.0 == Option.Some(TapeError.BadIndex { at: 27, value: v }) && r.1 == r.0
+        let r = gt_refusals(m,mut ps,ids,tgt[0..31],4)
+        assert r.0 == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 32, actual: 31 } }) && r.1 == r.0
+        let r = gt_refusals(m,mut ps,ids[0..30],tgt[0..30],4)
+        assert r.0 == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 4, actual: 30 } }) && r.1 == r.0
+        let r = gt_refusals(m,mut ps,[],[],4)
+        assert r.0 == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 4, actual: 0 } }) && r.1 == r.0
+        let r = gt_refusals(m,mut ps,ids,tgt,0)
+        assert r.0 == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 0, actual: 32 } }) && r.1 == r.0
+        let r = gt_refusals(m,mut ps,ids,tgt,4097)
+        assert r.0 == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 4097, actual: 32 } }) && r.1 == r.0
+        for x in m.grads_flat(ps)? { assert x == 0.0 }
+        // Control: the valid batch adds a gradient.
+        let _ = m.parallel_backward(mut ps,ids,tgt,4,4)?
+        let nonzero = false
+        for x in m.grads_flat(ps)? { if x != 0.0 { nonzero = true } }
+        assert nonzero
+    }
+}

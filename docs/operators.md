@@ -134,7 +134,7 @@ Each operator has a variant with an explicit worker count, declared `needs { std
 | Threshold | Arithmetic uses 65,536 output elements. Reductions use 65,536 input elements. Matrix multiplication uses 262,144 multiply-adds across all batches. A smaller call takes the single-thread path. The [release measurements](#dispatch-thresholds) report where the parallel variant was slower. |
 | Limits | Even above the cutoff, a reduction stays on one thread if the outputs fit in one aligned chunk. The column path aligns chunks to 64 outputs and the other path to four. For example, reducing a contiguous `[4096,32]` over axis 0 has just one chunk, while `[4096,65]` can split. A matmul is divided by rows, so one row runs on one thread. When needed, all chunks read the same [packed right operand](#copies-and-temporary-memory). |
 | Allocation | The caller reserves large arithmetic results and appends [computed blocks](#copies-and-temporary-memory). Smaller calls still zero the output before starting workers. In the [earlier version 2 runs](../benchmarks/pytorch-comparison-87-90/README.md), even the large result was zero-filled first. |
-| Autograd | `GradTape` still calls the single-thread operators. |
+| Autograd | `GradTape` calls the single-thread operators. `GptTape.parallel_backward` splits a batch by rows instead, which gives other bits than one tape. See [threads](composable-gpt.md#threads). |
 
 ## Verification
 

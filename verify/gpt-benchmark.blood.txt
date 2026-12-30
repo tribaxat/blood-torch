@@ -9,18 +9,24 @@ namespace gpt_bench
 //   alloc,<case>,<variant>,<allocs>,<bytes>
 //   stage,<case>,<phase>,<nodes>,<allocs>,<bytes>
 //   peak,<case>,<variant>,<rss_bytes_after_setup>,<peak_rss_bytes_after_updates>
-// Modes by argument: none times both variants in one process, windows alternating which goes first;
-// "peak spec" or "peak comp" runs only that variant, so the process peak belongs to it alone.
+//   pool,<width of the task pool>
+//   groups,<case>,<task groups of spec8 and comp8: GROUPS or fewer rows>
+// Modes by argument: none times all variants in one process, windows rotating which goes first;
+// "peak-spec", "peak-comp", "peak-spec8" or "peak-comp8" runs only that variant, so the process peak belongs to it alone.
 // Variant "spec" is gradient() on one thread plus AdamW.update, "comp" a recorded tape with
-// GptTape.loss, backward, Optimizer.step and zero_grad. Both start from the same weights,
+// GptTape.loss, backward, Optimizer.step and zero_grad. "spec8" and "comp8" are the same with the rows
+// split into GROUPS task groups: parallel_gradient and GptTape.parallel_backward. All start from the same weights,
 // read the same ids and targets and use rate 0.003, decay 0.05, beta2 0.95 and clip 1.
-// Before any timing the first update of both is compared: loss within 1e-5, every gradient within 1e-4
+// Before any timing the first update of spec and comp is compared: loss within 1e-5, every gradient within 1e-4
 // of the largest gradient of the same named parameter, weights within the largest weight (coarse).
+// The first gradient of comp8 is compared with that of comp by the same loss and gradient bounds.
+// The heap counters see only the calling thread, so alloc lines exist for spec and comp only.
 
 const WARMUPS: u64 = 2
 const WINDOWS: u64 = 5
 const RATE: f32 = 0.003
 const BATCHES: u64 = 4
+const GROUPS: u64 = 8
 
 @overflow(wrap)
 fn fnv_f32(v: [f32]) -> u64 {
@@ -56,6 +62,7 @@ struct Spec { p: Vec<f32>, opt: bloodtorch.AdamW }
 struct Comp { m: bloodtorch.GptTape, ps: bloodtorch.ParamSet, opt: bloodtorch.Optimizer }
 struct Case { name: str, layers: u64, width: u64, rows: u64, time: u64, reps: u64 }
 
+
 fn spec_update(g: bloodtorch.GPT, mut s: Spec, x: [u64], y: [u64], time: u64) -> f32 {
     let w = bloodtorch.gradient(g,s.p,x,y,time)
     let _ = s.opt.update(mut s.p,w.values,RATE)
@@ -72,6 +79,29 @@ fn comp_update(mut c: Comp, x: [u64], y: [u64], time: u64) -> f32 fails { bloodt
     c.ps.zero_grad()
     value
 }
+
+fn spec8_update(g: bloodtorch.GPT, mut s: Spec, x: [u64], y: [u64], time: u64) -> f32 needs { std.tasks.Tasks } {
+    let w = bloodtorch.parallel_gradient(g,s.p,x,y,time,GROUPS)
+    let _ = s.opt.update(mut s.p,w.values,RATE)
+    w.loss
+}
+
+fn comp8_update(mut c: Comp, x: [u64], y: [u64], time: u64) -> f32 needs { std.tasks.Tasks } fails { bloodtorch.TapeError, bloodtorch.OptimError } {
+    let value = c.m.parallel_backward(mut c.ps,x,y,time,GROUPS)?
+    let _ = c.opt.step(mut c.ps)?
+    c.ps.zero_grad()
+    value
+}
+
+// spec and spec8 train s, comp and comp8 train k.
+fn update(variant: str, g: bloodtorch.GPT, mut s: Spec, mut k: Comp, x: [u64], y: [u64], time: u64) -> f32 needs { std.tasks.Tasks } fails { bloodtorch.TapeError, bloodtorch.OptimError } {
+    if variant == "spec" { spec_update(g,mut s,x,y,time) }
+    else if variant == "comp" { comp_update(mut k,x,y,time)? }
+    else if variant == "spec8" { spec8_update(g,mut s,x,y,time) }
+    else { comp8_update(mut k,x,y,time)? }
+}
+
+fn threaded(variant: str) -> bool { variant == "spec8" || variant == "comp8" }
 
 fn start_spec(g: bloodtorch.GPT, p: Vec<f32>) -> Spec { Spec { p: p.clone(), opt: bloodtorch.AdamW.new(g.count()) } }
 
@@ -92,7 +122,7 @@ fn max_ratio(a: [f32], b: [f32]) -> f64 {
 }
 
 // The first update of both from equal weights. Asserts the bounds above, so a wrong model never gets timed.
-fn check(c: Case, g: bloodtorch.GPT, p0: Vec<f32>, x: [u64], y: [u64]) needs { std.sys.Stdio }
+fn check(c: Case, g: bloodtorch.GPT, p0: Vec<f32>, x: [u64], y: [u64]) needs { std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, bloodtorch.TapeError, bloodtorch.OptimError, bloodtorch.GptTapeError } {
     let s = start_spec(g,p0)
     let k = start_comp(g,p0)?
@@ -125,22 +155,31 @@ fn check(c: Case, g: bloodtorch.GPT, p0: Vec<f32>, x: [u64], y: [u64]) needs { s
     std.sys.Stdio.write_out("check,${c.name},gradient_ratio,$grad\n")?
     std.sys.Stdio.write_out("check,${c.name},weight_ratio,$weights\n")?
     assert loss_diff <= 0.00001 && grad <= 0.0001 && std.f32.abs(max_ratio(k.m.values_flat(k.ps)?,s.p).to_f32()) < 1.0
+    // The step changed the values of k.ps, not its gradients.
+    let k8 = start_comp(g,p0)?
+    let l8 = k8.m.parallel_backward(mut k8.ps,x,y,c.time,GROUPS)?
+    let split: f64 = 0.0
+    for id in k.ps.ids() { split = std.f64.max(split,max_ratio(k8.ps.grad(id).values(),k.ps.grad(id).values())) }
+    let split_loss = std.f32.abs(l8-lv)
+    std.sys.Stdio.write_out("check,${c.name},split_loss_difference,$split_loss\n")?
+    std.sys.Stdio.write_out("check,${c.name},split_gradient_ratio,$split\n")?
+    assert split_loss <= 0.00001 && split <= 0.0001
 }
 
 fn window(c: Case, variant: str, phase: str, index: u64, g: bloodtorch.GPT, xs: [Vec<u64>], ys: [Vec<u64>], mut s: Spec, mut k: Comp) -> f32
-    needs { std.sys.Stdio } fails { std.sys.IoError, bloodtorch.TapeError, bloodtorch.OptimError } {
+    needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, bloodtorch.TapeError, bloodtorch.OptimError } {
     let sink: f32 = 0.0
     let t0 = std.perf.now_ns()
     for n in 0..c.reps {
         let b = (index*c.reps+n)%BATCHES
-        sink = sink+(if variant == "spec" { spec_update(g,mut s,xs[b],ys[b],c.time) } else { comp_update(mut k,xs[b],ys[b],c.time)? })
+        sink = sink+update(variant,g,mut s,mut k,xs[b],ys[b],c.time)?
     }
     let ns = std.perf.now_ns()-t0
     std.sys.Stdio.write_out("window,${c.name},$variant,$phase,$index,${c.reps},$ns\n")?
     sink
 }
 
-fn run_case(c: Case, mode: str) -> f32 needs { std.sys.Stdio } fails { std.sys.IoError, bloodtorch.TapeError, bloodtorch.OptimError, bloodtorch.GptTapeError } {
+fn run_case(c: Case, mode: str) -> f32 needs { std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, bloodtorch.TapeError, bloodtorch.OptimError, bloodtorch.GptTapeError } {
     let g = bloodtorch.GPT { layers: c.layers, width: c.width }
     let p0 = weights(g,7)
     let xs = Vec.new<Vec<u64>>()
@@ -161,31 +200,39 @@ fn run_case(c: Case, mode: str) -> f32 needs { std.sys.Stdio } fails { std.sys.I
     let s = start_spec(g,p0)
     let k = start_comp(g,p0)?
     if mode == "time" {
-        for variant in ["spec","comp"] {
+        // The threaded variants train copies of their own from the same weights.
+        let s8 = start_spec(g,p0)
+        let k8 = start_comp(g,p0)?
+        let order: [str; 4] = ["spec","comp","spec8","comp8"]
+        std.sys.Stdio.write_out("groups,${c.name},${std.num.min(GROUPS,c.rows)}\n")?
+        for variant in order {
             // Two updates first, so the counts are those of a warm update.
-            for n in 0..2 { sink = sink+(if variant == "spec" { spec_update(g,mut s,xs[n],ys[n],c.time) } else { comp_update(mut k,xs[n],ys[n],c.time)? }) }
-            let a0 = std.perf.heap_allocs()
-            let b0 = std.perf.heap_bytes()
-            sink = sink+(if variant == "spec" { spec_update(g,mut s,xs[2],ys[2],c.time) } else { comp_update(mut k,xs[2],ys[2],c.time)? })
-            let allocs = std.perf.heap_allocs()-a0
-            let bytes = std.perf.heap_bytes()-b0
-            std.sys.Stdio.write_out("alloc,${c.name},$variant,$allocs,$bytes\n")?
+            for n in 0..2 { sink = sink+(if threaded(variant) { update(variant,g,mut s8,mut k8,xs[n],ys[n],c.time)? } else { update(variant,g,mut s,mut k,xs[n],ys[n],c.time)? }) }
+            if threaded(variant) {
+                sink = sink+update(variant,g,mut s8,mut k8,xs[2],ys[2],c.time)?
+            } else {
+                let a0 = std.perf.heap_allocs()
+                let b0 = std.perf.heap_bytes()
+                sink = sink+update(variant,g,mut s,mut k,xs[2],ys[2],c.time)?
+                let allocs = std.perf.heap_allocs()-a0
+                let bytes = std.perf.heap_bytes()-b0
+                std.sys.Stdio.write_out("alloc,${c.name},$variant,$allocs,$bytes\n")?
+            }
         }
         for i in 0..(WARMUPS+WINDOWS) {
             let phase = if i < WARMUPS { "warmup" } else { "sample" }
-            let spec_first = i % 2 == 0
-            for step in 0..2 {
-                let is_spec = (step == 0) == spec_first
-                sink = sink+window(c,if is_spec { "spec" } else { "comp" },phase,i,g,xs,ys,mut s,mut k)?
+            for step in 0..4 {
+                let v = order[(i+step)%4]
+                sink = sink+(if threaded(v) { window(c,v,phase,i,g,xs,ys,mut s8,mut k8)? } else { window(c,v,phase,i,g,xs,ys,mut s,mut k)? })
             }
         }
     } else {
+        // As before the threaded variants: spec and comp are set up, and the chosen variant trains one of them.
+        let variant = if mode == "peak-spec" { "spec" } else if mode == "peak-comp" { "comp" } else if mode == "peak-spec8" { "spec8" } else { "comp8" }
         let before = std.perf.rss_bytes() ?? 0
-        for n in 0..(WARMUPS+WINDOWS) {
-            sink = sink+(if mode == "peak-spec" { spec_update(g,mut s,xs[n%BATCHES],ys[n%BATCHES],c.time) } else { comp_update(mut k,xs[n%BATCHES],ys[n%BATCHES],c.time)? })
-        }
+        for n in 0..(WARMUPS+WINDOWS) { sink = sink+update(variant,g,mut s,mut k,xs[n%BATCHES],ys[n%BATCHES],c.time)? }
         let peak = std.perf.peak_rss_bytes() ?? 0
-        std.sys.Stdio.write_out("peak,${c.name},${if mode == "peak-spec" { "spec" } else { "comp" }},$before,$peak\n")?
+        std.sys.Stdio.write_out("peak,${c.name},$variant,$before,$peak\n")?
     }
     sink
 }
@@ -198,14 +245,15 @@ fn cases() -> Vec<Case> {
     v
 }
 
-// mode: time, peak-spec or peak-comp. A second argument picks one case by index for the peak modes.
+// mode: time, peak-spec, peak-comp, peak-spec8 or peak-comp8. A second argument picks one case by index for the peak modes.
 pub fn main() fails { std.sys.IoError, bloodtorch.TapeError, bloodtorch.OptimError, bloodtorch.GptTapeError } {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let args = std.os.args()
         let mode = if args.len() >= 1 { args[0] } else { "time" }
-        assert mode == "time" || mode == "peak-spec" || mode == "peak-comp"
+        assert mode == "time" || mode == "peak-spec" || mode == "peak-comp" || mode == "peak-spec8" || mode == "peak-comp8"
         let all = cases()
         let sink: f32 = 0.0
+        if mode == "time" { std.sys.Stdio.write_out("pool,${std.tasks.Tasks.width()}\n")? }
         for i in 0..all.len() {
             if mode == "time" || (args.len() == 2 && (std.num.parse_u64(args[1]) ?? 99999) == i) { sink = sink+run_case(all[i],mode)? }
         }

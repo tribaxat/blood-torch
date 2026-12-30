@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- [#99](https://github.com/tribaxat/blood-torch/issues/99) adds an opt-in multithreaded update for the [composed GPT](docs/composable-gpt.md#threads). `GptTape.parallel_backward` splits the rows into a given number of groups, runs each on its own tape as a task and adds the weighted gradients in group order. One group gives the bits of `loss` and `backward`. More groups give the same bits under `Tasks.Deterministic` and `PoolTasks`, but other roundings than one tape. `GradTape.backward_parts` and `ParamSet.add_parts` are the two halves of `backward_with`, for splitting a model of your own. Existing calls are unchanged and need no scheduler.
+
 ## [0.6.2](https://github.com/tribaxat/blood-torch/compare/v0.6.1...v0.6.2) — 2026-12-30
 
 - Text for [imported GPT-2 models](runtime/README.md#files-and-recovery) (BTP1) is now split by the Unicode letter and number categories of the GPT-2 pattern. Numbers such as `²` and `Ⅷ`, vowel signs and circled letters previously counted as letters. Token IDs for such text can differ from v0.6.1. Adapters and external indexes made from such text with an earlier release hold the old token IDs, so retrain or rebuild them. ASCII text, the file format and tokenizers trained by BloodTorch are unchanged.
