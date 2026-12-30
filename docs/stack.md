@@ -88,5 +88,5 @@ GitHub, with one workflow on Windows for every push and pull request. Tags start
 
 ## Unknown
 
-- Guide and skill discovery in clients outside the [tested Codex setup](ai-setup.md).
+- Guide and skill discovery in clients outside the [tested Codex and Claude Code setups](ai-setup.md#how-to-verify).
 - Whether any platform other than Windows x64 works. None has been tested.
