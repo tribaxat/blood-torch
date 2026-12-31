@@ -1,0 +1,13 @@
+diff --git a/vulkan/train_vk.blood b/vulkan/train_vk.blood
+index fb4f0b2..532d3bf 100644
+--- a/vulkan/train_vk.blood
++++ b/vulkan/train_vk.blood
+@@ -465,7 +465,7 @@ fn vk_run(ctx: VkContext, k: VkKernel, bufs: [VkBuffer], need: [u64], push: [u32
+     if (threads+255)/256 > 65535 { fail VkError.Shape }
+     let ids = Vec.new<u64>()
+     for b in 0..bufs.len() {
+-        if need[b] >= 4294967295 || 4*need[b] > bufs[b].bytes { fail VkError.Shape }
++        if need[b] >= 4294967295 { fail VkError.Shape }
+         ids.push(bufs[b].buf)
+     }
+     vk_dispatch(ctx,k,ids,push,((threads+255)/256).to_u32(),1,1)?

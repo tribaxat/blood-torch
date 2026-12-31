@@ -1,0 +1,13 @@
+diff --git a/vulkan/main.blood b/vulkan/main.blood
+index c71470d..86a2752 100644
+--- a/vulkan/main.blood
++++ b/vulkan/main.blood
+@@ -646,7 +646,7 @@ fn vk_updates(ctx: VkContext) -> u64 needs { Vk, VkMem, std.Unsafe, std.sys.Stdi
+ // The update shapes of vk_update_check as layers, width, sequences and tokens per sequence: the small, medium and large
+ // presets and 8 layers of width 320 on the batch of the CUDA check, and 2 layers of width 96 on 3 sequences of 99,
+ // where no kernel has a whole number of workgroups.
+-fn vk_update_shapes() -> Vec<(u64, u64, u64, u64)> { [(2u64,64u64,16u64,128u64),(4,128,16,128),(6,192,16,128),(8,320,16,128),(2,96,3,99)].to_vec() }
++fn vk_update_shapes() -> Vec<(u64, u64, u64, u64)> { [(80u64,32u64,16u64,128u64)].to_vec() }
+ 
+ priv fn vk_reps(g: VkGemm) -> u64 {
+     std.num.max(5,std.num.min(2560,40000000000/(2*g.m*g.n*g.k*g.batch)))

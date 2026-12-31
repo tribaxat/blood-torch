@@ -1,0 +1,13 @@
+diff --git a/vulkan/train_vk.blood b/vulkan/train_vk.blood
+index fb4f0b2..242a3ac 100644
+--- a/vulkan/train_vk.blood
++++ b/vulkan/train_vk.blood
+@@ -207,7 +207,7 @@ fn vk_attend_spirv() -> Vec<u32> {
+     let total = s.load(f,sum)
+     let d = vk_loop(mut s,zero,keys)
+     let at2 = s.iadd(pb,d.j)
+-    vk_put(mut s,probs,at2,s.fdiv(vk_get(mut s,probs,at2),total))
++    vk_put(mut s,probs,at2,vk_get(mut s,probs,at2))
+     vk_loop_end(mut s,d,one)
+     let vh = s.iadd(s.imul(w,s.cu(2)),hc)
+     let o = s.iadd(s.imul(r,w),hc)
