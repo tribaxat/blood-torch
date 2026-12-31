@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $tools = "$root\.tools"
 $stage = "$root\runs\vulkan-build"
-. "$root\scripts\modules.ps1"
+. "$root/scripts/modules.ps1"
 $reference = ($modelModules + 'adamw','stories') | ForEach-Object { Join-Path $root "$_.blood" }
 if ($IsMacOS) {
     # Blood cannot link a library weakly. Each Vulkan function becomes a jump through a pointer that
