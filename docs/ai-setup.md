@@ -17,7 +17,7 @@ Owner: tribaxat. The 29 December 2026 update builds on `1fa3927`. The owner chos
 
 ## Project skills
 
-Use the skills from the checkout under review. Each skill lives in its own directory under `.agents/skills/` and inherits the [root rules](../AGENTS.md). The skills introduce no new commands, data contracts or permissions for those directories.
+Use the skills from the checkout under review. Each skill lives in its own directory under `.agents/skills/` and inherits the [root rules](../AGENTS.md). The skills introduce no new data contracts or permissions for those directories. The review and documentation skills add no commands either. The other four put existing Git, GitHub and project commands in order.
 
 Codex finds them there. Claude Code only lists project skills in `.claude/skills/`, so on 30 December 2026 each skill got an entry there with the same name and description that points to the shared file. Edit the instructions only in `.agents/skills/`, and change a name or description in both places.
 

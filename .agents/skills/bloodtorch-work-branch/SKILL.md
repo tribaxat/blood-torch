@@ -39,11 +39,11 @@ A result counts for that commit only. CI has no GPU, so name the CUDA and Vulkan
 
 1. Fetch again. If `main` has moved, merge `origin/main` into the branch instead of rewriting pushed commits. In guides, the README and the changelog keep the facts of both sides. Then repeat the affected checks and wait for CI on the new commit. Test names and helpers share one namespace, so two branches that pass alone can still fail together.
 2. Without a pull request, run `git merge --ff-only work/topic` in the main checkout and push `main`. With one, run `gh pr merge <number> --merge --match-head-commit <sha>` with the commit that CI tested.
-3. Compare `git rev-parse main origin/main` with that commit, or its tree after a merge commit.
+3. Bring the local `main` up to date with `git pull --ff-only`. Compare `git rev-parse main origin/main` with that commit. After a merge commit compare the files with `git diff <sha> main`.
 
 ## Clean up when asked
 
-Remove only the worktree of this change, after `git merge-base --is-ancestor work/topic main` succeeds. Move measurements that are not recorded elsewhere from its `runs/` to the main one. Remove the junction first, so that nothing can reach the shared toolchain through it. Scratch copies inside the worktree can hold another one.
+Remove only the worktree of this change, after `git fetch origin main` and `git merge-base --is-ancestor work/topic origin/main` succeed. Move measurements that are not recorded elsewhere from its `runs/` to the main one. Remove the junction first, so that nothing can reach the shared toolchain through it. Scratch copies inside the worktree can hold another one.
 
 ```powershell
 if ((Get-Item runs/wt-topic/.tools -Force).LinkType -ne 'Junction') { throw 'Not a junction' }
