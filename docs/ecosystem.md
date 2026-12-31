@@ -1,29 +1,36 @@
 # BloodTorch ecosystem
 
-BloodTorch owns the public tensor and autograd APIs, neural network modules, optimizers, training, checkpoints and device backends. The [working v0.4.0 implementation](https://github.com/tribaxat/blood-torch/tree/v0.4.0) remains available here. The five companion repositories currently contain plans and issue queues. Existing applications need no new dependencies.
+BloodTorch owns the public tensor and autograd APIs, neural network modules, optimizers, training, checkpoints and device backends. The [working v0.4.0 implementation](https://github.com/tribaxat/blood-torch/tree/v0.4.0) remains available here. GlyphRaft is the one active companion repository. FuseKiln, Hearthwit, Stowfinch and QueueHelm were archived on 31 December 2026 with plans and issue queues only. Other Blood projects already run, serve and package language models, and BloodTorch concentrates on the training that the game Um Blood uses. Archived repositories and their issues stay readable. Existing applications need no new dependencies.
 
 ## Where to work
 
 | Project | Scope | Roadmap |
 | --- | --- | --- |
-| [FuseKiln](https://github.com/tribaxat/fusekiln) | Compile tensor graphs into reusable execution plans for BloodTorch. | [Work queue](https://github.com/tribaxat/fusekiln/blob/main/ROADMAP.md) |
-| [GlyphRaft](https://github.com/tribaxat/glyphraft) | Convert local model weights, configurations and tokenizers into validated BloodTorch artifacts. | [Work queue](https://github.com/tribaxat/glyphraft/blob/main/ROADMAP.md) |
-| [Hearthwit](https://github.com/tribaxat/hearthwit) | Run language models locally with CPU and CUDA inference, quantization and offline chat. | [Work queue](https://github.com/tribaxat/hearthwit/blob/main/ROADMAP.md) |
-| [Stowfinch](https://github.com/tribaxat/stowfinch) | Package trained models as reproducible offline applications with upgrade and rollback support. | [Work queue](https://github.com/tribaxat/stowfinch/blob/main/ROADMAP.md) |
-| [QueueHelm](https://github.com/tribaxat/queuehelm) | Serve language models with request isolation, streaming, continuous batching and bounded KV caches. | [Work queue](https://github.com/tribaxat/queuehelm/blob/main/ROADMAP.md) |
+| [GlyphRaft](https://github.com/tribaxat/glyphraft) | Import outside models such as GPT-2 into BloodTorch, and export BloodTorch's own models to Hugging Face and GGUF files. | [Work queue](https://github.com/tribaxat/glyphraft/blob/main/ROADMAP.md) |
+
+Archived on 31 December 2026:
+
+| Project | Planned scope |
+| --- | --- |
+| [FuseKiln](https://github.com/tribaxat/fusekiln) | Compile tensor graphs into reusable execution plans for BloodTorch. |
+| [Hearthwit](https://github.com/tribaxat/hearthwit) | Run language models locally with CPU and CUDA inference, quantization and offline chat. |
+| [Stowfinch](https://github.com/tribaxat/stowfinch) | Package trained models as reproducible offline applications with upgrade and rollback support. |
+| [QueueHelm](https://github.com/tribaxat/queuehelm) | Serve language models with request isolation, streaming, continuous batching and bounded KV caches. |
 
 ## Integration order
 
 1. Start with [BloodTorch #24](https://github.com/tribaxat/blood-torch/issues/24) for tensor storage and ownership. The v0.5 API is complete with [BloodTorch #35](https://github.com/tribaxat/blood-torch/issues/35). Eager CPU use stays independent of any compiler.
-2. GlyphRaft validates external model files and tokenizer identities. Hearthwit uses these for local inference and quantization, and [reads GGUF files](https://github.com/tribaxat/hearthwit/issues/5) itself. FuseKiln follows local inference, so that real models show which operations to compile. BloodTorch keeps LoRA and QLoRA training and the [model compatibility review](https://github.com/tribaxat/blood-torch/issues/46).
-3. Stowfinch packages a verified predictor. QueueHelm uses the application interface for local serving. The [offline deployment review](https://github.com/tribaxat/blood-torch/issues/53) stays in BloodTorch.
-4. BloodTorch coordinates [hardware support](https://github.com/tribaxat/blood-torch/issues/22), [distributed training](https://github.com/tribaxat/blood-torch/issues/23) and the [v1.0 acceptance review](https://github.com/tribaxat/blood-torch/issues/79). Serving concurrent clients and training across devices have separate requirements.
+2. GlyphRaft validates external model files and tokenizer identities, so a model can start from GPT-2. It is to [export BloodTorch's own models](https://github.com/tribaxat/glyphraft/issues/6) to Hugging Face and GGUF files, so that other runtimes such as llama.cpp can run them. BloodTorch keeps LoRA and QLoRA training and the [model compatibility review](https://github.com/tribaxat/blood-torch/issues/46).
+3. The [offline deployment review](https://github.com/tribaxat/blood-torch/issues/53) stays in BloodTorch.
+4. BloodTorch coordinates [hardware support](https://github.com/tribaxat/blood-torch/issues/22), including [GPU training through Vulkan](https://github.com/tribaxat/blood-torch/issues/107), [distributed training](https://github.com/tribaxat/blood-torch/issues/23) and the [v1.0 acceptance review](https://github.com/tribaxat/blood-torch/issues/79).
 
 ## Tracking changes
 
 Use the [master roadmap](https://github.com/tribaxat/blood-torch/issues/2) for milestones. Implementation issues live in the repository that owns the change. Cross-repository blockers describe work order, not mandatory runtime dependencies. Pin tested revisions when integrating projects, and link both sides of an interface change.
 
 ## Transferred issues
+
+The issues below were moved out of BloodTorch. Those of the archived repositories are read-only. GlyphRaft #4 and #5 were closed as not planned, because other Blood projects already run Llama and Qwen models.
 
 | Issue | Deliverable | Direct prerequisites |
 | --- | --- | --- |
