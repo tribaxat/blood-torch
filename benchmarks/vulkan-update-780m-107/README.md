@@ -15,7 +15,7 @@ From [system.json](system.json), [devices.txt](devices.txt) and [state.jsonl](st
 | Power | Mains, battery at 97 percent |
 | Software | Windows 11 Pro 10.0.26300, Blood 0.0.25 |
 
-`system.json` also holds the SHA-256 of every file in `vulkan/` and of the root modules that `vulkan/build.ps1` stages as the reference: the model list, `adamw` and `stories`.
+`system.json` also holds the SHA-256 of every Blood file in `vulkan/`, the build script being pinned by the revision only, and of the root modules that `vulkan/build.ps1` stages as the reference: the model list, `adamw` and `stories`.
 
 ## Check
 
