@@ -50,6 +50,8 @@ These describe the order of recurring work. They grant no permission.
 - [Measurements](.agents/skills/bloodtorch-measurements/SKILL.md) for benchmarks, PyTorch comparisons and checks on certain hardware.
 - [Release](.agents/skills/bloodtorch-release/SKILL.md) for a version, its notes, tag and GitHub release.
 - [Handoff](.agents/skills/bloodtorch-handoff/SKILL.md) for progress, the next step and a text for the next session.
+- [Vulkan kernel](.agents/skills/bloodtorch-vulkan-kernel/SKILL.md) for a new or changed kernel in `vulkan/`.
+- [Failure triage](.agents/skills/bloodtorch-failure-triage/SKILL.md) when a build, test or check fails, before changing code.
 
 Codex finds the skills in `.agents/skills/`. Claude Code does not look there, so each skill has an entry in `.claude/skills/` with the same name and description that points to the shared file. Edit the instructions only in `.agents/skills/`.
 

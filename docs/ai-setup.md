@@ -17,7 +17,7 @@ Owner: tribaxat. The 29 December 2026 update builds on `1fa3927`. The owner chos
 
 ## Project skills
 
-Use the skills from the checkout under review. Each skill lives in its own directory under `.agents/skills/` and inherits the [root rules](../AGENTS.md). The skills introduce no new data contracts or permissions for those directories. The review and documentation skills add no commands either. The other four put existing Git, GitHub and project commands in order.
+Use the skills from the checkout under review. Each skill lives in its own directory under `.agents/skills/` and inherits the [root rules](../AGENTS.md). The skills introduce no new data contracts or permissions for those directories. The review and documentation skills add no commands either. The other six put existing Git, GitHub and project commands in order.
 
 Codex finds them there. Claude Code only lists project skills in `.claude/skills/`, so on 30 December 2026 each skill got an entry there with the same name and description that points to the shared file. Edit the instructions only in `.agents/skills/`, and change a name or description in both places.
 
@@ -30,8 +30,10 @@ Codex finds them there. Claude Code only lists project skills in `.claude/skills
 | [$bloodtorch-measurements](../.agents/skills/bloodtorch-measurements/SKILL.md) | A benchmark, PyTorch comparison or hardware check, its record and the claims it changes |
 | [$bloodtorch-release](../.agents/skills/bloodtorch-release/SKILL.md) | A version from the decision to the published release |
 | [$bloodtorch-handoff](../.agents/skills/bloodtorch-handoff/SKILL.md) | Progress, the next step and a text for the next session |
+| [$bloodtorch-vulkan-kernel](../.agents/skills/bloodtorch-vulkan-kernel/SKILL.md) | A new or changed Vulkan kernel, from a CPU reference and a bound derived before the first run to wrong kernels that must fail and a record on each GPU |
+| [$bloodtorch-failure-triage](../.agents/skills/bloodtorch-failure-triage/SKILL.md) | A failing build, test or check: reproduce it, find the commit and the cause, and propose a fix before changing code |
 
-The last four were added on 31 December 2026 at the owner's request. They come from the work of 28 to 31 December: more than 40 worktrees, the releases v0.5.0 to v0.6.2, the comparison and hardware records, and several handoffs. Rules stay in the `AGENTS.md` guides. These skills give the order of the steps and the mistakes made so far.
+`bloodtorch-work-branch`, `bloodtorch-measurements`, `bloodtorch-release` and `bloodtorch-handoff` were added on 31 December 2026 at the owner's request. They come from the work of 28 to 31 December: more than 40 worktrees, the releases v0.5.0 to v0.6.2, the comparison and hardware records, and several handoffs. Rules stay in the `AGENTS.md` guides. These skills give the order of the steps and the mistakes made so far. `bloodtorch-vulkan-kernel` and `bloodtorch-failure-triage` were added the same day, also at the owner's request, for the steps that the Vulkan work of #107, #108 and #110 repeated on every GPU. Recording a check on one GPU belongs to `bloodtorch-measurements`.
 
 Use both reviews for overlapping changes. Record the location, impact and evidence for each finding. The implementer fixes issues and reruns affected checks. No client-specific instruction file, hooks, agent evaluations, CI changes or new dependencies are part of the 29 December update.
 
@@ -43,6 +45,7 @@ Use both reviews for overlapping changes. Record the location, impact and eviden
 4. On 30 December 2026, a new session of Claude Code 2.1.358 listed the three skills from the checkout root, `runtime`, `gpu` and `verify`. Each session loaded the root guide, and those started in a subdirectory also loaded its scoped guide. Started by name, `bloodtorch-docs` opened the shared file completely. Codex CLI 0.180.0 still listed each skill once from the root and `runtime`. To repeat the check, read `skills` in the first line of `claude -p "ok" --output-format stream-json --verbose`.
 5. On 31 December 2026 `bloodtorch-docs` got a new description and a page table, after a pull request reached review without a word about its new backend in the main README. In single trials with Claude Code 2.1.150 it was selected for three of four requests about the README, changelog or docs and for neither of two unrelated questions. A request to update documents after a changed limit was missed once and selected once. Codex CLI 0.180.0 listed all skills there by name only, without descriptions, so in Codex the line in the root guide has to lead to it.
 6. On 31 December 2026, Claude Code 2.1.358 listed all seven skills from the checkout root. In single trials in plan mode, requests for a merge with cleanup, a PyTorch comparison, a release, a handoff and the next step each selected the intended one of the four new skills, and an unrelated question selected none. The trials stopped after the first steps, so they show the selection and not that a skill leads to a correct result. The four skills were not tried in Codex.
+7. Later on 31 December 2026, after `bloodtorch-vulkan-kernel` and `bloodtorch-failure-triage` were added, a new session of Claude Code 2.1.150 listed all nine skills from the checkout root in the first line of the command in step 4, and Codex CLI 0.180.0 listed all nine in `codex debug prompt-input`. Whether either client selects the two new skills on its own was not tried.
 
 ## Setup checks, 29 December 2026
 
