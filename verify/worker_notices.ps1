@@ -1,6 +1,7 @@
 #Requires -Version 7.4
 # Compare docs/worker-notices.md with freshly built CPU and CUDA workers: the DLL names
-# each file carries, the DLLs beside it, the listed notice files and the cuBLAS version.
+# each file carries, the DLLs beside it, the listed notice files, and the sizes and SHA-256
+# of the executables, cuBLAS DLLs and notice files, the Blood version and the cuBLAS version.
 # A record, not legal advice. It reads NVIDIA files in place and never copies them.
 param(
     [switch]$CpuOnly,
@@ -22,7 +23,7 @@ function Get-Rows([string[]]$Lines, [string]$Heading) {
 }
 
 # Returns the problems of one inventory against the facts of this machine. Empty means it agrees.
-function Test-Inventory([string[]]$Lines, [hashtable]$Named, [hashtable]$Beside, [string]$CublasVersion, [bool]$CheckCuda) {
+function Test-Inventory([string[]]$Lines, [hashtable]$Named, [hashtable]$Beside, [string]$CublasVersion, [bool]$CheckCuda, [hashtable]$Files, [string]$BloodVersion) {
     $problems = @()
     $dlls = @(Get-Rows $Lines 'DLL names in the executables')
     foreach ($worker in 'cpu', 'cuda') {
@@ -39,12 +40,24 @@ function Test-Inventory([string[]]$Lines, [hashtable]$Named, [hashtable]$Beside,
             if (!$CheckCuda) { continue }
             $full = Join-Path $Cuda $path.Substring(12)
         } else { $full = Join-Path $root $path }
-        if (!(Test-Path -LiteralPath $full)) { $problems += "listed notice file $path does not exist" }
+        if (!(Test-Path -LiteralPath $full)) { $problems += "listed notice file $path does not exist"; continue }
+        if ($path -like '.tools/*' -and $row.Line -notmatch (Get-FileHash -LiteralPath $full).Hash) { $problems += "notice file $path hash differs from the inventory or is not recorded" }
     }
+    # Executables and DLLs: the row of each file must carry its size and SHA-256.
+    $build = @(Get-Rows $Lines 'Inspected build')
+    foreach ($name in $Files.Keys) {
+        $row = $build | Where-Object { $_.Key -eq $name } | Select-Object -First 1
+        if (!$row) { $problems += "inspected build has no row for $name"; continue }
+        if ($row.Line -notmatch $Files[$name].Hash) { $problems += "$name hash differs from the inventory" }
+        if ($row.Line -notmatch [regex]::Escape(('{0:N0}' -f $Files[$name].Bytes))) { $problems += "$name size differs from the inventory" }
+    }
+    $bloodRow = $build | Where-Object { $_.Key -eq 'Blood' } | Select-Object -First 1
+    if (!$bloodRow -or $bloodRow.Line -notmatch [regex]::Escape($BloodVersion)) { $problems += "Blood version $BloodVersion is not recorded" }
     $terms = @(Get-Rows $Lines 'Licence terms')
     if (!$terms) { $problems += 'no licence terms listed' }
     foreach ($row in $terms) { if ($row.Line -notmatch '\*\*unverified\*\*') { $problems += "term $($row.Key) is not marked unverified" } }
-    if ($CheckCuda -and ($Lines -join "`n") -notmatch [regex]::Escape($CublasVersion)) { $problems += "cuBLAS file version $CublasVersion is not recorded" }
+    $cudaRow = $build | Where-Object { $_.Key -eq 'CUDA' } | Select-Object -First 1
+    if ($CheckCuda -and (!$cudaRow -or $cudaRow.Line -notmatch [regex]::Escape($CublasVersion))) { $problems += "cuBLAS file version $CublasVersion is not recorded" }
     $problems
 }
 
@@ -66,7 +79,7 @@ if ($checkCuda -and !(Get-ChildItem -LiteralPath $Cuda -Recurse -Filter cublas64
 }
 $out = New-Item -ItemType Directory -Path (Join-Path $root "runs/worker-notices-$([guid]::NewGuid().ToString('N').Substring(0,8))")
 try {
-    $named = @{}; $beside = @{}
+    $named = @{}; $beside = @{}; $files = @{}
     foreach ($worker in 'cpu', 'cuda') {
         if ($worker -eq 'cuda' -and !$checkCuda) { continue }
         $buildArgs = @('-NoProfile', '-File', "$root/runtime/build.ps1", '-OutputDirectory', $out.FullName)
@@ -76,6 +89,7 @@ try {
         if (!(Test-Path $exe)) { throw "No $worker worker was built" }
         $named[$worker] = Get-DllNames $exe
         $beside[$worker] = @(Get-ChildItem $out.FullName -Filter '*.dll' | ForEach-Object { $_.Name.ToLowerInvariant() })
+        $files["bloodtorch-$worker.exe"] = @{ Hash = (Get-FileHash $exe).Hash; Bytes = (Get-Item $exe).Length }
         Write-Output "$worker bytes=$((Get-Item $exe).Length) sha256=$((Get-FileHash $exe).Hash)"
         Write-Output "$worker dlls=$($named[$worker] -join ',')"
     }
@@ -83,14 +97,17 @@ try {
     if ($checkCuda) {
         foreach ($dll in 'cublas64_13.dll', 'cublasLt64_13.dll') {
             $file = Get-ChildItem -LiteralPath $Cuda -Recurse -Filter $dll | Select-Object -First 1
+            $files[$dll] = @{ Hash = (Get-FileHash $file.FullName).Hash; Bytes = $file.Length }
             Write-Output "$dll file_version=$($file.VersionInfo.FileVersion) bytes=$($file.Length) sha256=$((Get-FileHash $file.FullName).Hash)"
             if ($dll -eq 'cublas64_13.dll') { $version = $file.VersionInfo.FileVersion }
         }
     }
-    Write-Output "revision=$(git -C $root rev-parse HEAD) blood=$(& "$root/.tools/bin/blood.exe" --version)"
+    $bloodOut = (& "$root/.tools/bin/blood.exe" --version | Out-String).Trim()
+    $bloodVersion = [regex]::Match($bloodOut, '\d+\.\d+\.\d+').Value
+    Write-Output "revision=$(git -C $root rev-parse HEAD) blood=$bloodOut"
 
     # Valid control: the committed inventory must agree with this machine.
-    $problems = @(Test-Inventory $lines $named $beside $version $checkCuda)
+    $problems = @(Test-Inventory $lines $named $beside $version $checkCuda $files $bloodVersion)
     if ($problems) { $problems | ForEach-Object { Write-Output "problem: $_" }; throw "Inventory disagrees with the built workers ($($problems.Count) problems)" }
     Write-Output 'ok: inventory agrees with the built workers'
 
@@ -103,15 +120,29 @@ try {
         @{ Name = 'a missing notice file'; Expect = 'does not exist'
            Lines = @(Add-After $lines 'Notice files' '| `.tools/NO-SUCH-NOTICE.md` | always | test |') },
         @{ Name = 'a term without the unverified mark'; Expect = 'not marked unverified'
-           Lines = @(Add-After $lines 'Licence terms' '| T0 | a term read | verified |') }
+           Lines = @(Add-After $lines 'Licence terms' '| T0 | a term read | verified |') },
+        @{ Name = 'a changed executable hash'; Expect = 'bloodtorch-cpu.exe hash differs'
+           Lines = @($lines | ForEach-Object { if ($_ -match '^\| `bloodtorch-cpu\.exe` \|') { $_ -replace '[0-9A-F]{64}', ('0' * 64) } else { $_ } }) },
+        @{ Name = 'a changed executable size'; Expect = 'bloodtorch-cpu.exe size differs'
+           Lines = @($lines | ForEach-Object { if ($_ -match '^\| `bloodtorch-cpu\.exe` \|') { $_ -replace '[\d,]+ bytes', '1 bytes' } else { $_ } }) },
+        @{ Name = 'a changed notice file hash'; Expect = 'notice file .tools/LICENSE hash differs'
+           Lines = @($lines | ForEach-Object { if ($_ -match '^\| `\.tools/LICENSE` \|') { $_ -replace '[0-9A-F]{64}', ('0' * 64) } else { $_ } }) },
+        @{ Name = 'another Blood version'; Expect = 'Blood version'; Blood = '9.9.9'; Lines = $lines }
     )
+    if ($checkCuda) {
+        $cases += @{ Name = 'a changed cuBLAS hash'; Expect = 'cublas64_13.dll hash differs'
+                     Lines = @($lines | ForEach-Object { if ($_ -match '^\| `cublas64_13\.dll` \|') { $_ -replace '[0-9A-F]{64}', ('0' * 64) } else { $_ } }) }
+        $cases += @{ Name = 'a changed cuBLAS version'; Expect = 'cuBLAS file version'; Version = '1,2,3,4'; Lines = $lines }
+        $cases += @{ Name = 'cuBLAS missing from the CUDA worker'; Expect = 'not in the file'; Lines = $lines
+                     Named = @{ cpu = $named.cpu; cuda = @($named.cuda | Where-Object { $_ -ne 'cublas64_13.dll' }) } }
+    }
     foreach ($case in $cases) {
-        $found = @(Test-Inventory $case.Lines $named $beside $version $checkCuda)
+        $found = @(Test-Inventory $case.Lines $(if ($case.Named) { $case.Named } else { $named }) $beside $(if ($case.Version) { $case.Version } else { $version }) $checkCuda $files $(if ($case.Blood) { $case.Blood } else { $bloodVersion }))
         if (!($found | Where-Object { $_ -like "*$($case.Expect)*" })) { throw "Counterexample '$($case.Name)' was not refused with '$($case.Expect)'; got: $($found -join '; ')" }
         Write-Output "ok: refused $($case.Name)"
     }
     $extra = @{ cpu = @($beside.cpu + 'stray.dll'); cuda = $beside.cuda }
-    if (!(Test-Inventory $lines $named $extra $version $checkCuda | Where-Object { $_ -like '*beside it*' })) { throw 'A DLL beside the worker was not refused' }
+    if (!(Test-Inventory $lines $named $extra $version $checkCuda $files $bloodVersion | Where-Object { $_ -like '*beside it*' })) { throw 'A DLL beside the worker was not refused' }
     Write-Output 'ok: refused a DLL beside the worker'
     if (!$checkCuda) { Write-Output 'not tested: the CUDA worker (-CpuOnly)' }
 } finally { Remove-Item -Recurse -Force $out }

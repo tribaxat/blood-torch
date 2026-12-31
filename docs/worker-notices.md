@@ -2,24 +2,24 @@
 
 A record for [#150](https://github.com/tribaxat/blood-torch/issues/150), not legal advice. It lists what `bloodtorch-cpu.exe` and `bloodtorch-cuda.exe` contain or need beside them, so the distribution check of [#77](https://github.com/tribaxat/blood-torch/issues/77) starts from a known list. Every licence term below is **unverified**: the text of the exact version was not confirmed by a lawyer or from the vendor's own page. Dataset and model rights are out of scope. BloodTorch ships no binary today (source only, see [release 0.4.0](release-0.4.0.md)); a host that ships a worker takes on every item here.
 
-Check it with `pwsh -NoProfile -File verify/worker_notices.ps1`. It builds both workers and compares this page with them. See [verification](../verify/AGENTS.md) and the [worker guide](../runtime/README.md).
+Check it with `pwsh -NoProfile -File verify/worker_notices.ps1`. It builds both workers and compares this page with them: the DLL names in each executable, DLLs beside them, the listed notice files, and the sizes and SHA-256 of the executables, the two cuBLAS DLLs and the `.tools` notice files, the Blood version and the cuBLAS file version. It does not compare the MSVC, SDK, compiler or `cuda.lib` rows, the CUDA toolkit version or the source revision. See [verification](../verify/AGENTS.md) and the [worker guide](../runtime/README.md).
 
 ## Inspected build
 
 | Item | Value |
 | --- | --- |
-| Source revision | `0e213b3` (main), built by `runtime/build.ps1` and `runtime/build.ps1 -Gpu` on 31 December 2026 |
+| Source revision | `0e213b3`, the merge base of the commit that carries this page (main at the time), built by `runtime/build.ps1` and `runtime/build.ps1 -Gpu` on 31 December 2026 |
 | Blood | 0.0.25 (`#02fef4fd`), archive pinned by SHA-256 in `bootstrap.ps1` |
 | C compiler and linker | LLVM-MinGW 20261215 (clang 23, lld), pinned in `bootstrap.ps1` |
 | MSVC libraries and SDK | MSVC 14.44.35207, Windows SDK 10.0.26100.0 (link inputs, found by `scripts/windows.ps1`) |
-| CUDA | cuBLAS 13, file version `6,14,11,1341` for both DLLs, from `.tools/cu13` (placed by hand, not by `bootstrap.ps1`) |
+| CUDA | cuBLAS 13, file version `6,14,11,1341` for both DLLs, from `.tools/cu13` (placed by hand, not by `bootstrap.ps1`). The CUDA Toolkit version is **not recorded**: `.tools/cu13` holds only the two DLLs, `cuda.lib` and the licence text, with no version file. |
 | `bloodtorch-cpu.exe` | 1,068,032 bytes, SHA-256 `55D51631C3BE9879D1DD3A0E3E8568E8C82CBCC7E75342D91E63C4EDC33BF395` |
 | `bloodtorch-cuda.exe` | 1,360,384 bytes, SHA-256 `05C21DE34325233E8396CD117601D6604F0978F62CEEA4DFBCAA938968460158` |
 | `cublas64_13.dll` | 51,572,848 bytes, SHA-256 `91200C2FF57B8477E94254A4501030D75E1BB35A2DE3A476E7AB66DF897CB046` |
 | `cublasLt64_13.dll` | 455,685,232 bytes, SHA-256 `8F54D7B3E5173BF2659F45BAD6AE789FFEF8218AB6254F10C0CC0CC5E3EC874C` |
 | `cuda.lib` (link input only) | 824,626 bytes, SHA-256 `A04F39CC51CFF314ED64892E5DCF49D9DC7601D50B6538A981AE74E787233AA9` |
 
-The hashes identify the inspected files. Two builds on this machine, one by hand and one by the script, gave these same hashes. That is no promise for another machine. The script prints the hashes of its own build.
+The script compares the sizes and hashes of the first four files and of the `.tools` notice files below; the rest are recorded for the reader. The hashes identify the inspected files. Two builds on this machine, one by hand and one by the script, gave these same hashes. That is no promise for another machine. The script prints the hashes of its own build.
 
 ## Components
 
@@ -75,7 +75,7 @@ The host must ship these with a worker. A file that is listed but absent is a fi
 
 ## CUDA DLLs
 
-The question is whether the host may ship `cublas64_13.dll` and `cublasLt64_13.dll` or must require a CUDA install. This is the reading of the local copy of NVIDIA's text (`.tools/cu13/licenses/License.txt`), which the NVIDIA page `https://docs.nvidia.com/cuda/eula/index.html` is expected to match (not fetched here). It is **unverified**.
+The question is whether the host may ship `cublas64_13.dll` and `cublasLt64_13.dll` or must require a CUDA install. This is the reading of the local copy of NVIDIA's text (`.tools/cu13/licenses/License.txt`), which the [NVIDIA CUDA EULA page](https://docs.nvidia.com/cuda/eula/index.html) is expected to match. That page was not opened for this record, and it is the current text, not necessarily that of the toolkit the DLLs came from, because the toolkit version is unknown. It is **unverified**.
 
 - The local text grants distribution of the portions "identified in this Agreement as distributable", inside an application that meets its requirements (section 1.1.1 and 1.1.2).
 - Its attachment A lists, under CUDA BLAS Library for Windows, `cublas.dll, cublasLt.dll`. The files here are named `cublas64_13.dll` and `cublasLt64_13.dll`. The text does not say these are the same components, so the safe answer is: **require a CUDA install** until NVIDIA confirms the names, or ask NVIDIA at the contact address in section 2.5 of that text.
@@ -94,7 +94,7 @@ If the host requires an install, it ships none of NVIDIA's files and only needs 
 | T3 | Unicode License V3 for generated tables | **unverified**; text in `.tools/UNICODE-LICENSE.txt`, not read in full for this record. |
 | T4 | LLVM-MinGW runtime pieces, if linked | **unverified**; no text is present locally. The release page of LLVM-MinGW 20261215 was not read. |
 | T5 | Microsoft Visual C++ runtime redistribution | **unverified**; no text read. |
-| T6 | NVIDIA: distributing `cublas64_13.dll` and `cublasLt64_13.dll` | **unverified**; local text above, `docs.nvidia.com/cuda/eula/index.html` not opened. The two names differ from attachment A. |
+| T6 | NVIDIA: distributing `cublas64_13.dll` and `cublasLt64_13.dll` | **unverified**; local text above, the [EULA page](https://docs.nvidia.com/cuda/eula/index.html) was not opened and may differ from the local text. The two names differ from attachment A. |
 | T7 | NVIDIA: the driver is never shipped | **unverified**; same text, attachment A lists no Windows driver library. |
 | T8 | cuBLAS third-party notices travel with the DLLs | **unverified**; same text, sections that name cuBLAS routines. |
 | T9 | Windows components are not redistributed | **unverified**; no Microsoft text read. |
