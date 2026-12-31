@@ -1,0 +1,8 @@
+device AMD Radeon(TM) 780M vendor 4098 api 1.4.367 shared 32768 timestamp_ns 10.0 driver AMD proprietary driver 26.12.1 (LLPC)
+update,80x32,step=1,cpu_loss=5.5546484,gpu_loss=5.5546484,cpu_norm=18.191774,gpu_norm=18.191772,max_grad_diff=9.834766387939453e-7,max_weight_diff=1.3271666830405593e-5,max_m_diff=5.820766091346741e-9,max_v_diff=1.6370904631912708e-10
+update,80x32,step=2,cpu_loss=5.3144298,gpu_loss=5.3144293,cpu_norm=1.5437584,gpu_norm=1.5437586,max_grad_diff=1.6540288925170898e-6,max_weight_diff=1.3271986972540617e-5,max_m_diff=1.0617077350616455e-7,max_v_diff=1.7113052308559418e-8
+check,update 80x32,16x128,0.0330805778503418,pass
+check,adamw clipped,4099,0.3196013857876817,pass
+check,adamw unclipped,4099,0.2634555024534317,pass
+check,train refusals,17,0.0,pass
+checked 4 update cases, 0 failed

@@ -1,0 +1,13 @@
+diff --git a/vulkan/train_vk.blood b/vulkan/train_vk.blood
+index fb4f0b2..b0be84a 100644
+--- a/vulkan/train_vk.blood
++++ b/vulkan/train_vk.blood
+@@ -423,7 +423,7 @@ fn vk_adamw_spirv() -> Vec<u32> {
+     let clip = s.select(f,s.flt(inv,one),inv,one)
+     let g = s.fmul(vk_get(mut s,k.bufs[1],i),clip)
+     let m = s.fadd(s.fmul(s.cf(0.9),vk_get(mut s,k.bufs[2],i)),s.fmul(s.cf(0.1),g))
+-    let v = s.fadd(s.fmul(s.cf(0.95),vk_get(mut s,k.bufs[3],i)),s.fmul(s.fmul(s.cf(0.05),g),g))
++    let v = s.fadd(s.cf(0.0),s.fmul(s.fmul(s.cf(0.05),g),g))
+     vk_put(mut s,k.bufs[2],i,m)
+     vk_put(mut s,k.bufs[3],i,v)
+     let delta = s.fdiv(s.fdiv(m,k.push[3]),s.fadd(s.ext1(f,31,s.fdiv(v,k.push[4])),s.cf(0.00000001)))

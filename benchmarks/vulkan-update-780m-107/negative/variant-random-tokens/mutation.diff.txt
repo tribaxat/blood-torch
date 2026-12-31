@@ -1,0 +1,28 @@
+diff --git a/vulkan/main.blood b/vulkan/main.blood
+index c71470d..af0d269 100644
+--- a/vulkan/main.blood
++++ b/vulkan/main.blood
+@@ -450,14 +450,15 @@ priv fn vk_max_diff(a: [f32], b: [f32]) -> f64 {
+ fn vk_update_check(ctx: VkContext, mut ks: VkGemmKernels, tk: VkTrainKernels, layers: u64, w: u64, sequences: u64, time: u64) -> f64
+     needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError, std.sys.IoError } {
+     let g = GPT { layers, width: w }
+-    let p = g.init(42)
+-    let seen = Map.new<str,bool>()
+-    let _ = corpus(mut seen,38179,32)
+-    let train = corpus(mut seen,51037,2048)
+-    let rng = Random { state: 42 }
+-    let b = batch_at(train,mut rng,sequences,time)
+-    let ids = b.x
+-    let targets = b.y
++    let p = g.init(73)
++    let rows = sequences*time
++    let ids = Vec.with_capacity<u64>(rows)
++    let targets = Vec.with_capacity<u64>(rows)
++    let s: u32 = (layers*1000+w).to_u32()
++    for i in 0..rows {
++        s = vk_lcg(s); ids.push(((s >> 8)%257).to_u64())
++        s = vk_lcg(s); targets.push(((s >> 8)%257).to_u64())
++    }
+     let opt = AdamW.new(g.count())
+     let updated = p.clone()
+     let st = vk_train_state(ctx,g,p,ids,targets,time)?

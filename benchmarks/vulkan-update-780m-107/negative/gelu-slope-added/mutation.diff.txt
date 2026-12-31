@@ -1,0 +1,13 @@
+diff --git a/vulkan/train_vk.blood b/vulkan/train_vk.blood
+index fb4f0b2..21a631e 100644
+--- a/vulkan/train_vk.blood
++++ b/vulkan/train_vk.blood
+@@ -686,7 +686,7 @@ priv fn vk_step_on(ctx: VkContext, mut ks: VkGemmKernels, tk: VkTrainKernels, b:
+         let slope = b[tape[11*i+10]]
+         vk_begin(ctx)?
+         vk_project_back(ctx,mut ks,ones,hidden,p,dx,b[VK_DH],dp,bl.down,rows)?
+-        vk_run(ctx,tk.ew,[b[VK_DH],slope],[4*rows*w,4*rows*w],[(4*rows*w).to_u32(),1],4*rows*w)?
++        vk_run(ctx,tk.ew,[b[VK_DH],slope],[4*rows*w,4*rows*w],[(4*rows*w).to_u32(),0],4*rows*w)?
+         vk_barrier(ctx)
+         vk_project_back(ctx,mut ks,ones,n2y,p,b[VK_DH],d,dp,bl.up,rows)?
+         vk_norm_back(ctx,tk.norm,d,p,bl.n2,n2u,n2i,tmp,dp,rows,w)?

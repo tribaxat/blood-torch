@@ -1,0 +1,21 @@
+device AMD Radeon(TM) 780M vendor 4098 api 1.4.367 shared 32768 timestamp_ns 10.0 driver AMD proprietary driver 26.12.1 (LLPC)
+update,2x64,step=1,cpu_loss=5.559721,gpu_loss=5.559721,cpu_norm=3.934689,gpu_norm=1.0240525,max_grad_diff=0.5229783207178116,max_weight_diff=0.005999999586492777,max_m_diff=0.022713545709848404,max_v_diff=0.0009271217122659436
+update,2x64,step=2,cpu_loss=5.0836124,gpu_loss=5.58167,cpu_norm=2.161246,gpu_norm=1.6849674,max_grad_diff=0.32386961579322815,max_weight_diff=0.00800019595772028,max_m_diff=0.02085115620866418,max_v_diff=0.0014912427941453643
+check,update 2x64,16x128,1e300,fail
+update,4x128,step=1,cpu_loss=5.5635395,gpu_loss=5.5635395,cpu_norm=9.914587,gpu_norm=2.3203616,max_grad_diff=1.0549106821417809,max_weight_diff=0.005999998655170202,max_m_diff=0.014718086924403906,max_v_diff=0.0005127788008394418
+update,4x128,step=2,cpu_loss=4.827091,gpu_loss=5.4919877,cpu_norm=3.417634,gpu_norm=4.809596,max_grad_diff=0.3857482671737671,max_weight_diff=0.008000301197171211,max_m_diff=0.01497043645940721,max_v_diff=0.0006312214115382631
+check,update 4x128,16x128,21098.213642835617,fail
+update,6x192,step=1,cpu_loss=5.481331,gpu_loss=5.481331,cpu_norm=13.679024,gpu_norm=3.3472238,max_grad_diff=0.7167258895933628,max_weight_diff=0.005999997956678271,max_m_diff=0.0061080369632691145,max_v_diff=0.00016615497906968812
+update,6x192,step=2,cpu_loss=4.6417174,gpu_loss=5.362221,cpu_norm=4.0290904,gpu_norm=11.177084,max_grad_diff=0.34859066642820835,max_weight_diff=0.008000259520485997,max_m_diff=0.011247083195485175,max_v_diff=0.00043291319900617964
+check,update 6x192,16x128,20663.599967956543,fail
+update,8x320,step=1,cpu_loss=5.6573734,gpu_loss=5.6573734,cpu_norm=25.872845,gpu_norm=5.3786955,max_grad_diff=0.9785117015999276,max_weight_diff=0.005999997025355697,max_m_diff=0.0044172522611916065,max_v_diff=7.155155766703364e-5
+update,8x320,step=2,cpu_loss=4.416435,gpu_loss=5.5954804,cpu_norm=7.7152457,gpu_norm=9.9676895,max_grad_diff=0.40866629406809807,max_weight_diff=0.008000280940905213,max_m_diff=0.005776549091933703,max_v_diff=0.00012687649618747798
+check,update 8x320,16x128,40988.298416137695,fail
+update,2x96,step=1,cpu_loss=5.5517197,gpu_loss=5.55172,cpu_norm=5.8410125,gpu_norm=1.5505605,max_grad_diff=0.8004893166944385,max_weight_diff=0.005999998888000846,max_m_diff=0.022974077612161636,max_v_diff=0.0014163201121846214
+update,2x96,step=2,cpu_loss=4.9364653,gpu_loss=5.4106326,cpu_norm=3.3458536,gpu_norm=2.0567102,max_grad_diff=0.38017202354967594,max_weight_diff=0.00800034066196531,max_m_diff=0.018961118534207344,max_v_diff=0.0013494508166331798
+check,update 2x96,3x99,16009.78633388877,fail
+check,adamw clipped,4099,0.3196013857876817,pass
+check,adamw unclipped,4099,0.2634555024534317,pass
+check,train refusals,17,0.0,pass
+checked 8 update cases, 5 failed
+blood failure: std.Malformed
