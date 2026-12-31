@@ -3,7 +3,8 @@ Package {
     version: "0.6.2"
     entry: "bloodtorch.main"
     ffi: Ffi {
-        symbols: ["vk*", "calloc", "free", "memmove", "memcpy", "LoadLibraryA", "GetProcAddress"]
+        symbols: ["vk*", "calloc", "free", "memmove", "memcpy", "LoadLibraryA", "GetProcAddress", "bloodtorch_vulkan_load"]
+        macos: Link { c_sources: ["vulkan-loader.c"] }
         windows: Link { libs: ["vulkan-1"], ld_flags: ["-Wl,/DELAYLOAD:vulkan-1.dll"] }
     }
 }

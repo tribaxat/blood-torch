@@ -2,11 +2,13 @@
 
 GPU training on AMD, Intel and Apple hardware, through one Vulkan compute backend ([#107](https://github.com/tribaxat/blood-torch/issues/107)). CUDA stays the path for NVIDIA. This page describes the first three steps of the plan: the binding, the SPIR-V generator and the matrix product. Nothing here is used by the worker or the trainer yet.
 
-The code is in [`vulkan/`](../vulkan/AGENTS.md). It needs only a graphics driver with Vulkan 1.2, not the Vulkan SDK.
+The code is in [`vulkan/`](../vulkan/AGENTS.md). On Windows it needs only a graphics driver with Vulkan 1.2, not the Vulkan SDK. macOS has [no driver of its own](#macos).
 
 ## Loading and fallback
 
 `vulkan-1.dll` is delay-loaded, so a program starts on a PC without it. `vk_open` checks with `LoadLibraryA` and `GetProcAddress` before the first Vulkan call. It refuses with `VkError.Unavailable` when the loader is missing or older than Vulkan 1.2, and with `VkError.NoDevice` when no device offers Vulkan 1.2 and a compute queue. A caller then trains on the CPU. A program built against a missing, delay-loaded DLL started and took this path in a local test.
+
+On macOS the loader is `libvulkan.1.dylib`. Blood cannot link a library weakly, so [`vulkan/build.ps1`](../vulkan/build.ps1) writes a small C file with one jump per Vulkan function. `vk_open` opens the loader with `dlopen` and sets the jumps before the first Vulkan call, and refuses in the same way. A Mac without the loader and one with the loader but no driver both took their path in a local test.
 
 `vk_open` picks the first such device and creates one compute queue, a command buffer with a fence and a descriptor pool. Buffers are device-local. `vk_upload` and `vk_download` copy through a temporary host-visible buffer. Recorded work runs with `vk_submit`, which waits for the fence. `bloodtorch-vulkan.exe devices` prints the chosen device with its Vulkan version and the name and version the driver reports for itself.
 
@@ -34,6 +36,26 @@ In [one run against cuBLAS](../benchmarks/vulkan-gemm-107/README.md) on the RTX 
 
 In [three runs against PyTorch](../benchmarks/vulkan-torch-780m-108/README.md) with ROCm on the integrated Radeon 780M of a laptop, the Vulkan product took 0.54 to 0.97 times as long on the dense products of width 128, 0.37 to 0.71 times on those of width 320 and 0.99 to 1.65 times on the attention products. Summed as above, it took 0.74 times as long at width 128 and 0.51 times at width 320, or 0.82 and 0.52 times in a run with PyTorch first. These are single products by the wall clock, not training. The two comparisons use different protocols, so do not compare their ratios. Nothing was timed against the CPU.
 
+## macOS
+
+macOS has no Vulkan driver of its own. The backend was tried with [KosmicKrisp](https://docs.mesa3d.org/drivers/kosmickrisp.html), a Vulkan 1.4 driver on top of Metal 4 that needs Apple silicon and macOS 26. The trial needs the Xcode Command Line Tools and three downloads in the ignored `.tools/`: [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) for macOS arm64 unpacked to `.tools/blood`, checked against its `SHA256SUMS.txt`, PowerShell 7 unpacked to `.tools/pwsh`, and the [macOS Vulkan SDK](https://vulkan.lunarg.com/sdk/home) with the loader and the driver. The SDK is for this trial only and not a requirement for users. Its installer copies nothing to system folders with `copy_only=1`:
+
+```sh
+./vulkansdk-macOS-1.4.370.0.app/Contents/MacOS/vulkansdk-macOS-1.4.370.0 --root "$PWD/.tools/vulkan-sdk" --accept-licenses --default-answer --confirm-command install copy_only=1
+```
+
+Then build and check from the repository root:
+
+```sh
+. .tools/vulkan-sdk/setup-env.sh
+export PATH="$PWD/.tools/pwsh:$PATH"
+pwsh -NoProfile -File vulkan/build.ps1
+./bloodtorch-vulkan devices
+./bloodtorch-vulkan check
+```
+
+`setup-env.sh` names the driver and the folder of the loader. Without it the program prints `vulkan unavailable`, unless `dlopen` finds a loader in the current directory or `/usr/local/lib`. The line of `devices` must name KosmicKrisp. `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` in front of a command adds the Khronos validation layer of the SDK.
+
 ## Timing protocol
 
 [`verify/vulkan-benchmark.ps1`](../verify/vulkan-benchmark.ps1) times the products of `vk_bench_cases`: every product of one training update at widths 128 and 320 with 1,024 rows, attention per head, and two cubes. It records CPU, memory, power source and mode, drivers and hashes. With PyTorch installed it times the same offsets and strides there, through [vulkan-torch.py](../verify/vulkan-torch.py). Run it three times on an idle machine and report the median of the runs with their range.
@@ -44,6 +66,16 @@ In [three runs against PyTorch](../benchmarks/vulkan-torch-780m-108/README.md) w
 - **Values.** Both sides multiply random values in [-1, 1). Unfilled buffers were up to 14 percent faster.
 - **Order.** Vulkan runs first and PyTorch last. Run [vulkan-torch.py](../verify/vulkan-torch.py) before `bloodtorch-vulkan.exe bench` once as well, because the order changes ratios near 1.
 - **Correctness.** `check` covers Vulkan, except the 4096 cube, whose CPU result takes more than ten minutes. PyTorch's products pass the same bound against a float64 CPU result before it is timed, on at most 128 rows each.
+
+On macOS the same script runs after `setup-env.sh`, with PyTorch's MPS device. Run it on mains with Low Power Mode off, and once in reversed order as above, because a MacBook Air has no fan and heat can change the later side. Two things differ:
+
+- KosmicKrisp takes both timestamps of a submission at its end, so the GPU time of Vulkan is 0. The comparison uses the wall clock anyway.
+- PyTorch 2.16.0 writes wrong values on MPS when `baddbmm_` with `beta = 0` goes straight into a strided view, as for the attention values. That product is computed with `bmm` into a new tensor and copied, the fastest correct way that was found. [vulkan-torch-variants.py](../verify/vulkan-torch-variants.py) with `contiguous` times plain operands without the copy.
+
+```sh
+python3 -m venv .tools/torch-mps
+.tools/torch-mps/bin/python -m pip install torch==2.16.0
+```
 
 PyTorch is a comparison tool and never a dependency. For a Radeon 780M, install AMD's build into the ignored `.tools/`, about 1.5 GB to download and 4.3 GB on disk:
 

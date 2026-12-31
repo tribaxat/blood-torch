@@ -1,7 +1,7 @@
 # Two other ways to run the PyTorch side of verify/vulkan-torch.py, timed with the same rounds and warm-up:
 #   contiguous   torch.matmul of plain row-major operands into a plain result, without alpha or accumulation
 #   hipblaslt    the layouts of the comparison, with PyTorch's other BLAS library requested. PyTorch may refuse and
-#                keep its default: the first line of the output names the library it used.
+#                keep its default: the first line of the output names the library it used. Not on Apple's MPS.
 # Usage from the repository root: python verify/vulkan-torch-variants.py contiguous|hipblaslt
 import importlib.util
 import sys
@@ -15,10 +15,13 @@ spec.loader.exec_module(vt)
 variant = sys.argv[1]
 if variant not in ("contiguous", "hipblaslt"):
     sys.exit("contiguous or hipblaslt")
-if variant == "hipblaslt":
-    torch.backends.cuda.preferred_blas_library("hipblaslt")
-print(f"env,blas_backend,{torch.backends.cuda.preferred_blas_library()}", flush=True)
-dev = torch.device("cuda", 0)
+dev, synchronize = vt.gpu_device()
+if dev.type == "cuda":
+    if variant == "hipblaslt":
+        torch.backends.cuda.preferred_blas_library("hipblaslt")
+    print(f"env,blas_backend,{torch.backends.cuda.preferred_blas_library()}", flush=True)
+elif variant == "hipblaslt":
+    sys.exit("hipblaslt needs ROCm")
 for p in vt.cases():
     m, n, k, z = p["m"], p["n"], p["k"], p["batch"]
     if variant == "contiguous":
@@ -37,7 +40,7 @@ for p in vt.cases():
         begin = time.perf_counter_ns()
         for _ in range(reps):
             run()
-        torch.cuda.synchronize()
+        synchronize()
         ns = (time.perf_counter_ns() - begin) / reps
         if begin - start >= 500_000_000:
             times.append(ns)
