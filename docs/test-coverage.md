@@ -106,6 +106,7 @@ A missing reply or failed process in a successful session fails the check.
   The [CUDA suite](cuda-tensors.md#check) also checks exact zero and overflow
   boundaries, a refused release through a different context, mixed-context
   tape leaves, and singleton broadcasts over shared matrix products.
+- [worker_notices.ps1](../verify/worker_notices.ps1) builds both workers and compares the [notice inventory](worker-notices.md) with them: the `.dll` names in each executable, any DLL beside it, every listed notice file and the cuBLAS file version. It refuses a removed row, a listed DLL the file lacks, a missing notice file and a term not marked unverified, and a DLL beside the worker. It needs the CUDA 13 DLLs (`-CpuOnly` skips the CUDA worker) and is not in CI.
 - The root build exercises the workspace, CLI, one-step and tensor packages.
   `gpu/library.ps1 -Run` builds the CUDA example. Classifier, custom-layer and GPT
   consumers have separate scripts. `examples.ps1 -Local` checks local sources,
