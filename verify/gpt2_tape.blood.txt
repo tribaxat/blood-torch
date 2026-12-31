@@ -1,0 +1,114 @@
+namespace gpt2_tape_check
+
+// A frozen GPT-2 on the tape (gpt2_tape.blood) with a low-rank adapter on every qkv projection, at several
+// contexts. Run by verify/gpt2_tape.ps1, which copies this file to app/main.blood next to the library. Arguments:
+// layers width vocab (default 12 768 50257, GPT-2 small, about 124M parameters). Weights are generated with
+// Gpt2Tape.init_flat, so no model file and no network are used. One line each:
+//   model,<layers>,<width>,<vocab>,<parameters>,<set entries>
+//   check,<context>,<what>,<value>      logits_max_diff, logits_max_abs, logits_mean_diff and loss_diff against the frozen CPU forward (up to 128 positions)
+//   result,<context>,<loss>,<grad_norm>,<entries with a gradient>,<non-finite values>,<seconds>,<peak_rss_bytes>
+// Seconds are not a measurement: other work may share the machine.
+
+const RANK: u64 = 8
+
+fn ids(n: u64, vocab: u64, salt: u64) -> Vec<u64> {
+    let v = Vec.new<u64>()
+    for i in 0..n { v.push((i*i*7+i*13+salt*5+3)%vocab) }
+    v
+}
+
+fn weights(g: bloodtorch.GPT) -> Vec<f32> {
+    let p = bloodtorch.Gpt2Tape.init_flat(g,7)
+    for i in 0..p.len() { p[i] = p[i]+(((i*37)%11).to_f32()-5.0)*0.004 }
+    p
+}
+
+fn adapter(g: bloodtorch.GPT, mut ps: bloodtorch.ParamSet) fails { bloodtorch.ParamError, bloodtorch.TensorError } {
+    for i in 0..g.layers {
+        let a = bloodtorch.Tensor.zeros([g.width,RANK])?
+        let av = a.values_mut()
+        for k in 0..av.len() { av[k] = (((k*7+i)%13).to_f32()-6.0)*0.004 }
+        let b = bloodtorch.Tensor.zeros([RANK,3*g.width])?
+        let bv = b.values_mut()
+        for k in 0..bv.len() { bv[k] = (((k*5+i)%13).to_f32()-6.0)*0.004 }
+        let _ = ps.register("h${i}.qkv.lora_a",move a)?
+        let _ = ps.register("h${i}.qkv.lora_b",move b)?
+    }
+}
+
+fn max_diff(a: [f32], b: [f32]) -> f32 {
+    assert a.len() == b.len()
+    let d: f32 = 0.0
+    for i in 0..a.len() { d = std.f32.max(d,std.f32.abs(a[i]-b[i])) }
+    d
+}
+
+fn run(g: bloodtorch.GPT, flat: [f32], m: bloodtorch.Gpt2Tape, time: u64) needs { std.sys.Stdio } fails { std.sys.IoError, bloodtorch.Gpt2TapeError, bloodtorch.TapeError, bloodtorch.ParamError, bloodtorch.TensorError } {
+    let x = ids(time,g.vocab,time)
+    let y = ids(time,g.vocab,time+1)
+    let started = std.perf.now_ns()
+    let ps = bloodtorch.ParamSet.new()
+    if time <= 128 {
+        let t = bloodtorch.GradTape.new(false)
+        let logits = m.forward(mut t,ps,x,time)?
+        let want = g.forward(flat,x,time)
+        let diff = max_diff(t.value(ps,logits).values(),want.logits)
+        let top: f32 = 0.0
+        for v in want.logits { top = std.f32.max(top,std.f32.abs(v)) }
+        let mean: f64 = 0.0
+        let got = t.value(ps,logits).values()
+        for i in 0..got.len() { mean = mean+std.f32.abs(got[i]-want.logits[i]).to_f64() }
+        std.sys.Stdio.write_out("check,$time,logits_max_diff,$diff\n")?
+        std.sys.Stdio.write_out("check,$time,logits_max_abs,$top\n")?
+        std.sys.Stdio.write_out("check,$time,logits_mean_diff,${mean/got.len().to_f64()}\n")?
+        let t2 = bloodtorch.GradTape.new(false)
+        let l = t2.value(ps,m.loss(mut t2,ps,x,y,time)?).values()[0]
+        let ref = bloodtorch.objective(g,flat,x,y,time)
+        std.sys.Stdio.write_out("check,$time,loss_diff,${std.f32.abs(l-ref)}\n")?
+    }
+    adapter(g,mut ps)?
+    let t = bloodtorch.GradTape.new(true)
+    let loss = m.loss(mut t,ps,x,y,time)?
+    let value = t.value(ps,loss).values()[0]
+    bloodtorch.gpt2_backward(t,mut ps,loss)?
+    let sq: f64 = 0.0
+    let bad: u64 = 0
+    let live: u64 = 0
+    for id in ps.ids() {
+        let any = false
+        for v in ps.grad(id).values() {
+            if !std.f32.is_finite(v) { bad = bad+1 } else { sq = sq+v.to_f64()*v.to_f64() }
+            if v != 0.0 { any = true }
+        }
+        if any { live = live+1 }
+    }
+    let seconds = (std.perf.now_ns()-started).to_f64()/1000000000.0
+    let peak = std.perf.peak_rss_bytes() ?? 0
+    std.sys.Stdio.write_out("result,$time,$value,${std.f64.sqrt(sq)},$live,$bad,$seconds,$peak\n")?
+}
+
+pub fn main() fails { std.sys.IoError, bloodtorch.Gpt2TapeError, bloodtorch.TapeError, bloodtorch.ParamError, bloodtorch.TensorError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let layers = if args.len() >= 3 { std.num.parse_u64(args[0]) ?? 12 } else { 12 }
+        let width = if args.len() >= 3 { std.num.parse_u64(args[1]) ?? 768 } else { 768 }
+        let vocab = if args.len() >= 3 { std.num.parse_u64(args[2]) ?? 50257 } else { 50257 }
+        let g = bloodtorch.GPT { layers, width, vocab, absolute_head: 64 }
+        let problem = bloodtorch.Gpt2Tape.config_error(g)
+        if !problem.is_empty() {
+            std.sys.Stdio.write_out("refused,$problem\n")?
+            return
+        }
+        let flat = weights(g)
+        let wpe = flat[g.memory_offset()..g.memory_offset()+128*width].to_vec()
+        // Positions 128 to 1023 are generated like the first 128, so the table is as long as the longest context.
+        let table = zeros_vec(1024*width)
+        for i in 0..table.len() { table[i] = if i < wpe.len() { wpe[i] } else { (((i*5)%17).to_f32()-8.0)*0.001 } }
+        let m = bloodtorch.Gpt2Tape.with_positions(g,flat,table)?
+        std.sys.Stdio.write_out("model,$layers,$width,$vocab,${g.count()},${2*layers}\n")?
+        run(g,flat,m,128)?
+        run(g,flat,m,1024)?
+    }
+}
+
+fn zeros_vec(n: u64) -> Vec<f32> { Vec.filled<f32>(n,0.0) }

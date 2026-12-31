@@ -1,0 +1,329 @@
+namespace bloodtorch
+
+// A frozen GPT-2-shaped model on the tape: learned absolute positions, heads 64 channels wide,
+// the tanh GELU, epsilon 1e-5, a tied embedding and no head bias. See docs/gpt2-tape.md.
+// The backbone is a set of constants: the model owns its tensors, the tape reads them as inputs,
+// and no backbone value ever has a gradient. Only the entries of the caller's ParamSet
+// train, so an adapter written over the model sends its gradients to its own parameters.
+// The weights come from the flat vector of the frozen CPU forward (GPT with absolute_head 64).
+
+const GPT2_HEAD: u64 = 64
+// The longest context. The flat vector stores 128 positions, longer tables come through with_positions.
+const GPT2_POSITIONS: u64 = 1024
+
+@derive(Copy, Eq, Show)
+enum Gpt2TapeError {
+    // Not a GPT-2 shape: see Gpt2Tape.config_error for the reason.
+    Config,
+    // A flat vector with the wrong number of elements.
+    Length { expected: u64, actual: u64 },
+    // A position table that is empty, not a whole number of rows or longer than 1024 rows.
+    Positions { values: u64 },
+    // Nothing would be trained: no entry in the set, or every entry frozen.
+    NoTrainable,
+    Tape { error: TapeError },
+    Optim { error: OptimError }
+}
+
+fn Gpt2TapeError.message(e: Gpt2TapeError) -> str {
+    match e {
+        .Config => "not a GPT-2 model of 64-channel heads, absolute positions and epsilon 1e-5",
+        .Length { expected, actual } => "weights have ${actual} values, expected ${expected}",
+        .Positions { values } => "position table of ${values} values must be 1..1024 whole rows",
+        .NoTrainable => "no trainable parameter: add adapter parameters to the set and leave them unfrozen",
+        .Tape { .. } => "tape refused the operation",
+        .Optim { .. } => "optimizer refused the update",
+    }
+}
+
+struct Gpt2Block {
+    ln1_g: Tensor, ln1_b: Tensor, qkv_w: Tensor, qkv_b: Tensor, out_w: Tensor, out_b: Tensor,
+    ln2_g: Tensor, ln2_b: Tensor, up_w: Tensor, up_b: Tensor, down_w: Tensor, down_b: Tensor
+}
+
+// Weights are [inputs, outputs], as the tape's Linear wants them. wpe is [positions, width].
+struct Gpt2Tape { config: GPT, wte: Tensor, wpe: Tensor, blocks: Vec<Gpt2Block>, lnf_g: Tensor, lnf_b: Tensor }
+
+// Empty when g is a supported shape, else the reason. Up to 128 layers, widths of 64 to 4096 in
+// steps of 64, vocabularies of 257 to 65536 and 130000000 parameters, as the BTP1 reader accepts.
+fn Gpt2Tape.config_error(g: GPT) -> str {
+    if g.memory { return "auxiliary memory is not supported" }
+    if g.absolute_head != GPT2_HEAD { return "head width must be 64" }
+    if g.epsilon != 0.00001 { return "epsilon must be 1e-5" }
+    if g.layers == 0 || g.layers > 128 { return "layers must be in 1..128" }
+    if g.width == 0 || g.width > 4096 || g.width%64 != 0 { return "width must be a multiple of 64 in 64..4096" }
+    if g.vocab < 257 || g.vocab > 65536 { return "vocabulary must be in 257..65536" }
+    if g.count() > 130000000 { return "model exceeds 130000000 parameters" }
+    ""
+}
+
+priv fn gpt2_bad(e: TensorError) -> Gpt2TapeError { Gpt2TapeError.Tape { error: TapeError.Tensor { error: e } } }
+
+// Random weights in the flat layout of the frozen forward, with 128 positions: GPT-2's scales (0.02, the
+// residual projections divided by sqrt(2*layers), positions 0.01), unit norm gains and zero biases. For
+// tests and the checks of verify/gpt2_tape.ps1. The same seed gives the same values.
+fn Gpt2Tape.init_flat(g: GPT, seed: u64) -> Vec<f32> {
+    assert Gpt2Tape.config_error(g).is_empty()
+    let w = g.width
+    let rng = Random { state: seed }
+    let p = zeros(g.count())
+    let scaled: f32 = 0.02/std.f32.sqrt(2.0*g.layers.to_f32())
+    normal(mut p,0,g.vocab*w,0.02,mut rng)
+    for i in 0..g.layers {
+        let b = g.block(i)
+        for j in 0..w {
+            p[b.n1+j] = 1.0
+            p[b.n2+j] = 1.0
+        }
+        normal(mut p,b.qkv.offset,3*w*w,0.02,mut rng)
+        normal(mut p,b.out.offset,w*w,scaled,mut rng)
+        normal(mut p,b.up.offset,4*w*w,0.02,mut rng)
+        normal(mut p,b.down.offset,4*w*w,scaled,mut rng)
+    }
+    for j in 0..w { p[g.start(g.layers)+j] = 1.0 }
+    normal(mut p,g.memory_offset(),128*w,0.01,mut rng)
+    p
+}
+
+// The model of the weights `flat` (the layout of GPT.count with absolute_head 64, the BTP1 weights) with the 128
+// positions stored in it, so contexts up to 128. Refused with Config or Length before anything is allocated.
+fn Gpt2Tape.new(g: GPT, flat: [f32]) -> Gpt2Tape fails { Gpt2TapeError } {
+    if !Gpt2Tape.config_error(g).is_empty() { fail Gpt2TapeError.Config }
+    if flat.len() != g.count() { fail Gpt2TapeError.Length { expected: g.count(), actual: flat.len() } }
+    Gpt2Tape.with_positions(g,flat,flat[g.memory_offset()..g.memory_offset()+128*g.width])?
+}
+
+// As new, with the position table `wpe` of 1 to 1024 rows of `width` values in place of the 128 rows of `flat`,
+// which are ignored. The context may be as long as the table has rows. A row that is not stored must not be invented: a
+// table shorter than the context is refused at forward.
+fn Gpt2Tape.with_positions(g: GPT, flat: [f32], wpe: [f32]) -> Gpt2Tape fails { Gpt2TapeError } {
+    if !Gpt2Tape.config_error(g).is_empty() { fail Gpt2TapeError.Config }
+    if flat.len() != g.count() { fail Gpt2TapeError.Length { expected: g.count(), actual: flat.len() } }
+    let w = g.width
+    if wpe.len() == 0 || wpe.len()%w != 0 || wpe.len()/w > GPT2_POSITIONS { fail Gpt2TapeError.Positions { values: wpe.len() } }
+    let table = try { Tensor.zeros([g.vocab,w])? } catch { e => fail gpt2_bad(e) }
+    let tv = table.values_mut()
+    for i in 0..g.vocab*w { tv[i] = flat[i] }
+    let pos = try { Tensor.zeros([wpe.len()/w,w])? } catch { e => fail gpt2_bad(e) }
+    let pv = pos.values_mut()
+    for i in 0..wpe.len() { pv[i] = wpe[i] }
+    let blocks = Vec.new<Gpt2Block>()
+    for i in 0..g.layers {
+        let b = g.block(i)
+        let made = try {
+            Gpt2Block {
+                ln1_g: gpt_tape_vector(flat,b.n1,w)?, ln1_b: gpt_tape_vector(flat,b.n1+w,w)?,
+                qkv_w: gpt_tape_weight(flat,b.qkv)?, qkv_b: gpt_tape_vector(flat,b.qkv.offset+b.qkv.inputs*b.qkv.outputs,b.qkv.outputs)?,
+                out_w: gpt_tape_weight(flat,b.out)?, out_b: gpt_tape_vector(flat,b.out.offset+b.out.inputs*b.out.outputs,b.out.outputs)?,
+                ln2_g: gpt_tape_vector(flat,b.n2,w)?, ln2_b: gpt_tape_vector(flat,b.n2+w,w)?,
+                up_w: gpt_tape_weight(flat,b.up)?, up_b: gpt_tape_vector(flat,b.up.offset+b.up.inputs*b.up.outputs,b.up.outputs)?,
+                down_w: gpt_tape_weight(flat,b.down)?, down_b: gpt_tape_vector(flat,b.down.offset+b.down.inputs*b.down.outputs,b.down.outputs)?
+            }
+        } catch { e => fail gpt2_bad(e) }
+        blocks.push(move made)
+    }
+    let gain = try { gpt_tape_vector(flat,g.start(g.layers),w)? } catch { e => fail gpt2_bad(e) }
+    let bias = try { gpt_tape_vector(flat,g.start(g.layers)+w,w)? } catch { e => fail gpt2_bad(e) }
+    Gpt2Tape { config: g, wte: move table, wpe: move pos, blocks, lnf_g: move gain, lnf_b: move bias }
+}
+
+// The number of positions of the table: the longest context.
+fn Gpt2Tape.positions(m: Gpt2Tape) -> u64 { m.wpe.layout().shape()[0] }
+
+// Causal attention of a layer as one node, heads of 64 channels, no rotation: scores q.k/8 of each head, the softmax
+// over the earlier tokens and itself, the weighted values. Only the lower triangle of the probabilities is
+// kept for backward. The weights are read from the node's input, the saved tensor holds only the probabilities.
+priv fn gpt2_attn_forward(s: [f32], mut p: [f32], mut y: [f32], rows: u64, time: u64, heads: u64) {
+    let w = heads*GPT2_HEAD
+    let tri = time*(time+1)/2
+    let scale = 1.0/std.f32.sqrt(64.0)
+    for r in 0..rows {
+        for h in 0..heads {
+            for i in 0..time {
+                let q = (r*time+i)*3*w+h*GPT2_HEAD
+                let at = (r*heads+h)*tri+i*(i+1)/2
+                p[at] = dot(s,q,s,r*time*3*w+w+h*GPT2_HEAD,GPT2_HEAD)*scale
+                let peak = p[at]
+                for j in 1..(i+1) {
+                    p[at+j] = dot(s,q,s,(r*time+j)*3*w+w+h*GPT2_HEAD,GPT2_HEAD)*scale
+                    peak = std.f32.max(peak,p[at+j])
+                }
+                let sum: f64 = 0.0
+                for j in 0..(i+1) {
+                    p[at+j] = std.f32.exp(p[at+j]-peak)
+                    sum = sum+p[at+j].to_f64()
+                }
+                let inv = (1.0/sum).to_f32()
+                for j in 0..(i+1) {
+                    p[at+j] = p[at+j]*inv
+                    add_scaled(mut y,(r*time+i)*w+h*GPT2_HEAD,s,(r*time+j)*3*w+2*w+h*GPT2_HEAD,GPT2_HEAD,p[at+j])
+                }
+            }
+        }
+    }
+}
+
+// d (zeros on entry) receives the gradient of s from the gradient g of y: dp = g.v, ds = p*(dp - sum(p*dp, in f64))*scale,
+// dq += ds*k, dk += ds*q, dv += p*g.
+priv fn gpt2_attn_back(mut d: [f32], g: [f32], s: [f32], p: [f32], rows: u64, time: u64, heads: u64) {
+    let w = heads*GPT2_HEAD
+    let tri = time*(time+1)/2
+    let scale = 1.0/std.f32.sqrt(64.0)
+    let dp = zeros(time)
+    for r in 0..rows {
+        for h in 0..heads {
+            for i in 0..time {
+                let at = (r*heads+h)*tri+i*(i+1)/2
+                let go = (r*time+i)*w+h*GPT2_HEAD
+                let q = (r*time+i)*3*w+h*GPT2_HEAD
+                let dot_pdp: f64 = 0.0
+                for j in 0..(i+1) {
+                    let v = (r*time+j)*3*w+2*w+h*GPT2_HEAD
+                    dp[j] = dot(g,go,s,v,GPT2_HEAD)
+                    dot_pdp = dot_pdp+p[at+j].to_f64()*dp[j].to_f64()
+                    add_scaled(mut d,v,g,go,GPT2_HEAD,p[at+j])
+                }
+                let c = dot_pdp.to_f32()
+                for j in 0..(i+1) {
+                    let k = (r*time+j)*3*w+w+h*GPT2_HEAD
+                    let ds = p[at+j]*(dp[j]-c)*scale
+                    add_scaled(mut d,q,s,k,GPT2_HEAD,ds)
+                    add_scaled(mut d,k,s,q,GPT2_HEAD,ds)
+                }
+            }
+        }
+    }
+}
+
+priv fn gpt2_attention_rule(b: CustomBack) -> Vec<Tensor> {
+    let l = b.inputs[0].layout()
+    let out = Vec.new<Tensor>()
+    try {
+        let d = Tensor.zeros(l.shape())?
+        gpt2_attn_back(mut d.values_mut(),b.grad.values(),b.inputs[0].values(),b.saved[0].values(),l.dims[0],l.dims[1],l.dims[2]/(3*GPT2_HEAD))
+        out.push(d)
+    } catch { _ => () }
+    out
+}
+
+// qkv is [rows, time, 3*heads*64]. Returns the merged heads [rows, time, heads*64], checking the shape before it reads.
+priv fn gpt2_attention(mut t: GradTape, ps: ParamSet, qkv: Var, rows: u64, time: u64, heads: u64) -> Var fails { TapeError } {
+    tape_check(t,ps,qkv)?
+    let w = heads*GPT2_HEAD
+    let l = tape_operand(t,ps,qkv).layout()
+    if l.rank != 3 { fail TapeError.Tensor { error: TensorError.Rank { rank: l.rank } } }
+    let expected = [rows,time,3*w]
+    for i in 0..3 {
+        if l.dims[i] != expected[i] {
+            fail TapeError.Tensor { error: TensorError.Length { expected: expected[i], actual: l.dims[i] } }
+        }
+    }
+    let probs = tape_zeros([rows*heads*(time*(time+1)/2)])?
+    let y = tape_zeros([rows,time,w])?
+    gpt2_attn_forward(tape_operand(t,ps,qkv).values(),mut probs.values_mut(),mut y.values_mut(),rows,time,heads)
+    let saved = Vec.new<Tensor>()
+    if t.recording() { saved.push(move probs) }
+    t.custom(ps,[qkv],move y,move saved,Devices.cpu_only(),gpt2_attention_rule)?
+}
+
+// GELU of the tanh form, 0.5*z*(1+tanh(sqrt(2/pi)*(z+0.044715*z^3))), with the expression of the frozen forward, and
+// its slope kept for backward. The backward rule only multiplies by the slope, as the erf form of gpt_tape.blood.
+priv fn gpt2_gelu(mut t: GradTape, ps: ParamSet, x: Var) -> Var fails { TapeError } {
+    tape_check(t,ps,x)?
+    let y = tape_zeros(tape_operand(t,ps,x).layout().shape())?
+    let slope = if t.recording() { tape_zeros(tape_operand(t,ps,x).layout().shape())? } else { tape_zeros([0])? }
+    let s = tape_operand(t,ps,x).values()
+    let o = y.values_mut()
+    let d = slope.values_mut()
+    for i in 0..o.len() {
+        let z = s[i]
+        let th = std.f32.tanh(0.7978845608*(z+0.044715*z*z*z))
+        o[i] = 0.5*z*(1.0+th)
+        if t.recording() { d[i] = 0.5*(1.0+th)+0.5*z*(1.0-th*th)*0.7978845608*(1.0+0.134145*z*z) }
+    }
+    let saved = Vec.new<Tensor>()
+    saved.push(move slope)
+    t.custom(ps,[x],move y,move saved,Devices.cpu_only(),gpt_tape_gelu_rule)?
+}
+
+// A backbone tensor as a constant of the tape. The tape owns a copy, so the model is never changed by a graph.
+priv fn gpt2_const(mut t: GradTape, x: Tensor) -> Var { t.input(x.clone()) }
+
+priv fn gpt2_dense(mut t: GradTape, ps: ParamSet, x: Var, w: Tensor, b: Tensor) -> Var fails { TapeError } {
+    let y = t.matmul(ps,x,gpt2_const(mut t,w))?
+    t.add(ps,y,gpt2_const(mut t,b))?
+}
+
+// One block. When the set holds h<i>.qkv.lora_a [width, rank] and h<i>.qkv.lora_b [rank, 3*width], the update
+// (n1.a).b is added to the qkv projection: a low-rank adapter. With neither the block is the frozen one, with
+// only one of them UnknownParam. Their shapes are checked by the matrix products.
+priv fn gpt2_block(m: Gpt2Tape, mut t: GradTape, ps: ParamSet, i: u64, input: Var, heads: u64, rows: u64, time: u64) -> Var fails { TapeError } {
+    let x = input
+    let n1 = t.layer_norm(ps,x,gpt2_const(mut t,m.blocks[i].ln1_g),gpt2_const(mut t,m.blocks[i].ln1_b))?
+    let qkv = gpt2_dense(mut t,ps,n1,m.blocks[i].qkv_w,m.blocks[i].qkv_b)?
+    let la = ps.find("h${i}.qkv.lora_a")
+    let lb = ps.find("h${i}.qkv.lora_b")
+    if la.is_some() != lb.is_some() { fail TapeError.UnknownParam }
+    if la is .Some(a) {
+        if lb is .Some(b) {
+            let low = t.matmul(ps,n1,t.param(ps,a)?)?
+            qkv = t.add(ps,qkv,t.matmul(ps,low,t.param(ps,b)?)?)?
+        }
+    }
+    let merged = gpt2_attention(mut t,ps,qkv,rows,time,heads)?
+    x = t.add(ps,x,gpt2_dense(mut t,ps,merged,m.blocks[i].out_w,m.blocks[i].out_b)?)?
+    let n2 = t.layer_norm(ps,x,gpt2_const(mut t,m.blocks[i].ln2_g),gpt2_const(mut t,m.blocks[i].ln2_b))?
+    let hidden = gpt2_gelu(mut t,ps,gpt2_dense(mut t,ps,n2,m.blocks[i].up_w,m.blocks[i].up_b)?)?
+    t.add(ps,x,gpt2_dense(mut t,ps,hidden,m.blocks[i].down_w,m.blocks[i].down_b)?)?
+}
+
+// Logits [rows, time, vocab] for `ids` of rows*time tokens. A time of 0, beyond the position table, or ids
+// that do not fill whole rows are Length, an id of vocab or more BadIndex, both before anything is recorded.
+// A failed call leaves the tape as it was. Nothing in the model gets a gradient. The entries of `ps` do, when the
+// set holds the adapter entries of gpt2_block.
+fn Gpt2Tape.forward(m: Gpt2Tape, mut t: GradTape, ps: ParamSet, ids: [u64], time: u64) -> Var fails { TapeError } {
+    let n = t.len()
+    errdefer { gpt_tape_rewind(mut t,n) }
+    if time == 0 || time > m.positions() || ids.len() == 0 || ids.len()%time != 0 {
+        fail TapeError.Tensor { error: TensorError.Length { expected: time, actual: ids.len() } }
+    }
+    let w = m.config.width
+    let rows = ids.len()/time
+    let at = Vec.with_capacity<u64>(ids.len())
+    for r in 0..ids.len() { at.push(r%time) }
+    let extra = 8+20*m.blocks.len()
+    t.vals.reserve(extra)
+    t.slots.reserve(extra)
+    if t.recording() { t.ops.reserve(extra) }
+    let wte = gpt2_const(mut t,m.wte)
+    let first = t.embedding(ps,wte,ids)?
+    let pos = t.embedding(ps,gpt2_const(mut t,m.wpe),at)?
+    let x = t.reshape(ps,t.add(ps,first,pos)?,[rows,time,w])?
+    for i in 0..m.blocks.len() { x = gpt2_block(m,mut t,ps,i,x,w/GPT2_HEAD,rows,time)? }
+    let last = t.layer_norm(ps,x,gpt2_const(mut t,m.lnf_g),gpt2_const(mut t,m.lnf_b))?
+    t.matmul(ps,last,t.transpose(ps,wte,0,1)?)?
+}
+
+// Mean cross-entropy over all rows*time targets. The refusals of forward, then those of GradTape.cross_entropy.
+fn Gpt2Tape.loss(m: Gpt2Tape, mut t: GradTape, ps: ParamSet, ids: [u64], targets: [u64], time: u64) -> Var fails { TapeError } {
+    let n = t.len()
+    let logits = m.forward(mut t,ps,ids,time)?
+    errdefer { gpt_tape_rewind(mut t,n) }
+    gpt_tape_loss(mut t,ps,logits,targets)?
+}
+
+// backward of the tape, refused with NoTrainable when the set has no entry, so a graph with nothing to train
+// is not run silently. Entries of the set that the graph does not reach keep a zero gradient.
+fn gpt2_backward(t: GradTape, mut ps: ParamSet, loss: Var) fails { Gpt2TapeError } {
+    if ps.len() == 0 { fail Gpt2TapeError.NoTrainable }
+    try { t.backward(mut ps,loss)? } catch { e => fail Gpt2TapeError.Tape { error: e } }
+}
+
+// Optimizer.step, refused with NoTrainable when every entry is frozen or there is none. Nothing changes then.
+// A frozen entry keeps its value and moments and is left out of the clipping norm (Optimizer.freeze).
+fn gpt2_step(mut o: Optimizer, mut ps: ParamSet) -> f32 fails { Gpt2TapeError } {
+    let open = false
+    for i in 0..o.frozen.len() { if !o.frozen[i] { open = true } }
+    if !open { fail Gpt2TapeError.NoTrainable }
+    try { o.step(mut ps)? } catch { e => fail Gpt2TapeError.Optim { error: e } }
+}
