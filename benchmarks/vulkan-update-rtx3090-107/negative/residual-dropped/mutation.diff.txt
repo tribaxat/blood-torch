@@ -1,0 +1,13 @@
+diff --git a/vulkan/train_vk.blood b/vulkan/train_vk.blood
+index fb4f0b2..bc400c5 100644
+--- a/vulkan/train_vk.blood
++++ b/vulkan/train_vk.blood
+@@ -477,7 +477,7 @@ fn vk_project(ctx: VkContext, mut ks: VkGemmKernels, ones: VkBuffer, x: VkBuffer
+     let n = d.inputs
+     let m = d.outputs
+     if d.bias {
+-        vk_gemm(ctx,mut ks,ones,p,y,VkGemm { m: rows, n: m, k: 1, a_rs: 1, a_cs: 1, b_off: d.offset+m*n, b_rs: m, b_cs: 1, c_rs: m, c_cs: 1, beta: if add { 1.0 } else { 0.0 } })?
++        vk_gemm(ctx,mut ks,ones,p,y,VkGemm { m: rows, n: m, k: 1, a_rs: 1, a_cs: 1, b_off: d.offset+m*n, b_rs: m, b_cs: 1, c_rs: m, c_cs: 1, beta: 0.0 })?
+         vk_barrier(ctx)
+     }
+     vk_gemm(ctx,mut ks,x,p,y,VkGemm { m: rows, n: m, k: n, a_rs: n, a_cs: 1, b_off: d.offset, b_rs: 1, b_cs: n, c_rs: m, c_cs: 1, beta: if d.bias || add { 1.0 } else { 0.0 } })?

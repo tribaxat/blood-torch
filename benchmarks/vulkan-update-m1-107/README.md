@@ -62,7 +62,7 @@ Half the weight decay passed 2 × 64 at 0.55, 4 × 128 at 0.88 and 2 × 96 at 0.
 
 ## Limits
 
-- One MacBook Air and one driver version. Other Apple chips and MoltenVK are not tested. The update has not run on the RTX 3090.
+- One MacBook Air and one driver version. Other Apple chips and MoltenVK are not tested. The [RTX 3090](../vulkan-update-rtx3090-107/README.md) has its own record.
 - Each version ran once. A race such as the one without barriers can come out differently in another run, so the shapes that passed do not show that they are safe without them.
 - No time was measured. The worker and the trainer do not use the update yet, and nothing saves or restores its state.
 - The root library, the trainer and the workers were not built or tested on macOS. Only the modules that `vulkan/build.ps1` stages ran, as the reference.

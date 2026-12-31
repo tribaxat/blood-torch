@@ -1,0 +1,13 @@
+diff --git a/vulkan/train_vk.blood b/vulkan/train_vk.blood
+index fb4f0b2..cace345 100644
+--- a/vulkan/train_vk.blood
++++ b/vulkan/train_vk.blood
+@@ -515,7 +515,7 @@ fn vk_adamw(ctx: VkContext, tk: VkTrainKernels, p: VkBuffer, g: VkBuffer, m: VkB
+     needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+     let mcor: f32 = 1.0-std.f32.pow(0.9,step.to_f32())
+     let vcor: f32 = 1.0-std.f32.pow(0.95,step.to_f32())
+-    let keep: f32 = 1.0-rate*0.05
++    let keep: f32 = 1.0
+     vk_run(ctx,tk.adamw,[p,g,m,v,sq],[n,n,n,n,1],[n.to_u32(),rate.to_bits(),keep.to_bits(),mcor.to_bits(),vcor.to_bits()],n)?
+ }
+ 
