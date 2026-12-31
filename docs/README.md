@@ -50,6 +50,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Matched comparison](matched.md) | Compare a worker with PyTorch at equal quality |
 | [PyTorch comparison](pytorch-comparison.md) | Repeat CPU and CUDA workloads and read the [two v4 runs at 714ffee](../benchmarks/pytorch-comparison-v4-99/README.md) with the composed GPT split into task groups, the [two v3 runs at d5e579f](../benchmarks/pytorch-comparison-91-101/README.md) or the v0.5.0 baseline |
 | [Vulkan timing](vulkan.md#timing-protocol) | Time the Vulkan matrix product, alone or against PyTorch |
+| [BF16 matrix product timing](gemm-bench.md) | Time `cublasGemmEx` with BF16 against `cublasSgemm` at 1B shapes ([#135](https://github.com/tribaxat/blood-torch/issues/135)) |
 | [GPU comparison](../GPU.md) | Set up CUDA or repeat the v0.2 comparison |
 
 ## Project
