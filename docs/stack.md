@@ -9,6 +9,7 @@ Toolchain and layout checked against `1fa3927` on 29 December 2026. See the [roo
 | Root `*.blood` | CPU library, tensors, tape, model, optimizers, tokenizer and checkpoints. Tests are in `checks.blood`, `stories.blood` and `*_tests.blood`. | Package `bloodtorch` |
 | [cli](../cli/main.blood) | Command-line trainer | Package `btcli`, imports the root package |
 | [gpu](../gpu/main.blood) | CUDA graph, PTX generation, cuBLAS bindings and standalone trainer | Built from staged copies in `runs/gpu-build` |
+| [vulkan](vulkan.md) | Vulkan binding, SPIR-V generator and matrix product with its check. Not used by the trainer or workers yet. | Built from staged copies in `runs/vulkan-build` |
 | [runtime](../runtime/README.md) | JSON-lines training workers for CPU and CUDA | Built from staged copies in `runs/worker-cpu` and `runs/worker-cuda` |
 | [examples/one-step](../examples/one-step/main.blood) | Smallest library consumer | Built and run by `build.ps1` |
 | [examples/tensor](../examples/tensor/main.blood) | Tensor storage consumer | Built and run by `build.ps1` |
@@ -16,7 +17,7 @@ Toolchain and layout checked against `1fa3927` on 29 December 2026. See the [roo
 | `verify/` | Checks, benchmarks and optional PyTorch comparisons | PowerShell 7, with Python and C++ references |
 | [benchmarks](../benchmarks/v0.3.1/README.md) | Recorded measurements | Evidence, not generated output |
 
-The [workspace](../workspace.blood) members are the root, `cli`, `examples/one-step` and `examples/tensor`. A root build does not compile `gpu/` or `runtime/`.
+The [workspace](../workspace.blood) members are the root, `cli`, `examples/one-step` and `examples/tensor`. A root build does not compile `gpu/`, `vulkan/` or `runtime/`.
 
 On its first run, [build.ps1](../build.ps1) creates an ignored
 `runs/package.blood` if absent. Blood stops root source discovery at this
