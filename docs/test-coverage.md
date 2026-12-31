@@ -17,7 +17,7 @@ if ($LASTEXITCODE) { throw 'Workspace check failed' }
 .tools/bin/blood.exe test -k translation
 pwsh -NoProfile -File build.ps1
 pwsh -NoProfile -File runtime/build.ps1
-foreach ($test in 'cli','adapters','inspection','worker-boundaries','profile-replay','snapshot-writers') {
+foreach ($test in 'cli','adapters','inspection','worker-boundaries','worker_errors','profile-replay','snapshot-writers') {
     pwsh -NoProfile -File "verify/$test.ps1"
     if ($LASTEXITCODE) { throw "$test failed" }
 }
@@ -70,6 +70,7 @@ to the shared protocol only. Check device-specific implementations separately.
 | CLI main and files | `config`, `plan`, `train`, `train-v3`, `score`, `eval`, overwrite refusal and malformed checkpoints | config.ps1, memory.ps1, cli.ps1 |
 | Open, `plan`, `context` | Model defaults, budgets, refusal without replacing the job, frozen model restrictions | config.ps1, batches.ps1, memory.ps1, worker-boundaries.ps1 |
 | `step`, `save`, `restore` | Invalid offsets and windows, snapshot geometry, tokenizer match, profiling refusal and next loss and state | batches.ps1, snapshots.ps1, resume.ps1, profile-replay.ps1, vocabulary.ps1 |
+| Typed [worker errors](../runtime/README.md#errors) | Unknown `op`, `generate`, `score`, `save`, `step`, `fit` and `teacher` refusals: the reply names the error, the worker lives, and snapshots before and after match a control byte for byte. The open-time `open_failed` reply | worker_errors.ps1, snapshots.ps1, worker-boundaries.ps1 |
 | `begin`, `micro`, `cancel` in accumulate | Weighting, incomplete state, invalid masks and counts, retry against a clean two-chunk snapshot | accumulation.ps1, precision.ps1, worker-boundaries.ps1 |
 | `teacher`, `fit` | Rehearsal, batch geometry, long contexts and vocabulary compatibility | attention.ps1, batches.ps1, vocabulary.ps1 |
 | `stream`, `encode`, `score` | Byte boundaries, BPE, partial windows, bounded host streaming and cursor recovery | worker-boundaries.ps1, stream.ps1, vocabulary.ps1, batches.ps1 |
@@ -83,6 +84,7 @@ The local CPU worker checks and [resume.ps1](../verify/resume.ps1) use
 [worker-fixture.ps1](../verify/worker-fixture.ps1).
 A recoverable error must appear at the expected reply index. A fatal request
 runs last in its own session and must give the expected diagnostic and exit.
+A fatal opening request also gets one `open_failed` reply.
 A missing reply or failed process in a successful session fails the check.
 
 ## CUDA, packaging and tools

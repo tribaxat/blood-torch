@@ -37,11 +37,12 @@ See the [coverage map](../docs/test-coverage.md) for inputs, expectations and re
 | Rank-four, recall and translation readouts | `adapters.ps1` |
 | Reading, ablation, xray, quiz, projection and suffix index, including [moving averages](../runtime/README.md#batch-geometry) | `inspection.ps1` |
 | Worker errors, masked retries, generation, frozen models and their tokenizer | `worker-boundaries.ps1` |
+| Typed refusals that keep the worker and its state alive | `worker_errors.ps1` |
 | CPU profiling refusal and exact sampler replay | `profile-replay.ps1` |
 | Library and streamed [snapshot writers](../docs/snapshots.md#verification) | `snapshot-writers.ps1` |
 | Root scratch exclusion and invalid UTF-8 in an archive | `build-inputs.ps1` with Git and the pinned compiler, then `candidate.ps1` after commit |
 
-After changing `worker-fixture.ps1`, run all five worker checks above and
+After changing `worker-fixture.ps1`, run all five worker checks above, `worker_errors.ps1` and
 `resume.ps1`. Check `resume.ps1 -PassThru` as well because the baseline
 runner records its output.
 
