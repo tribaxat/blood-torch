@@ -22,7 +22,7 @@ CUDA checks compute capability before launching mixed products. The existing PTX
 
 ## Scaling, failure and restart
 
-Only FP16 permits a scale other than one. The worker default is 128. A fixed power of two in [1, 2³⁰] multiplies the classifier gradient before backward. The reported loss stays unscaled. Every microbatch gradient is unscaled and checked before accumulation, averaging, the global norm and clipping.
+Only FP16 permits a scale other than one. The worker default is 128. A fixed power of two in [1, 2³⁰] multiplies the classifier gradient before backward. The reported loss stays unscaled. In accumulation the scaled gradients of all microbatches add up in the gradient buffer, every packet checks the running sum for nonfinite values, and the commit unscales it once before averaging, the global norm and clipping. Powers of two make this equal to unscaling each microbatch, unless the scaled sum overflows FP32, which skips the update.
 
 On nonfinite loss, gradients or final norm, the graph suppresses every optimizer write. The worker returns `{"error":"nonfinite_update","skipped":true,"step":N}` with the previous step, rolls back random window selection, and drops any pending accumulation. It leaves weights, moments and EMA untouched. Direct callers receive `std.Malformed` with `trainer.skipped` set. Restart a partial accumulation with its first packet. An unmatched device dispatch count is a hard error.
 

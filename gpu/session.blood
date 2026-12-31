@@ -32,6 +32,11 @@ fn GpuTrainer.open_precision(g: GPT, p: [f32], opt: AdamW, rows: u64, context: u
     let _ = device_name()?
     let plan = Plan { precision, accumulating, targets: rows*context, commands: Vec.new<Command>() }
     let buffers = training_graph_at(mut plan,g,context)
+    let refusal = plan.gradient_error()
+    if !refusal.is_empty() {
+        std.sys.Stdio.eprintln(refusal)
+        fail std.Malformed { at: 0 }
+    }
     let d = prepare(plan)?
     let trainer = GpuTrainer { precision, products: plan.products, d, buffers, g, context, accumulating, targets: rows*context, step: opt.step }
     d.put(buffers.table,rotation_table(context))?

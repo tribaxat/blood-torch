@@ -35,6 +35,7 @@ See the [coverage map](../docs/test-coverage.md) for inputs, expectations and re
 | --- | --- |
 | Training arguments, file creation, evaluation and scoring | `cli.ps1` |
 | Rank-four, recall and translation readouts | `adapters.ps1` |
+| Accumulation into the single gradient buffer: plan bytes, eight micro-batches against one batch, refusal of an overwriting backward product | `accumulate_in_place.ps1`, which takes `-Gpu` and `-Before <previous cuda worker>` and needs the CUDA builds and the GPU alone |
 | Reading, ablation, xray, quiz, projection and suffix index, including [moving averages](../runtime/README.md#batch-geometry) | `inspection.ps1` |
 | Worker errors, masked retries, generation, frozen models and their tokenizer | `worker-boundaries.ps1` |
 | CPU profiling refusal and exact sampler replay | `profile-replay.ps1` |

@@ -213,6 +213,23 @@ test "FP32 plan matches aligned training arenas and rejects impossible sizes" {
     }
 }
 
+test "an accumulating CUDA plan adds the packet but no second gradient vector" {
+    for size in ["small","medium","large"] {
+        let g = model(size)?
+        let plain = memory_plan(g,16,128,8,false)?
+        let sum = plain.accumulating()
+        let n: u64 = 16*128
+        let packet = aligned_bytes(3*n+7)-aligned_bytes(2*n+5)
+        assert sum.gradient == plain.gradient && sum.gradient == plain.parameters
+        assert sum.workspace()-plain.workspace() == packet
+        // A second vector would cost at least one more gradient.
+        assert sum.workspace()-plain.workspace() < plain.parameters
+        assert sum.fits(true,sum.host_bytes(true),plain.workspace()+packet)
+        assert !sum.fits(true,sum.host_bytes(true),plain.workspace()+packet-1)
+        assert sum.cpu_gradients == plain.cpu_gradients+plain.parameters
+    }
+}
+
 test "explicit shapes preserve preset layout, initialization, logits and gradients" {
     let sizes = ["small","medium","large"]
     let shapes = ["2x64","4x128","6x192"]

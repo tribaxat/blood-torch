@@ -13,9 +13,10 @@ pwsh -NoProfile -File gpu/run.ps1 check medium
 pwsh -NoProfile -File gpu/run.ps1 check large
 pwsh -NoProfile -File gpu/run.ps1 check small 768 256
 pwsh -NoProfile -File gpu/run.ps1 check small 1024 512
+pwsh -NoProfile -File gpu/run.ps1 accumulate-plan small
 ```
 
-The last two cover learned memory. Use `check-batch 8x320 4 128` for a custom shape, row count and context. `gpu/build.ps1 -CheckOnly` type-checks without linking.
+The last two cover learned memory. `accumulate-plan` builds the accumulating graphs without a device and checks their plan, their added bytes and the refusal of an overwriting backward product ([accumulation](../docs/accumulation.md)). Use `check-batch 8x320 4 128` for a custom shape, row count and context. `gpu/build.ps1 -CheckOnly` type-checks without linking.
 
 ## Rules
 

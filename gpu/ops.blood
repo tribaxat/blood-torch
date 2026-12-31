@@ -23,7 +23,8 @@ fn dense(mut plan: Plan, x: u64, d: Dense, residual: u64) -> u64 {
 fn dense_back(mut plan: Plan, x: u64, d: Dense, dy: u64, dp: u64) -> u64 {
     let dx = plan.reserve(plan.targets*d.inputs)
     plan.project(d.bias,Matmul { a: dy, b: d.offset, c: dx, m: plan.targets, n: d.inputs, k: d.outputs })
-    plan.project(d.bias,Matmul { a: dy, b: x, c: dp+d.offset, m: d.outputs, n: d.inputs, k: plan.targets, ta: true })
+    // The accumulating graph adds to the running gradient sum instead of replacing it.
+    plan.project(d.bias,Matmul { a: dy, b: x, c: dp+d.offset, m: d.outputs, n: d.inputs, k: plan.targets, ta: true, add: plan.accumulating && !plan.overwrite_gradients })
     if d.bias {
         let op = Kernel {}
         let j = op.idx("rem.u32","%i",d.outputs)
@@ -158,21 +159,27 @@ fn times_in_place(mut plan: Plan, x: u64, y: u64, count: u64) {
     op.finish(mut plan,count)
 }
 
-// The optional graph keeps the sum on device across replays. The first
-// packet replaces the old sum. A positive reciprocal commits the update.
-fn accumulate_gradients(mut plan: Plan, count: u64, dp: u64, coeff: u64) {
-    let accum = plan.reserve(count)
+// The optional graph keeps the running sum in the gradient buffer itself.
+// The first packet clears it. Every backward kernel adds to it (see
+// Plan.gradient_error), so a later packet needs no second vector.
+fn clear_gradients(mut plan: Plan, count: u64, dp: u64, coeff: u64) {
+    if !plan.accumulating { plan.clear(dp,count); return }
     let op = Kernel {}
     let reset = op.read(coeff+5,"0")
-    let inv = op.read(coeff+6,"0")
-    let first = op.emit("p","setp.ne.f32","$reset, 0.0")
-    let old = op.read(accum,"%i")
-    let base = op.emit("f","selp.f32","0.0, $old, $first")
-    let partial = op.read(dp,"%i")
-    let sum = op.plus(base,partial)
-    op.store(accum,"%i",sum)
-    op.line("setp.eq.f32 %skip, $inv, 0.0")
+    op.line("setp.eq.f32 %skip, $reset, 0.0")
     op.line("@%skip ret")
+    let zero = op.emit("f","mov.f32","0.0")
+    op.store(dp,"%i",zero)
+    op.finish(mut plan,count)
+}
+
+// A positive reciprocal commits the update. Scaled FP16 sums are unscaled once here.
+fn average_gradients(mut plan: Plan, count: u64, dp: u64, coeff: u64) {
+    let op = Kernel {}
+    commit_only(mut op,coeff)
+    let inv = op.read(coeff+6,"0")
+    let sum = op.read(dp,"%i")
+    if plan.precision.fp16 { sum = op.emit("f","div.rn.f32","$sum, ${plan.precision.scale}.0") }
     let grad = op.mul(sum,inv)
     op.store(dp,"%i",grad)
     op.finish(mut plan,count)
@@ -185,7 +192,7 @@ fn commit_only(mut op: Kernel, coeff: u64) {
 }
 
 fn optimize(mut plan: Plan, count: u64, dp: u64, coeff: u64, norm: u64, loss: u64) -> (u64,u64) {
-    if plan.accumulating { accumulate_gradients(mut plan,count,dp,coeff) }
+    if plan.accumulating { average_gradients(mut plan,count,dp,coeff) }
     let m = plan.reserve(count)
     let v = plan.reserve(count)
     plan.clear(norm,1)
