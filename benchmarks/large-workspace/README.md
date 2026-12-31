@@ -14,13 +14,15 @@ The driver loaded a module with a 21,474,836,480-byte (20 GiB) `.global` workspa
 | Norm bound stated before the run | relative error at most 1e-4 |
 | Norm relative error against FP64 | 2.26e-6 (run 2), 2.07e-6 (run 1), sum of squares 4.5e-6 and 4.1e-6 |
 | Moments at 7 probed elements, the second moment spanning 2^32 elements | 0 relative error in FP32, limit 1e-6 |
-| Counterexamples | 23 GiB, a count of 1,342,177,281 and a count that does not fit the workspace are refused with a nonzero exit and no success line |
+| Counterexamples | Four are refused with exit 1, `std.Malformed` and no success line, kept in `run3/refused-N.txt`. Three are command-line caps in `gpu/main.blood`: 23 GiB (over the 22 GiB cap), a count of 1,342,177,281 (over the 1,342,177,280 cap) and 0 GiB. One is the check's own refusal of a count that does not fit the workspace (1 GiB, 1e9 elements). None comes from the driver or from the free-memory test in `prepare` (`gpu/plan.blood`), so this record does not exercise those. The driver's own limit was not reached because 20 GiB loaded. |
+| Small-model results | Unchanged by construction: against main the diff adds no kernel, norm or CPU code, only a `cuDriverGetVersion` binding and the `workspace` command. `run3/` records `build.ps1` passing and `gpu/run.ps1 check small` at this head (cpu_loss 5.559721, gpu_loss 5.5597215, max_grad_diff 3.87e-7). No earlier output of that check was kept, so bit-identity rests on the unchanged code, not on a comparison of outputs. |
 
-The norm error is 44 times below the bound, so the norm kernel is unchanged and the small-model results are untouched. The device norm differs by a few ulps of the sum between runs (84653.93, 84653.95, 84653.92) because the 1,024 warp sums are added atomically in no fixed order. The FP64 reference, 84654.30370484441, is the same in every run. The moments are exact because they come from the same FP32 gradient and the device norm.
+The norm error is 44 times below the bound for this one synthetic, positive, heavy-tailed gradient. The worst case of 1.2e-3 on other value patterns is not excluded. So the norm kernel is unchanged and the small-model results are untouched. The device norm differs by a few ulps of the sum between runs (84653.93, 84653.95, 84653.92) because the 1,024 warp sums are added atomically in no fixed order. The FP64 reference, 84654.30370484441, is the same in every run. The moments are exact because they come from the same FP32 gradient and the device norm.
 
 ## Files
 
 - `run2/` is the run of the committed `be76ce3`, from a clean checkout: `workspace.txt` (the program output), `planner-tests.txt` (the three planner tests, each executed once and passed) and `gpu.txt`.
+- `run3/` is a run of the review fixes: `workspace.txt` (norm error 2.21e-6), `gpu.txt`, `planner-tests.txt` (five planner tests), `refused-1.txt` to `refused-4.txt`, `small-check.txt` and `build-tail.txt`.
 - `run1/` is the first complete run of the same code before it was committed.
 - One earlier smoke run at 1 GiB and 60,000,000 elements passed its norm check but failed at the probe of the 2^32 crossing, which does not exist in a smaller workspace. The check computed `2^32 - v` without testing that the second moment spans 2^32. It now probes the crossing only then. The output of that run was not kept as a file.
 

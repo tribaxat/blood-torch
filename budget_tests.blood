@@ -45,3 +45,30 @@ test "device budget admits a plan at its exact size and refuses one byte less" {
     assert !over.cuda_supported && !g.batch_error(65,128,true).is_empty()
     assert !over.fits(true,std.u64.MAX,std.u64.MAX)
 }
+
+test "CUDA plans straddling 2^32 workspace bytes are admitted and refused against that budget" {
+    // 9 layers of width 1024 with 32,768 entries: 4 parameter copies and the logits grow with rows.
+    let g = GPT { layers: 1, width: 1024, vocab: 32768 }
+    let g = GPT { layers: 9, ..g }
+    let limit: u64 = 4294967296
+    let first = 0u64
+    for r in 1..65 {
+        if first == 0 && memory_plan(g,r,128,1,false)?.workspace() > limit { first = r }
+    }
+    assert first > 1
+    let below = memory_plan(g,first-1,128,1,false)?
+    let above = memory_plan(g,first,128,1,false)?
+    assert below.cuda_supported && above.cuda_supported
+    assert below.workspace() <= limit && above.workspace() > limit
+    // The device budget of exactly 2^32 bytes admits only the smaller plan.
+    assert below.fits(true,std.u64.MAX,limit) && !above.fits(true,std.u64.MAX,limit)
+    assert above.fits(true,std.u64.MAX,above.device_bytes()) && !above.fits(true,std.u64.MAX,above.device_bytes()-1)
+}
+
+test "plan accepts the largest attention scores the parameter cap allows" {
+    // Scores are capped at 2^32-1 elements, but at most 109 heads (width 3488) of 512 keys over 65,536 rows
+    // (3.66e9) fit in 150,000,000 parameters, so the cap is a guard that no plan reaches.
+    let g = GPT { layers: 1, width: 3488, vocab: 257 }
+    assert plans(g,128,512)
+    assert g.planning_error().is_empty() && !GPT { width: 3584, ..g }.planning_error().is_empty()
+}

@@ -20,7 +20,8 @@ try {
     Push-Location $root
     foreach ($name in 'plan accepts 2^32-65536 logit elements and refuses 2^32',
         'plan sizes workspaces above 2^32 bytes without wrapping',
-        'device budget admits a plan at its exact size') {
+        'device budget admits a plan at its exact size',
+        'CUDA plans straddling 2^32 workspace bytes','plan accepts the largest attention scores') {
         $one = & "$root/.tools/bin/blood.exe" test -k $name 2>&1 | Out-String
         $code = $LASTEXITCODE
         $text += $one
@@ -29,7 +30,7 @@ try {
     Pop-Location
 } finally { $env:Path, $env:BLOOD_CC, $env:LIB, $env:BLOOD_NO_VERDICT_CACHE = $old }
 Set-Content "$dir/planner-tests.txt" $text
-Write-Host 'planner tests: 3 executed, 3 passed'
+Write-Host 'planner tests: 5 executed, 5 passed'
 if (!$Gpu) { return }
 
 & pwsh -NoProfile -File "$root/gpu/build.ps1"
@@ -52,8 +53,12 @@ $probes = ([regex]::Matches($out,'moment_relative_error=0')).Count
 if ($probes -lt 4) { throw 'Missing moment probes' }
 
 # Counterexamples: each is refused with a nonzero exit and no success line.
+$n = 0
 foreach ($case in @(@(23,1280000000), @(20,1342177281), @(1,1000000000), @(0,10))) {
+    $n++
     $refused = & pwsh -NoProfile -File "$root/gpu/run.ps1" workspace $case[0] $case[1] 2>&1 | Out-String
-    if (!$LASTEXITCODE -or $refused -match 'workspace_ok') { throw "Accepted workspace $($case -join ' ')" }
+    $refusedCode = $LASTEXITCODE
+    Set-Content "$dir/refused-$n.txt" "args=$($case -join ' ') exit=$refusedCode`n$refused"
+    if (!$refusedCode -or $refused -match 'workspace_ok') { throw "Accepted workspace $($case -join ' ')" }
 }
 Write-Host 'large workspace ok'
