@@ -8,6 +8,7 @@ Owner: tribaxat. The 29 December 2026 update builds on `1fa3927`. The owner chos
 | --- | --- |
 | [AGENTS.md](../AGENTS.md) | Shared commands, limits and traps |
 | [gpu](../gpu/AGENTS.md) | CUDA has its own build, reference checks and hardware needs |
+| [vulkan](../vulkan/AGENTS.md) | Vulkan has its own build, SPIR-V generator and hardware needs |
 | [runtime](../runtime/AGENTS.md) | Two backends share one protocol and its replay guarantees |
 | [verify](../verify/AGENTS.md) | Many scripts with different hardware needs and CI coverage |
 | [benchmarks](../benchmarks/AGENTS.md) | Recorded evidence must not be rewritten |
@@ -24,7 +25,7 @@ Codex finds them there. Claude Code only lists project skills in `.claude/skills
 | --- | --- |
 | [$bloodtorch-setup-review](../.agents/skills/bloodtorch-setup-review/SKILL.md) | Independent checks of instructions, layout and verification policy against the approved baseline |
 | [$bloodtorch-code-review](../.agents/skills/bloodtorch-code-review/SKILL.md) | Independent checks of code, builds and tests against expected behavior and a counterexample |
-| [$bloodtorch-docs](../.agents/skills/bloodtorch-docs/SKILL.md) | Every change, including the reason when the existing documentation remains accurate |
+| [$bloodtorch-docs](../.agents/skills/bloodtorch-docs/SKILL.md) | Every change, page by page from the main README and changelog to the guides, including the reason when a page remains accurate |
 
 Use both reviews for overlapping changes. Record the location, impact and evidence for each finding. The implementer fixes issues and reruns affected checks. No client-specific instruction file, hooks, agent evaluations, CI changes or new dependencies are part of the 29 December update.
 
@@ -34,6 +35,7 @@ Use both reviews for overlapping changes. Record the location, impact and eviden
 2. In the [compiler environment](stack.md#commands), disable the verdict cache and run `.tools\bin\blood.exe test --list` and `.tools\bin\blood.exe test -k translation`. Check the names and the number executed. Run `build.ps1`, the matching [verification scripts](../verify/AGENTS.md) and `verify/candidate.ps1` on committed HEAD.
 3. On 29 December 2026, Codex CLI 0.180.0 listed the three skills and included the root guide once in `codex debug prompt-input` from the checkout root, `examples/gpt`, `runtime/cpu`, `gpu`, `verify` and `benchmarks`. Each nested check included its scoped guide. Check locally after client upgrades. Keep the full prompt private. Automatic selection and other clients remain unverified.
 4. On 30 December 2026, a new session of Claude Code 2.1.358 listed the three skills from the checkout root, `runtime`, `gpu` and `verify`. Each session loaded the root guide, and those started in a subdirectory also loaded its scoped guide. Started by name, `bloodtorch-docs` opened the shared file completely. Codex CLI 0.180.0 still listed each skill once from the root and `runtime`. To repeat the check, read `skills` in the first line of `claude -p "ok" --output-format stream-json --verbose`.
+5. On 31 December 2026 `bloodtorch-docs` got a new description and a page table, after a pull request reached review without a word about its new backend in the main README. In single trials with Claude Code 2.1.150 it was selected for three of four requests about the README, changelog or docs and for neither of two unrelated questions. A request to update documents after a changed limit was missed once and selected once. Codex CLI 0.180.0 listed all skills there by name only, without descriptions, so in Codex the line in the root guide has to lead to it.
 
 ## Setup checks, 29 December 2026
 
