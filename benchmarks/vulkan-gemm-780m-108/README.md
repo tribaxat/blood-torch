@@ -43,6 +43,7 @@ All 32 products are in [summary.csv](summary.csv). The slowest of the three runs
 
 ## Limits
 
+- **Superseded timing.** Later trials on this laptop showed two faults in this protocol, described in the [PyTorch comparison](../vulkan-torch-780m-108/README.md#method). The GPU had not yet reached full speed during the shorter products, probably because it lowers its clock when idle, which made them slower, and the buffers were not filled, which made products up to 14 percent faster. Use the times there. The results of `check` are not affected.
 - One laptop, one driver, on mains only. Speed on battery or in another power mode was not measured. A firmware power mode of the laptop, if set, is not visible in these files.
 - The CPU matrix product was not timed, so this says nothing about Vulkan against the CPU on this machine.
 - The program times one more round first, discards it and prints only the median, so the single round times are not recorded.
@@ -61,4 +62,4 @@ pwsh -NoProfile -File vulkan/build.ps1
 pwsh -NoProfile -File verify/vulkan-benchmark.ps1
 ```
 
-The script does not record memory or power. Note the memory size, the power mode in Windows Settings and whether the laptop runs on battery or mains.
+At `e6d241d` the script does not record memory or power, so note the memory size, the power mode in Windows Settings and whether the laptop runs on battery or mains. From `31103dd` on it records them and uses the newer timing protocol.

@@ -13,7 +13,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Parameters](parameters.md) | Name, find and share trainable tensors (0.5.0) |
 | [Layers](layers.md) | Build a model from layers and compute its loss (0.5.0) |
 | [CUDA tensors](cuda-tensors.md) | Keep tensors on the GPU and run backward there (0.5.0) |
-| [Vulkan backend](vulkan.md) | Check the Vulkan matrix product that is to bring GPU training to AMD, Intel and Apple ([#107](https://github.com/tribaxat/blood-torch/issues/107)) |
+| [Vulkan backend](vulkan.md) | Check or time the Vulkan matrix product that is to bring GPU training to AMD, Intel and Apple ([#107](https://github.com/tribaxat/blood-torch/issues/107)) |
 | [Composable GPT](composable-gpt.md) | Build the GPT from public layers or compare it with the specialized trainer (0.5.0) |
 | [Classifier](classifier.md) | Train, save and reload a non-GPT model from its own package (0.5.0) |
 | [Compatibility matrix](compatibility.md) | Check which operators, dtypes and devices the v0.5 tensor API supports, its numerical limits and what it refuses (0.5.0) |
@@ -49,6 +49,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Ladder](ladder.md) | Repeat the 32M, 64M and 125M-class runs |
 | [Matched comparison](matched.md) | Compare a worker with PyTorch at equal quality |
 | [PyTorch comparison](pytorch-comparison.md) | Repeat CPU and CUDA workloads and read the [two v4 runs at 714ffee](../benchmarks/pytorch-comparison-v4-99/README.md) with the composed GPT split into task groups, the [two v3 runs at d5e579f](../benchmarks/pytorch-comparison-91-101/README.md) or the v0.5.0 baseline |
+| [Vulkan timing](vulkan.md#timing-protocol) | Time the Vulkan matrix product, alone or against PyTorch |
 | [GPU comparison](../GPU.md) | Set up CUDA or repeat the v0.2 comparison |
 
 ## Project

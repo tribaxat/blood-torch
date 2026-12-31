@@ -28,7 +28,7 @@ All 32 rows are in [results.csv](results.csv), with the raw output of [Vulkan](r
 
 ## Repeat
 
-At `07d478b` or later, on an idle machine with the CUDA 13 toolkit in `.tools/cu13` or `BLOODTORCH_CUDA`:
+At `07d478b`, on an idle machine with the CUDA 13 toolkit in `.tools/cu13` or `BLOODTORCH_CUDA`. From `31103dd` on, the script times the Vulkan side with [another protocol](../../docs/vulkan.md#timing-protocol), so its times are not comparable with this record.
 
 ```powershell
 pwsh -NoProfile -File verify/vulkan-benchmark.ps1

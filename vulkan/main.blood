@@ -50,6 +50,7 @@ fn vk_check_cases() -> Vec<VkCase> {
     v.push(vk_plain("100x1x300",100,1,300))
     v.push(vk_plain("1x100x5",1,100,5))
     v.push(vk_plain("257x257x257",257,257,257))
+    v.push(vk_plain("1024x1024x1024",1024,1024,1024))
     v.push(VkCase { name: "65x65x17 both transposed", g: VkGemm { m: 65, n: 65, k: 17, a_rs: 1, a_cs: 65, b_rs: 1, b_cs: 17, c_rs: 65, c_cs: 1 } })
     v.push(VkCase { name: "40x30x20 C transposed, offsets", g: VkGemm { m: 40, n: 30, k: 20, a_off: 7, a_rs: 20, a_cs: 1, b_off: 3, b_rs: 30, b_cs: 1, c_off: 5, c_rs: 1, c_cs: 40 } })
     v.push(vk_plain("k 0 with beta 0",8,8,0))
@@ -125,8 +126,8 @@ priv fn vk_reps(g: VkGemm) -> u64 {
 }
 
 // 5 rounds of vk_reps back-to-back products as (GPU, wall) pairs in ns per product: GPU timestamps, and the wall
-// time to record, submit and wait. Rounds of the first 0.5 s are discarded: a laptop GPU lowers its clock when
-// idle and takes about 0.2 s of work to raise it. One submission holds at most 256 products. The buffers hold
+// time to record, submit and wait. Rounds of the first 0.5 s are discarded: after idle time a Radeon 780M needed
+// about 0.2 s of work to reach full speed. One submission holds at most 256 products. The buffers hold
 // the values of the check: on a Radeon 780M, products of unfilled buffers were up to 14 percent faster.
 fn vk_bench_one(ctx: VkContext, mut ks: VkGemmKernels, c: VkCase) -> Vec<(f64, f64)> needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
     let g = c.g

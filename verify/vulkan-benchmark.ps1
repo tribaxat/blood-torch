@@ -5,7 +5,7 @@
 # output, metadata and a joined table to a new folder in runs/ and makes no claim itself. The protocol is in
 # docs/vulkan.md#timing-protocol. Vulkan and PyTorch are compared by the wall clock. cuBLAS keeps its own
 # protocol: CUDA events over 20 products, one discarded round, plain row-major layouts and buffers that are not
-# filled, which can make it faster. It is compared with the GPU time of Vulkan, by shape and not by layout.
+# filled, which can make it faster, so no ratio to Vulkan is computed. Vulkan runs first and PyTorch last.
 param(
     [string]$Cuda = $(if ($env:BLOODTORCH_CUDA) { $env:BLOODTORCH_CUDA } else { "$PSScriptRoot\..\.tools\cu13" }),
     [string]$TorchPython = "$PSScriptRoot\..\.tools\torch-rocm\Scripts\python.exe"
@@ -47,7 +47,7 @@ if (!$meta.vulkan_device) { throw "No Vulkan device: $($vk -join ' ')" }
 $rows = foreach ($line in $vk | Where-Object { $_ -like 'bench,*' }) {
     $f = $line -split ','
     [pscustomobject][ordered]@{ case = $f[1]; shape = $f[2]; vulkan_ns = [double]$f[3]; vulkan_gflops = [math]::Round([double]$f[4],1); vulkan_wall_ns = [double]$f[5]
-        cublas_ns = ''; cublas_gflops = ''; vulkan_over_cublas = ''; torch_wall_ns = ''; torch_gflops = ''; vulkan_over_torch = '' }
+        cublas_ns = ''; cublas_gflops = ''; torch_wall_ns = ''; torch_gflops = ''; vulkan_over_torch = '' }
 }
 if (!$rows) { throw 'No Vulkan timings' }
 $cudaRoot = Resolve-Path -LiteralPath $Cuda -ErrorAction SilentlyContinue
@@ -81,26 +81,27 @@ if ($cudaRoot) {
         if (!$byShape.ContainsKey($r.shape)) { throw "No cuBLAS timing for $($r.shape)" }
         $f = $byShape[$r.shape]
         $r.cublas_ns = [double]$f[2]; $r.cublas_gflops = [math]::Round([double]$f[3],1)
-        $r.vulkan_over_cublas = [math]::Round($r.vulkan_ns/[double]$f[2],2)
     }
 }
-if (Test-Path -LiteralPath $TorchPython) {
-    $tb = @(& $TorchPython "$PSScriptRoot/vulkan-torch.py")
-    if ($LASTEXITCODE) { throw "PyTorch bench exited with $LASTEXITCODE" }
-    $tb | Set-Content "$dir/raw-torch.txt"
-    $meta.torch = [ordered]@{}
-    foreach ($line in $tb | Where-Object { $_ -like 'env,*' }) { $f = $line -split ',',3; $meta.torch[$f[1]] = $f[2] }
-    $byCase = @{}
-    foreach ($line in $tb | Where-Object { $_ -like 'torch,*' }) { $f = $line -split ','; $byCase["$($f[1]),$($f[2])"] = $f }
-    if ($byCase.Count -ne @($rows).Count) { throw 'The PyTorch cases differ from vk_bench_cases' }
-    foreach ($r in $rows) {
-        $f = $byCase["$($r.case),$($r.shape)"]
-        if (!$f) { throw "No PyTorch timing for $($r.case)" }
-        $r.torch_wall_ns = [double]$f[3]; $r.torch_gflops = [double]$f[4]
-        $r.vulkan_over_torch = [math]::Round($r.vulkan_wall_ns/[double]$f[3],2)
+# The Vulkan results and the PyTorch output are kept when a PyTorch product misses the bound.
+try {
+    if ($PSBoundParameters.ContainsKey('TorchPython') -or (Test-Path -LiteralPath $TorchPython)) {
+        $tb = @(& $TorchPython "$PSScriptRoot/vulkan-torch.py" | Tee-Object "$dir/raw-torch.txt")
+        $meta.torch = [ordered]@{}
+        foreach ($line in $tb | Where-Object { $_ -like 'env,*' }) { $f = $line -split ',',3; $meta.torch[$f[1]] = $f[2] }
+        $byCase = @{}
+        foreach ($line in $tb | Where-Object { $_ -like 'torch,*' }) { $f = $line -split ','; $byCase["$($f[1]),$($f[2])"] = $f }
+        if ($byCase.Count -ne @($rows).Count) { throw 'The PyTorch cases differ from vk_bench_cases' }
+        foreach ($r in $rows) {
+            $f = $byCase["$($r.case),$($r.shape)"]
+            if (!$f) { throw "No PyTorch timing for $($r.case)" }
+            $r.torch_wall_ns = [double]$f[3]; $r.torch_gflops = [double]$f[4]
+            $r.vulkan_over_torch = [math]::Round($r.vulkan_wall_ns/[double]$f[3],2)
+        }
     }
+} finally {
+    $meta.finished_utc = [datetime]::UtcNow.ToString('o')
+    $rows | Export-Csv "$dir/results.csv" -NoTypeInformation
+    [ordered]@{ meta = $meta; rows = $rows } | ConvertTo-Json -Depth 5 | Set-Content "$dir/results.json"
 }
-$meta.finished_utc = [datetime]::UtcNow.ToString('o')
-$rows | Export-Csv "$dir/results.csv" -NoTypeInformation
-[ordered]@{ meta = $meta; rows = $rows } | ConvertTo-Json -Depth 5 | Set-Content "$dir/results.json"
-$rows | Format-Table case,shape,vulkan_ns,cublas_ns,vulkan_over_cublas,vulkan_wall_ns,torch_wall_ns,vulkan_over_torch -AutoSize | Out-String -Width 200 | Write-Host
+$rows | Format-Table case,shape,vulkan_ns,cublas_ns,vulkan_wall_ns,torch_wall_ns,vulkan_over_torch -AutoSize | Out-String -Width 200 | Write-Host
