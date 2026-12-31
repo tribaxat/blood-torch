@@ -546,6 +546,11 @@ test "the named model limits are exactly where configurations stop being accepte
     let g = model("1x32")?
     assert g.config_error(MAX_CONTEXT,false).is_empty()
     assert !g.config_error(MAX_CONTEXT+32,false).is_empty()
+    // The memory planner uses the same constant, not its own copy.
+    assert memory_plan(g,1,MAX_CONTEXT,1,false)?.context == MAX_CONTEXT
+    let refused = try { let _ = memory_plan(g,1,MAX_CONTEXT+32,1,false)?; false }
+        catch { std.Malformed { .. } => true }
+    assert refused
     assert GPT { vocab: MAX_VOCAB, ..g }.shape_error().is_empty()
     assert !GPT { vocab: MAX_VOCAB+1, ..g }.shape_error().is_empty()
     // At width 1024 eleven layers fit under the parameter cap and twelve do not.

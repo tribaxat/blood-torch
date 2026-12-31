@@ -34,7 +34,6 @@ try {
     foreach ($path in 'package.blood','gpu/package.blood') {
         if (!(Select-String -Path "$source/$path" -SimpleMatch 'version: "0.6.2"')) { throw "Unexpected version $path" }
     }
-    if (!(Select-String -Path "$source/runtime/worker.blood" -SimpleMatch 'WORKER_VERSION: str = "0.6.2"')) { throw 'Unexpected worker version' }
     foreach ($file in Get-ChildItem $source -Filter '*.md' -File -Recurse) {
         foreach ($match in [regex]::Matches([IO.File]::ReadAllText($file.FullName),'\]\(([^)#]+)(?:#[^)]*)?\)')) {
             $target=$match.Groups[1].Value

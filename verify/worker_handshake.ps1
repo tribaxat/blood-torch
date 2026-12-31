@@ -25,6 +25,7 @@ function Read-Constant([string]$Path, [string]$Name) {
     if (!$m.Success) { throw "No constant $Name in $Path" }
     [uint64]$m.Groups[1].Value
 }
+function Read-Snapshot { $m = [regex]::Match([IO.File]::ReadAllText("$root/runtime/worker.blood"), "(?m)^const MAX_SNAPSHOT\s*:\s*u64\s*=\s*(\d+)\+8\*MAX_MERGES\s*$"); if (!$m.Success) { throw "No MAX_SNAPSHOT" }; [uint64]$m.Groups[1].Value }
 # The rule in runtime/README.md: a worker without these fields is older. Ignore the reply otherwise.
 function Test-Handshake($Reply) { $null -ne $Reply.worker_version -and $null -ne $Reply.protocol -and $null -ne $Reply.limits }
 
@@ -65,7 +66,7 @@ try {
         max_context = Read-Constant 'gpt.blood' 'MAX_CONTEXT'
         max_vocab = $maxVocab
         snapshot_budget = Read-Constant 'runtime/worker.blood' 'DEFAULT_SNAPSHOT_BUDGET'
-        snapshot_max = 2400000068+8*$maxMerges
+        snapshot_max = (Read-Snapshot)+8*$maxMerges
     }
     if (($reply.limits.PSObject.Properties.Name -join ',') -ne ($expected.Keys -join ',')) { throw 'Unexpected limit names' }
     foreach ($name in $expected.Keys) {

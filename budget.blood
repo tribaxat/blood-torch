@@ -68,7 +68,7 @@ fn memory_plan(g: GPT, rows: u64, context: u64, workers: u64, teacher: bool) -> 
 }
 
 fn attention_plan(g: GPT, rows: u64, context: u64, workers: u64, teacher: bool, tiled: bool) -> MemoryPlan fails { std.Malformed } {
-    if !g.planning_error().is_empty() || rows == 0 || rows > 65536 || context == 0 || context > 4096 ||
+    if !g.planning_error().is_empty() || rows == 0 || rows > 65536 || context == 0 || context > MAX_CONTEXT ||
         workers == 0 || workers > 8 || rows > 65536/context { fail std.Malformed { at: 0 } }
     let n = rows*context
     let w = g.width

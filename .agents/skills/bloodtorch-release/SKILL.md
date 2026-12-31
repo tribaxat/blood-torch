@@ -17,7 +17,7 @@ Follow the [work branch skill](../bloodtorch-work-branch/SKILL.md). One commit c
 
 | File | Change |
 | --- | --- |
-| `package.blood`, `gpu/package.blood`, `vulkan/package.blood`, `WORKER_VERSION` in `runtime/worker.blood` | Version. The candidate check compares all but `vulkan/package.blood` |
+| `package.blood`, `gpu/package.blood`, `vulkan/package.blood`, `WORKER_VERSION` in `runtime/worker.blood` | Version. The candidate check compares only the first two. `verify/worker_handshake.ps1` checks the worker one |
 | [verify/candidate.ps1](../../../verify/candidate.ps1) | Expected version |
 | [CHANGELOG.md](../../../CHANGELOG.md) | Unreleased becomes the version with its compare link and date |
 | `docs/release-<version>.md` | New notes, laid out like [v0.6.2](../../../docs/release-0.6.2.md) |
