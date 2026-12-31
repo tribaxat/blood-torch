@@ -57,7 +57,7 @@ Two variants change the inputs rather than the code:
 
 ## Limits
 
-- One device. The update did not run on the RTX 3090 or the M1.
+- One device. The update ran on the [RTX 3090](../vulkan-update-rtx3090-107/README.md) later and has not run on the M1.
 - No time was measured. The worker and the trainer do not use the update yet, and nothing saves or restores its state.
 - The update needs rotary positions, no auxiliary memory, a vocabulary of at most 1,024 and rows that fill whole sequences.
 - No SPIR-V validator was run, because none is installed on this laptop.

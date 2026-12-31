@@ -49,11 +49,11 @@ Each folder in [negative](negative) holds a change to one file as `mutation.diff
 | Layer norm refusing buffers of exact size | `check` stops with `VkError` at the first case |
 | Tree without barriers between its steps | None |
 
-The last change passed all cases. Its 64 threads probably run as one wave on this GPU, so no thread reads a partial sum before it is written. The barriers are needed on GPUs that run 32 threads together, such as the RTX 3090 and the M1. There it is not yet tested.
+The last change passed all cases. Its 64 threads probably run as one wave on this GPU, so no thread reads a partial sum before it is written. The barriers are needed on GPUs that run 32 threads together, such as the RTX 3090 and the M1. On the RTX 3090 the change later [failed](../vulkan-update-rtx3090-107/README.md#barriers). On the M1 it is not tested.
 
 ## Limits
 
-- One device. Neither kernel ran on the RTX 3090 or the M1.
+- One device. The [RTX 3090](../vulkan-update-rtx3090-107/README.md) was checked later, the M1 was not.
 - No time was measured. The worker and trainer do not use the kernels yet.
 - No SPIR-V validator was run, because none is installed on this laptop.
 

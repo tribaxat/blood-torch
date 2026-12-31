@@ -1,0 +1,1 @@
+device NVIDIA GeForce RTX 3090 vendor 4318 api 1.4.357 shared 49152 timestamp_ns 1.0 driver NVIDIA 621.14

@@ -1,0 +1,12 @@
+diff --git a/vulkan/norm_vk.blood b/vulkan/norm_vk.blood
+index c37c23e..caabfaf 100644
+--- a/vulkan/norm_vk.blood
++++ b/vulkan/norm_vk.blood
+@@ -58,7 +58,6 @@ fn vk_tree_sum(mut s: Spv, sh: u32, tid: u32) -> u32 {
+         s.store(at,s.fadd(s.load(f,at),s.load(f,s.chain(pw,sh,[s.iadd(tid,s.cu(h))]))))
+         s.branch(next)
+         s.label(next)
+-        s.barrier()
+         h = h/2
+     }
+     let total = s.load(f,s.chain(pw,sh,[s.cu(0)]))

@@ -1,0 +1,13 @@
+diff --git a/vulkan/train_vk.blood b/vulkan/train_vk.blood
+index fb4f0b2..fa1dfd7 100644
+--- a/vulkan/train_vk.blood
++++ b/vulkan/train_vk.blood
+@@ -359,7 +359,7 @@ fn vk_xent_spirv() -> Vec<u32> {
+     let at2 = s.iadd(start,c.j)
+     let p = s.fdiv(vk_get(mut s,x,at2),total)
+     let hit = s.ieq(c.j,target)
+-    let g = s.select(f,hit,s.fsub(p,s.cf(1.0)),p)
++    let g = p
+     vk_put(mut s,x,at2,s.fdiv(g,k.push[2]))
+     vk_loop_end(mut s,c,one)
+     vk_end_if(mut s,out)
