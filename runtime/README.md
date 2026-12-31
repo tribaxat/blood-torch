@@ -56,6 +56,12 @@ The opening object requires an array of UTF-8 strings named `docs`. For inferenc
 
 Check [worker.blood](worker.blood) for field names. A rejected context change or live restore returns an error without replacing the active job. Other invalid requests and failed writes can terminate the worker. A controller must reject incomplete replies and failed exits. The protocol contains private model data and is intended for a local pipe, never a public endpoint.
 
+### Opening reply fields
+
+The opening reply keeps its original fields in their original order and appends four more, so a client that ignores unknown fields runs unchanged. `worker_version` is the package version as a string. `protocol` is an integer, 1 here. It rises only when a request changes meaning, never for added reply fields. `limits` holds `max_params`, `max_context` and `max_vocab`, the same constants that the planner and the open path enforce, `snapshot_budget`, the byte limit this session applies to snapshot files (the request's `snapshot_budget_bytes`, capped), and `snapshot_max`, that cap. `device_info` is `{"kind":"cpu"}` on the CPU worker. On the CUDA worker it also holds the device `name` and its `total_bytes` and `free_bytes`, as the driver reports them when the reply is written, after the job is open. `device` is unchanged.
+
+A worker that lacks `worker_version`, `protocol` or `limits` is older. A host detects that by their absence and must not assume any limit then. A request beyond a reported limit is refused as before. The reported limits are not a list of accepted requests: memory budgets and `rows` can still refuse a request within them. Run [worker_handshake.ps1](../verify/worker_handshake.ps1), with `-Gpu` after the CUDA build, to check names, order, source constants and refusals.
+
 ## Batch geometry
 
 For effective batches larger than the worker capacity, see [gradient accumulation](../docs/accumulation.md). For bounded shuffling, tail masks and cursor recovery, use the [PowerShell streaming host](../docs/stream.md).

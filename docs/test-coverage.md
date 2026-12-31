@@ -69,6 +69,7 @@ to the shared protocol only. Check device-specific implementations separately.
 | --- | --- | --- |
 | CLI main and files | `config`, `plan`, `train`, `train-v3`, `score`, `eval`, overwrite refusal and malformed checkpoints | config.ps1, memory.ps1, cli.ps1 |
 | Open, `plan`, `context` | Model defaults, budgets, refusal without replacing the job, frozen model restrictions | config.ps1, batches.ps1, memory.ps1, worker-boundaries.ps1 |
+| Opening reply fields | Order and values of the old fields, version, protocol, limits against source constants, refusals beyond a limit, CUDA device name and memory | worker_handshake.ps1, training_tests |
 | `step`, `save`, `restore` | Invalid offsets and windows, snapshot geometry, tokenizer match, profiling refusal and next loss and state | batches.ps1, snapshots.ps1, resume.ps1, profile-replay.ps1, vocabulary.ps1 |
 | `begin`, `micro`, `cancel` in accumulate | Weighting, incomplete state, invalid masks and counts, retry against a clean two-chunk snapshot | accumulation.ps1, precision.ps1, worker-boundaries.ps1 |
 | `teacher`, `fit` | Rehearsal, batch geometry, long contexts and vocabulary compatibility | attention.ps1, batches.ps1, vocabulary.ps1 |

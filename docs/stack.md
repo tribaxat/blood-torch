@@ -34,7 +34,7 @@ validates the committed bytes and names a file with invalid encoding.
 - Windows x64, PowerShell 7.4 or later for most of `verify/`, Visual Studio 2022 C++ tools and a Windows SDK.
 - Blood 0.0.25 and LLVM-MinGW 20261215, pinned by SHA-256 in [bootstrap.ps1](../bootstrap.ps1) and installed into the ignored `.tools/`. The [Vulkan check on macOS](vulkan.md#macos) has its own setup.
 - CUDA 13 with cuBLAS for GPU work, found through `BLOODTORCH_CUDA` or `.tools/cu13`. See the [GPU setup](../GPU.md#gpu-setup).
-- The package version is 0.6.2 in `package.blood` and `gpu/package.blood`, checked by `verify/candidate.ps1`, and in `vulkan/package.blood`. See the [v0.6.2 release notes](release-0.6.2.md).
+- The package version is 0.6.2 in `package.blood` and `gpu/package.blood`, checked by `verify/candidate.ps1`, in `vulkan/package.blood` and as `WORKER_VERSION` in `runtime/worker.blood` (also checked there). See the [v0.6.2 release notes](release-0.6.2.md).
 
 ## Commands
 
