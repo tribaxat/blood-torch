@@ -7,7 +7,7 @@ namespace bloodtorch
 
 @derive(Copy, Eq, Show)
 enum VkError {
-    // No vulkan-1.dll, or a loader without vkEnumerateInstanceVersion (before Vulkan 1.1).
+    // No vulkan-1.dll, or a loader older than Vulkan 1.2.
     Unavailable,
     // The loader works but reports no device with a compute queue and Vulkan 1.2.
     NoDevice,
@@ -37,6 +37,7 @@ extern service Vk {
     fn queue_families(dev: u64, @ptr mut n: [u32], out: u64) = "vkGetPhysicalDeviceQueueFamilyProperties"
     fn memory_properties(dev: u64, out: u64) = "vkGetPhysicalDeviceMemoryProperties"
     fn properties(dev: u64, out: u64) = "vkGetPhysicalDeviceProperties"
+    fn properties2(dev: u64, out: u64) = "vkGetPhysicalDeviceProperties2"
     fn create_device(dev: u64, info: u64, alloc: u64, @ptr mut out: [u64]) -> i32 = "vkCreateDevice"
     fn destroy_device(dev: u64, alloc: u64) = "vkDestroyDevice"
     fn queue(dev: u64, family: u32, index: u32, @ptr mut out: [u64]) = "vkGetDeviceQueue"
@@ -104,6 +105,14 @@ fn vk_w64(base: u64, at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from
 fn vk_r32(base: u64, at: u64) -> u32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u32>(base+at).read() }
 fn vk_r64(base: u64, at: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(base+at).read() }
 
+// The zero-terminated text at p, at most 256 bytes as in every Vulkan name field.
+priv fn vk_text(p: u64) -> str needs { std.Unsafe } {
+    let b = Vec.new<u8>()
+    let at: u64 = 0
+    while at < 256 && std.ffi.Ptr.from_raw<u8>(p+at).read() != 0 { b.push(std.ffi.Ptr.from_raw<u8>(p+at).read()); at = at+1 }
+    std.text.from_utf8_lossy(b)
+}
+
 // One device, one compute queue, a command buffer with its fence, and a descriptor pool
 // that is reset after every submission.
 struct VkContext {
@@ -114,6 +123,7 @@ struct VkContext {
     family: u32
     memory: u64
     name: str
+    driver: str
     vendor: u32
     api: u32
     timestamp_ns: f64
@@ -185,9 +195,14 @@ fn vk_open() -> VkContext needs { Win, Vk, VkMem, std.Unsafe, std.sys.Stdio } fa
         fail VkError.NoDevice
     }
     Vk.properties(pick,props)
-    let name = Vec.new<u8>()
-    let at: u64 = 0
-    while at < 256 && std.ffi.Ptr.from_raw<u8>(props+20+at).read() != 0 { name.push(std.ffi.Ptr.from_raw<u8>(props+20+at).read()); at = at+1 }
+    // VkPhysicalDeviceDriverProperties, chained to VkPhysicalDeviceProperties2: driverName at 20, driverInfo at 276.
+    let drv = vk_zeroed(536)
+    vk_w32(drv,0,1000196000)
+    let props2 = vk_zeroed(840)
+    vk_w32(props2,0,1000059001); vk_w64(props2,8,drv)
+    Vk.properties2(pick,props2)
+    let driver = "${vk_text(drv+20)} ${vk_text(drv+276)}"
+    VkMem.free(props2); VkMem.free(drv)
     let nq = Vec.filled<u32>(1,0)
     Vk.queue_families(pick,mut nq,0)
     let qf = vk_zeroed(24*nq[0].to_u64())
@@ -211,7 +226,7 @@ fn vk_open() -> VkContext needs { Win, Vk, VkMem, std.Unsafe, std.sys.Stdio } fa
     // Limits start at byte 296 of VkPhysicalDeviceProperties.
     let ctx = VkContext {
         instance: inst[0], physical: pick, device: dev[0], queue: q[0], family, memory: mem,
-        name: std.text.from_utf8_lossy(name), vendor: vk_r32(props,8), api: vk_r32(props,0),
+        name: vk_text(props+20), driver, vendor: vk_r32(props,8), api: vk_r32(props,0),
         timestamp_ns: std.f32.from_bits(vk_r32(props,296+424)).to_f64(), timestamp_bits: bits,
         shared_bytes: vk_r32(props,296+216), commands: 0, cmd: 0, fence: 0, pool: 0
     }

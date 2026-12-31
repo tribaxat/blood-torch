@@ -1,7 +1,7 @@
 namespace bloodtorch
 
 // Vulkan check program. Arguments:
-//   devices   the chosen device, or "vulkan unavailable" / "vulkan no-device" (exit code 0)
+//   devices   the chosen device and its driver, or "vulkan unavailable" / "vulkan no-device" (exit code 0)
 //   check     every product of vk_check_cases against a float64 CPU result
 //   bench     time of each product of vk_bench_cases, from GPU timestamps
 // Inputs are 24-bit values in [-1, 1) from a fixed LCG, exact in f32.
@@ -165,7 +165,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, VkError } {
                 fail e
             },
         }
-        std.sys.Stdio.write_out("device ${ctx.name} vendor ${ctx.vendor} api ${ctx.api >> 22}.${(ctx.api >> 12) & 1023}.${ctx.api & 4095} shared ${ctx.shared_bytes} timestamp_ns ${ctx.timestamp_ns}\n")?
+        std.sys.Stdio.write_out("device ${ctx.name} vendor ${ctx.vendor} api ${ctx.api >> 22}.${(ctx.api >> 12) & 1023}.${ctx.api & 4095} shared ${ctx.shared_bytes} timestamp_ns ${ctx.timestamp_ns} driver ${ctx.driver}\n")?
         if cmd == "check" || cmd == "bench" {
             let ks = vk_gemm_kernels(ctx)?
             let failed: u64 = 0
