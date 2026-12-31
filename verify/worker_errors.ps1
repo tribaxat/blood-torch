@@ -13,6 +13,8 @@ $other = @{size='2x32';docs=$open.docs;workers=1;rows=1}
 $shape = @{op='save';versioned=$true;path="$dir/two-layers.bt"}
 $null = Invoke-WorkerFixture @($other,$shape)
 
+$item = @{prompt='a';answer='b'}
+$projection = @{op='projection';batches=@(,(@($item)*8))*8;seed=42;path="$dir/exists.btr";versioned=$true}
 $refusals = @(
     @{request=@{op='frobnicate'};error='unknown_op'}
     @{request=@{op=7};error='unknown_op'}
@@ -36,6 +38,7 @@ $refusals = @(
 )
 $existing = Save 'exists'
 $refusals += @{request=$existing;error='path_exists'}
+$refusals += @{request=$projection;error='path_exists'}
 
 # The refused session sees every refusal between the same valid steps as the control.
 $control = Invoke-WorkerFixture @($open,$step,(Save 'a-control'),$step,(Save 'b-control'),@{op='generate';prompt='a';length=8;seed=5})
@@ -60,15 +63,22 @@ if ($r[-3].step -ne $control[3].step -or $r[-3].loss -ne $control[3].loss -or $r
 if (@(Get-ChildItem $dir -Filter '*.tmp').Count) { throw 'A refused save left a temporary file' }
 Write-Output "Refused $($refusals.Count) requests; the worker, its snapshots and the next step matched the control"
 
-# A save over the caller's budget names the budget and creates nothing.
+# Saves and projections over the caller's budget name the budget, create nothing and leave the session as in a control with the same budget.
 $small = $open.Clone()
 $small.snapshot_budget_bytes = 1000
+$ids = @{op='logits';ids=@(97,98)}
+$generate = @{op='generate';prompt='a';length=4;seed=5}
+$control = Invoke-WorkerFixture @($small,$step,$ids,$step,$generate)
 $big = Save 'over-budget'
-$r = Invoke-WorkerFixture @($small,$big,@{op='generate';prompt='a';length=4;seed=5}) -ErrorsAt @{1='snapshot_budget'}
-if ((Test-Path $big.path) -or @(Get-ChildItem $dir -Filter 'over-budget*').Count -or $null -eq $r[2].text) {
-    throw 'The over-budget save left a file or ended the worker'
+$over = $projection.Clone()
+$over.path = "$dir/over-projection.bt"
+$r = Invoke-WorkerFixture @($small,$step,$big,$over,$ids,$step,$generate) -ErrorsAt @{2='snapshot_budget';3='snapshot_budget'}
+if (@(Get-ChildItem $dir -Filter 'over-*').Count) { throw 'An over-budget request left a file' }
+if ((ConvertTo-Json $r[4] -Depth 12 -Compress) -cne (ConvertTo-Json $control[2] -Depth 12 -Compress) -or
+    $r[5].loss -ne $control[3].loss -or $r[6].text -cne $control[4].text) {
+    throw 'An over-budget refusal changed the session'
 }
-Write-Output 'A save over the snapshot budget is refused without a file'
+Write-Output 'A save and a projection over the snapshot budget are refused without a file or a change'
 
 # Failures that must still end the worker, and the open-time refusal reply.
 $null = Invoke-WorkerFixture @($open,@{op='logits';ids=@()}) 'std.Malformed'

@@ -68,7 +68,7 @@ An invalid request in the table below returns one `{"error":"<name>"}` reply and
 | `save` or `projection` to a path that exists | `path_exists` |
 | `save` or `projection` of a file larger than `snapshot_budget_bytes` | `snapshot_budget` |
 | `step` or `fit` with a `rate` outside its range, or a `step` `rate` that is not a number | `invalid_rate` |
-| `teacher` whose model differs in depth, width, memory, vocabulary or parameter count, which later makes `fit` rehearse against it | `teacher_shape` |
+| `teacher` whose model differs in depth, width, memory, vocabulary or parameter count | `teacher_shape` |
 
 The existing names such as `unsupported_cache`, `teacher_requires_fp32`, `invalid_windows`, `invalid_snapshot` and `nonfinite_update` are unchanged. Every other invalid request still ends the worker with a `std.Malformed`, `std.json.Bad` or I/O failure, for example `logits` with an empty `ids`, a `fit` with zero steps or a `save` of a legacy checkpoint with a custom shape. A failed or interrupted write or read, and any failure after the state may have changed, also end it. Discard the session after them.
 
