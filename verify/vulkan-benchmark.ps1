@@ -1,12 +1,14 @@
 #Requires -Version 7.4
-# Times the Vulkan matrix products of vulkan/main.blood ("bench") and, when the CUDA toolkit is present,
-# cuBLAS on the same shapes (verify/vulkan-cublas.blood.txt), on this PC's GPU. Not run in CI. Run it alone
-# on an idle machine. It writes raw output, metadata and a joined table to a new folder in runs/ and makes
-# no claim itself. Both sides time 20 back-to-back products with GPU timers and report the median of 5 rounds.
-# The Vulkan side times plain, transposed and batched layouts as training uses them. The cuBLAS side times
-# every shape as a plain row-major product, so a row compares shapes, not identical layouts.
+# Times the Vulkan matrix products of vulkan/main.blood ("bench") and, when they are present, cuBLAS from the
+# CUDA toolkit on the same shapes (verify/vulkan-cublas.blood.txt) and PyTorch on the same layouts
+# (verify/vulkan-torch.py), on this PC's GPU. Not run in CI. Run it alone on an idle machine. It writes raw
+# output, metadata and a joined table to a new folder in runs/ and makes no claim itself. The protocol is in
+# docs/vulkan.md#timing-protocol. Vulkan and PyTorch are compared by the wall clock. cuBLAS keeps its own
+# protocol: CUDA events over 20 products, one discarded round, plain row-major layouts and buffers that are not
+# filled, which can make it faster. It is compared with the GPU time of Vulkan, by shape and not by layout.
 param(
-    [string]$Cuda = $(if ($env:BLOODTORCH_CUDA) { $env:BLOODTORCH_CUDA } else { "$PSScriptRoot\..\.tools\cu13" })
+    [string]$Cuda = $(if ($env:BLOODTORCH_CUDA) { $env:BLOODTORCH_CUDA } else { "$PSScriptRoot\..\.tools\cu13" }),
+    [string]$TorchPython = "$PSScriptRoot\..\.tools\torch-rocm\Scripts\python.exe"
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -14,6 +16,10 @@ $root = Split-Path -Parent $PSScriptRoot
 . "$root/scripts/windows.ps1"
 $dir = (New-Item -ItemType Directory -Path "$root/runs/vulkan-bench-$([guid]::NewGuid().ToString('n'))").FullName
 Write-Host "Results in runs/$(Split-Path $dir -Leaf)"
+$battery = Get-CimInstance -Namespace root/WMI -ClassName BatteryStatus -ErrorAction SilentlyContinue | Select-Object -First 1
+$mains = !$battery -or $battery.PowerOnline
+$overlay = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes')."ActiveOverlay$($mains ? 'Ac' : 'Dc')PowerScheme"
+$modes = @{ 'ded574b5-45a0-4f42-8737-46345c09c238' = 'Best performance'; '00000000-0000-0000-0000-000000000000' = 'Balanced'; '961cc777-2547-4f9d-8174-7d86181b8a7a' = 'Best power efficiency' }
 $meta = [ordered]@{
     revision = git -C $root rev-parse HEAD
     dirty = [bool](git -C $root status --porcelain)
@@ -22,9 +28,13 @@ $meta = [ordered]@{
     os = [Environment]::OSVersion.VersionString
     cpu = (Get-CimInstance Win32_Processor).Name.Trim()
     gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) driver $($_.DriverVersion)" })
+    memory_bytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
+    power_source = $mains ? 'mains' : 'battery'
+    power_plan = (powercfg /getactivescheme) -replace '^.*\((.*)\).*$','$1'
+    power_mode = $overlay ? ($modes[$overlay] ?? $overlay) : 'unknown'
     program_sha256 = [ordered]@{}
 }
-foreach ($f in 'vulkan/vulkan.blood','vulkan/spirv.blood','vulkan/gemm_vk.blood','vulkan/main.blood','verify/vulkan-cublas.blood.txt','gpu/cuda.blood') {
+foreach ($f in 'vulkan/vulkan.blood','vulkan/spirv.blood','vulkan/gemm_vk.blood','vulkan/main.blood','verify/vulkan-cublas.blood.txt','verify/vulkan-torch.py','gpu/cuda.blood') {
     $meta.program_sha256[$f] = (Get-FileHash "$root/$f").Hash
 }
 & pwsh -NoProfile -File "$root/vulkan/build.ps1"
@@ -36,8 +46,8 @@ $meta.vulkan_device = ($vk | Where-Object { $_ -like 'device *' } | Select-Objec
 if (!$meta.vulkan_device) { throw "No Vulkan device: $($vk -join ' ')" }
 $rows = foreach ($line in $vk | Where-Object { $_ -like 'bench,*' }) {
     $f = $line -split ','
-    [pscustomobject][ordered]@{ case = $f[1]; shape = $f[2]; vulkan_ns = [double]$f[3]; vulkan_gflops = [math]::Round([double]$f[4],1)
-        cublas_ns = ''; cublas_gflops = ''; vulkan_over_cublas = '' }
+    [pscustomobject][ordered]@{ case = $f[1]; shape = $f[2]; vulkan_ns = [double]$f[3]; vulkan_gflops = [math]::Round([double]$f[4],1); vulkan_wall_ns = [double]$f[5]
+        cublas_ns = ''; cublas_gflops = ''; vulkan_over_cublas = ''; torch_wall_ns = ''; torch_gflops = ''; vulkan_over_torch = '' }
 }
 if (!$rows) { throw 'No Vulkan timings' }
 $cudaRoot = Resolve-Path -LiteralPath $Cuda -ErrorAction SilentlyContinue
@@ -74,7 +84,23 @@ if ($cudaRoot) {
         $r.vulkan_over_cublas = [math]::Round($r.vulkan_ns/[double]$f[2],2)
     }
 }
+if (Test-Path -LiteralPath $TorchPython) {
+    $tb = @(& $TorchPython "$PSScriptRoot/vulkan-torch.py")
+    if ($LASTEXITCODE) { throw "PyTorch bench exited with $LASTEXITCODE" }
+    $tb | Set-Content "$dir/raw-torch.txt"
+    $meta.torch = [ordered]@{}
+    foreach ($line in $tb | Where-Object { $_ -like 'env,*' }) { $f = $line -split ',',3; $meta.torch[$f[1]] = $f[2] }
+    $byCase = @{}
+    foreach ($line in $tb | Where-Object { $_ -like 'torch,*' }) { $f = $line -split ','; $byCase["$($f[1]),$($f[2])"] = $f }
+    if ($byCase.Count -ne @($rows).Count) { throw 'The PyTorch cases differ from vk_bench_cases' }
+    foreach ($r in $rows) {
+        $f = $byCase["$($r.case),$($r.shape)"]
+        if (!$f) { throw "No PyTorch timing for $($r.case)" }
+        $r.torch_wall_ns = [double]$f[3]; $r.torch_gflops = [double]$f[4]
+        $r.vulkan_over_torch = [math]::Round($r.vulkan_wall_ns/[double]$f[3],2)
+    }
+}
 $meta.finished_utc = [datetime]::UtcNow.ToString('o')
 $rows | Export-Csv "$dir/results.csv" -NoTypeInformation
 [ordered]@{ meta = $meta; rows = $rows } | ConvertTo-Json -Depth 5 | Set-Content "$dir/results.json"
-$rows | Format-Table case,shape,vulkan_ns,cublas_ns,vulkan_over_cublas -AutoSize | Out-String -Width 200 | Write-Host
+$rows | Format-Table case,shape,vulkan_ns,cublas_ns,vulkan_over_cublas,vulkan_wall_ns,torch_wall_ns,vulkan_over_torch -AutoSize | Out-String -Width 200 | Write-Host

@@ -3,7 +3,7 @@ namespace bloodtorch
 // Vulkan check program. Arguments:
 //   devices   the chosen device and its driver, or "vulkan unavailable" / "vulkan no-device" (exit code 0)
 //   check     every product of vk_check_cases against a float64 CPU result
-//   bench     time of each product of vk_bench_cases, from GPU timestamps
+//   bench     time of each product of vk_bench_cases, from GPU timestamps and from the wall clock
 // Inputs are 24-bit values in [-1, 1) from a fixed LCG, exact in f32.
 
 @overflow(wrap)
@@ -119,37 +119,65 @@ fn vk_check_one(ctx: VkContext, mut ks: VkGemmKernels, c: VkCase) -> f64 needs {
     worst
 }
 
-// Median of 5 timings of 20 back-to-back dispatches, from GPU timestamps, in ns per product.
-fn vk_bench_one(ctx: VkContext, mut ks: VkGemmKernels, c: VkCase) -> f64 needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+// Products per round of the timing: about 4e10 floating-point operations, at least 5 and at most 2,560.
+priv fn vk_reps(g: VkGemm) -> u64 {
+    std.num.max(5,std.num.min(2560,40000000000/(2*g.m*g.n*g.k*g.batch)))
+}
+
+// 5 rounds of vk_reps back-to-back products as (GPU, wall) pairs in ns per product: GPU timestamps, and the wall
+// time to record, submit and wait. Rounds of the first 0.5 s are discarded: a laptop GPU lowers its clock when
+// idle and takes about 0.2 s of work to raise it. One submission holds at most 256 products. The buffers hold
+// the values of the check: on a Radeon 780M, products of unfilled buffers were up to 14 percent faster.
+fn vk_bench_one(ctx: VkContext, mut ks: VkGemmKernels, c: VkCase) -> Vec<(f64, f64)> needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
     let g = c.g
     let a = vk_buffer(ctx,4*vk_size(g,g.a_off,g.a_rs,g.a_cs,g.a_bs,g.m,g.k),false)?
     let b = vk_buffer(ctx,4*vk_size(g,g.b_off,g.b_rs,g.b_cs,g.b_bs,g.k,g.n),false)?
     let cb = vk_buffer(ctx,4*vk_size(g,g.c_off,g.c_rs,g.c_cs,g.c_bs,g.m,g.n),false)?
+    vk_upload(ctx,a,0,vk_fill(a.bytes/4,11))?
+    vk_upload(ctx,b,0,vk_fill(b.bytes/4,23))?
+    vk_upload(ctx,cb,0,vk_fill(cb.bytes/4,37))?
     let qi = vk_zeroed(32)
     vk_w32(qi,0,11); vk_w32(qi,20,2); vk_w32(qi,24,2)
     let qp = Vec.filled<u64>(1,0)
     let made = Vk.create_queries(ctx.device,qi,0,mut qp)
     VkMem.free(qi)
     vk_ok(made,"vkCreateQueryPool")?
-    let times = Vec.new<f64>()
-    for round in 0..6 {
-        vk_begin(ctx)?
-        Vk.reset_queries(ctx.cmd,qp[0],0,2)
-        Vk.timestamp(ctx.cmd,1,qp[0],0)
-        for rep in 0..20 { vk_gemm(ctx,mut ks,a,b,cb,g)?; vk_barrier(ctx) }
-        Vk.timestamp(ctx.cmd,0x2000,qp[0],1)
-        vk_submit(ctx)?
-        let ts = Vec.filled<u64>(2,0)
-        vk_ok(Vk.query_results(ctx.device,qp[0],0,2,16,mut ts,8,3),"vkGetQueryPoolResults")?
-        if round > 0 { times.push((ts[1]-ts[0]).to_f64()*ctx.timestamp_ns/20.0) }
+    let reps = vk_reps(g)
+    let times = Vec.new<(f64, f64)>()
+    let start = std.perf.now_ns()
+    while times.len() < 5 {
+        let begin = std.perf.now_ns()
+        let ticks: u64 = 0
+        let left = reps
+        while left > 0 {
+            let n = std.num.min(left,256)
+            vk_begin(ctx)?
+            Vk.reset_queries(ctx.cmd,qp[0],0,2)
+            Vk.timestamp(ctx.cmd,1,qp[0],0)
+            for rep in 0..n { vk_gemm(ctx,mut ks,a,b,cb,g)?; vk_barrier(ctx) }
+            Vk.timestamp(ctx.cmd,0x2000,qp[0],1)
+            vk_submit(ctx)?
+            let ts = Vec.filled<u64>(2,0)
+            vk_ok(Vk.query_results(ctx.device,qp[0],0,2,16,mut ts,8,3),"vkGetQueryPoolResults")?
+            ticks = ticks+ts[1]-ts[0]
+            left = left-n
+        }
+        let wall = std.perf.now_ns()-begin
+        if begin-start >= 500000000 { times.push((ticks.to_f64()*ctx.timestamp_ns/reps.to_f64(),wall.to_f64()/reps.to_f64())) }
     }
     Vk.destroy_queries(ctx.device,qp[0],0)
     vk_drop(ctx,move a); vk_drop(ctx,move b); vk_drop(ctx,move cb)
-    for i in 1..times.len() {
+    times
+}
+
+priv fn vk_median(v: [f64]) -> f64 {
+    let s = Vec.new<f64>()
+    for x in v { s.push(x) }
+    for i in 1..s.len() {
         let j = i
-        while j > 0 && times[j-1] > times[j] { let t = times[j]; times[j] = times[j-1]; times[j-1] = t; j = j-1 }
+        while j > 0 && s[j-1] > s[j] { let t = s[j]; s[j] = s[j-1]; s[j-1] = t; j = j-1 }
     }
-    times[2]
+    s[s.len()/2]
 }
 
 pub fn main() fails { std.sys.IoError, std.Malformed, VkError } {
@@ -177,9 +205,16 @@ pub fn main() fails { std.sys.IoError, std.Malformed, VkError } {
                     if !ok { failed = failed+1 }
                     std.sys.Stdio.write_out("check,${c.name},${c.g.m}x${c.g.n}x${c.g.k}x${c.g.batch},$r,${if ok { "pass" } else { "fail" }}\n")?
                 } else {
-                    let ns = vk_bench_one(ctx,mut ks,c)?
+                    let shape = "${c.g.m}x${c.g.n}x${c.g.k}x${c.g.batch}"
+                    let gpu = Vec.new<f64>()
+                    let wall = Vec.new<f64>()
+                    for r in vk_bench_one(ctx,mut ks,c)? {
+                        std.sys.Stdio.write_out("round,${c.name},$shape,${gpu.len()},${vk_reps(c.g)},${r.0},${r.1}\n")?
+                        gpu.push(r.0); wall.push(r.1)
+                    }
+                    let ns = vk_median(gpu)
                     let flops = 2.0*(c.g.m*c.g.n*c.g.k*c.g.batch).to_f64()
-                    std.sys.Stdio.write_out("bench,${c.name},${c.g.m}x${c.g.n}x${c.g.k}x${c.g.batch},$ns,${flops/ns}\n")?
+                    std.sys.Stdio.write_out("bench,${c.name},$shape,$ns,${flops/ns},${vk_median(wall)}\n")?
                 }
             }
             vk_drop_gemm(ctx,move ks)

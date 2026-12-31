@@ -34,6 +34,25 @@ In [one run against cuBLAS](../benchmarks/vulkan-gemm-107/README.md) on the RTX 
 
 On the integrated Radeon 780M of a laptop on mains, the dense products reached 0.52 to 1.25 TFLOPS at width 128 and 1.01 to 1.99 TFLOPS at width 320, each as the median of [three runs](../benchmarks/vulkan-gemm-780m-108/README.md). Nothing was timed against the CPU there.
 
+## Timing protocol
+
+[`verify/vulkan-benchmark.ps1`](../verify/vulkan-benchmark.ps1) times the products of `vk_bench_cases`: every product of one training update at widths 128 and 320 with 1,024 rows, attention per head, and two cubes. It records CPU, memory, power source and mode, drivers and hashes. With PyTorch installed it times the same offsets and strides there, through [vulkan-torch.py](../verify/vulkan-torch.py). Run it three times on an idle machine and report the median of the runs with their range.
+
+- **Round.** The same number of back-to-back products on both sides: about 4e10 floating-point operations, at least 5 and at most 2,560 products. The wall clock runs from an idle GPU until it is idle again. For Vulkan this includes recording and submitting, at most 256 products at a time, and for PyTorch its dispatch from Python. GPU timestamps of Vulkan are reported next to it.
+- **Warm-up.** Rounds of the first 0.5 s of each product are discarded. The Radeon 780M lowers its clock when idle and takes about 0.2 s of work to raise it.
+- **Result.** The median of 5 further rounds. Every one is printed.
+- **Values.** Both sides multiply random values in [-1, 1). Unfilled buffers were up to 14 percent faster.
+- **Correctness.** `check` covers Vulkan. PyTorch's products pass the same bound against a float64 CPU result before it is timed, on at most 128 rows each.
+
+PyTorch is a comparison tool and never a dependency. For a Radeon 780M, install AMD's build into the ignored `.tools/`, about 1.5 GB:
+
+```powershell
+py -3.12 -m venv .tools/torch-rocm
+.tools/torch-rocm/Scripts/python.exe -m pip install --index-url https://stable.repo.amd.com/rocm/whl-next/ "torch[device-gfx1103]==2.15.0+rocm10.2.0"
+```
+
+`-TorchPython` names another environment. The cuBLAS side keeps the protocol of [its record](../benchmarks/vulkan-gemm-107/README.md).
+
 ## Limits
 
 - Tested on two devices, both on Windows 11: an NVIDIA RTX 3090 with driver 621.14 and an AMD Radeon 780M (integrated, Ryzen 7 7840S) with Adrenalin 26.12.1. Other AMD GPUs, Intel and Apple are not tested, and no support is claimed for them.

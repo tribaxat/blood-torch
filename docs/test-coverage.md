@@ -87,7 +87,7 @@ A missing reply or failed process in a successful session fails the check.
 
 ## CUDA, packaging and tools
 
-- Follow the [Vulkan guide](../vulkan/AGENTS.md) for `bloodtorch-vulkan.exe check`. It compares 69 matrix products, plain, transposed, batched, split along k and with every training shape of widths 64 to 320, with a float64 CPU result under the bound of the CUDA tensor check. `devices` reports a PC without Vulkan as `vulkan unavailable`. Not in CI, which has no GPU. [vulkan-benchmark.ps1](../verify/vulkan-benchmark.ps1) times the same shapes on Vulkan and cuBLAS.
+- Follow the [Vulkan guide](../vulkan/AGENTS.md) for `bloodtorch-vulkan.exe check`. It compares 69 matrix products, plain, transposed, batched, split along k and with every training shape of widths 64 to 320, with a float64 CPU result under the bound of the CUDA tensor check. `devices` reports a PC without Vulkan as `vulkan unavailable`. Not in CI, which has no GPU. [vulkan-benchmark.ps1](../verify/vulkan-benchmark.ps1) times training shapes on Vulkan and, where installed, cuBLAS and PyTorch, and stops if a PyTorch product misses the bound.
 
 - Follow the [CUDA guide](../gpu/AGENTS.md) on an idle GPU. The trainer checks
   exercise main, train, plan, session, cuda, emit, ops, attention_gpu, tiled,
