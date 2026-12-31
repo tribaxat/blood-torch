@@ -1,0 +1,313 @@
+{
+  "meta": {
+    "revision": "07d478bbbe55739b6d9c84a871fcc5f9d2e0cfc3",
+    "dirty": false,
+    "started_utc": "2026-12-31T07:47:14.8239050Z",
+    "blood": "blood 0.0.25 (#02fef4fd, store vintage #e480e909)",
+    "os": "Microsoft Windows NT 10.0.26300.0",
+    "cpu": "AMD Ryzen 7 5700X 8-Core Processor",
+    "gpus": [
+      "NVIDIA GeForce RTX 3090 driver 32.0.16.2114"
+    ],
+    "program_sha256": {
+      "vulkan/vulkan.blood": "411DD0DF9F4EF4460F5B8A94E4CA292EBAD8A789DB21E460AF5DAE9FFBC3BCC8",
+      "vulkan/spirv.blood": "C4441BA3DA98DBF53C00DA6A83CFEE2BF6939218B5002C42512236E179680710",
+      "vulkan/gemm_vk.blood": "CBA712165019AA2EF242070673B5A2CEE1CA895D1CFC1BB412F1C9228191F245",
+      "vulkan/main.blood": "934CD2D63FDE6C126D01C7D9DAEC2BA715606C7471D131BD48F52CF86AECAF0B",
+      "verify/vulkan-cublas.blood.txt": "47BA4C490563487887472A65B7671D18407201BA405BF89374E914EA2B23F0A8",
+      "gpu/cuda.blood": "DF283EDFC52AB9BC3CCA05DE8DB760CC9BCFB850E09AE0DF9BA9136C19F7F117"
+    },
+    "vulkan_device": "device NVIDIA GeForce RTX 3090 vendor 4318 api 1.4.357 shared 49152 timestamp_ns 1.0",
+    "finished_utc": "2026-12-31T07:47:22.9985319Z"
+  },
+  "rows": [
+    {
+      "case": "w128 forward 128->384",
+      "shape": "1024x384x128x1",
+      "vulkan_ns": 31904.0,
+      "vulkan_gflops": 3155.2,
+      "cublas_ns": 15814.399719238281,
+      "cublas_gflops": 6365.3,
+      "vulkan_over_cublas": 2.02
+    },
+    {
+      "case": "w128 input gradient 384->128",
+      "shape": "1024x128x384x1",
+      "vulkan_ns": 37889.6,
+      "vulkan_gflops": 2656.8,
+      "cublas_ns": 25446.40004634857,
+      "cublas_gflops": 3955.9,
+      "vulkan_over_cublas": 1.49
+    },
+    {
+      "case": "w128 weight gradient 128x384 accumulate",
+      "shape": "384x128x1024x1",
+      "vulkan_ns": 35625.6,
+      "vulkan_gflops": 2825.6,
+      "cublas_ns": 22115.199267864227,
+      "cublas_gflops": 4551.8,
+      "vulkan_over_cublas": 1.61
+    },
+    {
+      "case": "w128 forward 128->128",
+      "shape": "1024x128x128x1",
+      "vulkan_ns": 21094.4,
+      "vulkan_gflops": 1590.7,
+      "cublas_ns": 11059.200018644333,
+      "cublas_gflops": 3034.1,
+      "vulkan_over_cublas": 1.91
+    },
+    {
+      "case": "w128 input gradient 128->128",
+      "shape": "1024x128x128x1",
+      "vulkan_ns": 21121.6,
+      "vulkan_gflops": 1588.6,
+      "cublas_ns": 11059.200018644333,
+      "cublas_gflops": 3034.1,
+      "vulkan_over_cublas": 1.91
+    },
+    {
+      "case": "w128 weight gradient 128x128 accumulate",
+      "shape": "128x128x1024x1",
+      "vulkan_ns": 28172.8,
+      "vulkan_gflops": 1191.0,
+      "cublas_ns": 18636.800348758698,
+      "cublas_gflops": 1800.4,
+      "vulkan_over_cublas": 1.51
+    },
+    {
+      "case": "w128 forward 128->512",
+      "shape": "1024x512x128x1",
+      "vulkan_ns": 31931.2,
+      "vulkan_gflops": 4203.3,
+      "cublas_ns": 15308.800339698792,
+      "cublas_gflops": 8767.4,
+      "vulkan_over_cublas": 2.09
+    },
+    {
+      "case": "w128 input gradient 512->128",
+      "shape": "1024x128x512x1",
+      "vulkan_ns": 38051.2,
+      "vulkan_gflops": 3527.3,
+      "cublas_ns": 17612.800002098083,
+      "cublas_gflops": 7620.5,
+      "vulkan_over_cublas": 2.16
+    },
+    {
+      "case": "w128 weight gradient 128x512 accumulate",
+      "shape": "512x128x1024x1",
+      "vulkan_ns": 35945.6,
+      "vulkan_gflops": 3733.9,
+      "cublas_ns": 20940.80001115799,
+      "cublas_gflops": 6409.4,
+      "vulkan_over_cublas": 1.72
+    },
+    {
+      "case": "w128 forward 512->128",
+      "shape": "1024x128x512x1",
+      "vulkan_ns": 37948.8,
+      "vulkan_gflops": 3536.8,
+      "cublas_ns": 17612.800002098083,
+      "cublas_gflops": 7620.5,
+      "vulkan_over_cublas": 2.15
+    },
+    {
+      "case": "w128 input gradient 128->512",
+      "shape": "1024x512x128x1",
+      "vulkan_ns": 31958.4,
+      "vulkan_gflops": 4199.8,
+      "cublas_ns": 15308.800339698792,
+      "cublas_gflops": 8767.4,
+      "vulkan_over_cublas": 2.09
+    },
+    {
+      "case": "w128 weight gradient 512x128 accumulate",
+      "shape": "128x512x1024x1",
+      "vulkan_ns": 36105.6,
+      "vulkan_gflops": 3717.4,
+      "cublas_ns": 23398.399353027344,
+      "cublas_gflops": 5736.2,
+      "vulkan_over_cublas": 1.54
+    },
+    {
+      "case": "w128 head 128->257",
+      "shape": "1024x257x128x1",
+      "vulkan_ns": 21824.0,
+      "vulkan_gflops": 3087.0,
+      "cublas_ns": 11724.799871444702,
+      "cublas_gflops": 5746.0,
+      "vulkan_over_cublas": 1.86
+    },
+    {
+      "case": "w128 scores per head",
+      "shape": "128x128x32x4",
+      "vulkan_ns": 10560.0,
+      "vulkan_gflops": 397.2,
+      "cublas_ns": 12544.000148773193,
+      "cublas_gflops": 334.4,
+      "vulkan_over_cublas": 0.84
+    },
+    {
+      "case": "w128 probabilities x values",
+      "shape": "128x32x128x4",
+      "vulkan_ns": 19259.2,
+      "vulkan_gflops": 217.8,
+      "cublas_ns": 21495.99939584732,
+      "cublas_gflops": 195.1,
+      "vulkan_over_cublas": 0.9
+    },
+    {
+      "case": "w320 forward 320->960",
+      "shape": "1024x960x320x1",
+      "vulkan_ns": 101409.6,
+      "vulkan_gflops": 6204.0,
+      "cublas_ns": 43878.40032577515,
+      "cublas_gflops": 14338.4,
+      "vulkan_over_cublas": 2.31
+    },
+    {
+      "case": "w320 input gradient 960->320",
+      "shape": "1024x320x960x1",
+      "vulkan_ns": 110729.6,
+      "vulkan_gflops": 5681.8,
+      "cublas_ns": 42547.19913005829,
+      "cublas_gflops": 14787.0,
+      "vulkan_over_cublas": 2.6
+    },
+    {
+      "case": "w320 weight gradient 320x960 accumulate",
+      "shape": "960x320x1024x1",
+      "vulkan_ns": 114110.4,
+      "vulkan_gflops": 5513.5,
+      "cublas_ns": 53759.998083114624,
+      "cublas_gflops": 11702.9,
+      "vulkan_over_cublas": 2.12
+    },
+    {
+      "case": "w320 forward 320->320",
+      "shape": "1024x320x320x1",
+      "vulkan_ns": 42460.8,
+      "vulkan_gflops": 4939.0,
+      "cublas_ns": 20062.40040063858,
+      "cublas_gflops": 10453.1,
+      "vulkan_over_cublas": 2.12
+    },
+    {
+      "case": "w320 input gradient 320->320",
+      "shape": "1024x320x320x1",
+      "vulkan_ns": 42384.0,
+      "vulkan_gflops": 4948.0,
+      "cublas_ns": 20062.40040063858,
+      "cublas_gflops": 10453.1,
+      "vulkan_over_cublas": 2.11
+    },
+    {
+      "case": "w320 weight gradient 320x320 accumulate",
+      "shape": "320x320x1024x1",
+      "vulkan_ns": 52320.0,
+      "vulkan_gflops": 4008.3,
+      "cublas_ns": 28467.199206352234,
+      "cublas_gflops": 7366.9,
+      "vulkan_over_cublas": 1.84
+    },
+    {
+      "case": "w320 forward 320->1280",
+      "shape": "1024x1280x320x1",
+      "vulkan_ns": 130729.6,
+      "vulkan_gflops": 6416.8,
+      "cublas_ns": 47150.40028095245,
+      "cublas_gflops": 17791.2,
+      "vulkan_over_cublas": 2.77
+    },
+    {
+      "case": "w320 input gradient 1280->320",
+      "shape": "1024x320x1280x1",
+      "vulkan_ns": 122846.4,
+      "vulkan_gflops": 6828.5,
+      "cublas_ns": 61440.00291824341,
+      "cublas_gflops": 13653.3,
+      "vulkan_over_cublas": 2.0
+    },
+    {
+      "case": "w320 weight gradient 320x1280 accumulate",
+      "shape": "1280x320x1024x1",
+      "vulkan_ns": 128374.4,
+      "vulkan_gflops": 6534.5,
+      "cublas_ns": 60979.19940948486,
+      "cublas_gflops": 13756.5,
+      "vulkan_over_cublas": 2.11
+    },
+    {
+      "case": "w320 forward 1280->320",
+      "shape": "1024x320x1280x1",
+      "vulkan_ns": 125403.2,
+      "vulkan_gflops": 6689.3,
+      "cublas_ns": 61440.00291824341,
+      "cublas_gflops": 13653.3,
+      "vulkan_over_cublas": 2.04
+    },
+    {
+      "case": "w320 input gradient 320->1280",
+      "shape": "1024x1280x320x1",
+      "vulkan_ns": 112593.6,
+      "vulkan_gflops": 7450.3,
+      "cublas_ns": 47150.40028095245,
+      "cublas_gflops": 17791.2,
+      "vulkan_over_cublas": 2.39
+    },
+    {
+      "case": "w320 weight gradient 1280x320 accumulate",
+      "shape": "320x1280x1024x1",
+      "vulkan_ns": 129073.6,
+      "vulkan_gflops": 6499.1,
+      "cublas_ns": 67430.40084838867,
+      "cublas_gflops": 12440.4,
+      "vulkan_over_cublas": 1.91
+    },
+    {
+      "case": "w320 head 320->257",
+      "shape": "1024x257x320x1",
+      "vulkan_ns": 37441.6,
+      "vulkan_gflops": 4498.4,
+      "cublas_ns": 18432.000279426575,
+      "cublas_gflops": 9137.8,
+      "vulkan_over_cublas": 2.03
+    },
+    {
+      "case": "w320 scores per head",
+      "shape": "128x128x32x10",
+      "vulkan_ns": 9430.4,
+      "vulkan_gflops": 1111.9,
+      "cublas_ns": 11571.20019197464,
+      "cublas_gflops": 906.2,
+      "vulkan_over_cublas": 0.81
+    },
+    {
+      "case": "w320 probabilities x values",
+      "shape": "128x32x128x10",
+      "vulkan_ns": 17000.0,
+      "vulkan_gflops": 616.8,
+      "cublas_ns": 21452.799439430237,
+      "cublas_gflops": 488.8,
+      "vulkan_over_cublas": 0.79
+    },
+    {
+      "case": "1024x1024x1024",
+      "shape": "1024x1024x1024x1",
+      "vulkan_ns": 328784.0,
+      "vulkan_gflops": 6531.6,
+      "cublas_ns": 120627.20060348511,
+      "cublas_gflops": 17802.6,
+      "vulkan_over_cublas": 2.73
+    },
+    {
+      "case": "4096x4096x4096",
+      "shape": "4096x4096x4096x1",
+      "vulkan_ns": 15815043.2,
+      "vulkan_gflops": 8690.4,
+      "cublas_ns": 5438208.0078125,
+      "cublas_gflops": 25272.8,
+      "vulkan_over_cublas": 2.91
+    }
+  ]
+}

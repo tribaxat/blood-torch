@@ -28,6 +28,10 @@ When a product has fewer than 128 tiles and `k` is 384 or more, as the weight gr
 
 the bound of the CUDA tensor check. On one RTX 3090 all 69 passed, with the largest error at 0.2 of its bound. With one value of each `k` step left out, 66 failed.
 
+## Speed
+
+In [one run against cuBLAS](../benchmarks/vulkan-gemm-107/README.md) on the RTX 3090, the Vulkan product took 1.49 to 2.91 times as long on the dense products of training and 0.79 to 0.90 times on the batched attention products. Summed over the products of one layer, the head and one row's attention, it took 1.69 times as long at width 128 and 2.11 times at width 320. A larger tile per thread is the next step for the dense products.
+
 ## Limits
 
 - Tested on one NVIDIA RTX 3090 with driver 621.14. AMD, Intel and Apple are not tested, and no support is claimed for them.
