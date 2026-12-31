@@ -1,6 +1,6 @@
 # Vulkan backend
 
-GPU training on AMD, Intel and Apple hardware, through one Vulkan compute backend ([#107](https://github.com/tribaxat/blood-torch/issues/107)). CUDA stays the path for NVIDIA. This page describes what exists of the plan: the binding, the SPIR-V generator, the matrix product and GELU. Nothing here is used by the worker or the trainer yet.
+GPU training on AMD, Intel and Apple hardware, through one Vulkan compute backend ([#107](https://github.com/tribaxat/blood-torch/issues/107)). CUDA stays the path for NVIDIA. This page describes what exists of the plan: the binding, the SPIR-V generator, the matrix product, GELU and layer norm. Nothing here is used by the worker or the trainer yet.
 
 The code is in [`vulkan/`](../vulkan/AGENTS.md). On Windows it needs only a graphics driver with Vulkan 1.2, not the Vulkan SDK. macOS has [no driver of its own](#macos).
 
@@ -14,7 +14,7 @@ On macOS the loader is `libvulkan.1.dylib`. Blood cannot link a library weakly, 
 
 ## SPIR-V
 
-[`spirv.blood`](../vulkan/spirv.blood) writes SPIR-V 1.3 compute modules: types, constants, storage buffers, push constants, workgroup memory, structured loops and selections, and `abs` and `exp` from the GLSL.std.450 set. No SPIR-V validator exists on the Windows build machine. The generator asserts that a merge instruction is followed by its branch, because the NVIDIA driver crashed on a module that broke this rule instead of refusing it. The drivers [listed below](#limits) accept all five modules of the matrix product, and the Radeon 780M also the GELU module. On the Mac the modules also gave no message under the [Khronos validation layer](../benchmarks/vulkan-m1-110/README.md#check).
+[`spirv.blood`](../vulkan/spirv.blood) writes SPIR-V 1.3 compute modules: types, constants, storage buffers, push constants, workgroup memory, structured loops and selections, and `abs`, `exp` and `inversesqrt` from the GLSL.std.450 set. No SPIR-V validator exists on the Windows build machine. The generator asserts that a merge instruction is followed by its branch, because the NVIDIA driver crashed on a module that broke this rule instead of refusing it. The drivers [listed below](#limits) accept all five modules of the matrix product, and the Radeon 780M also the modules of GELU and layer norm. On the Mac the modules also gave no message under the [Khronos validation layer](../benchmarks/vulkan-m1-110/README.md#check).
 
 ## Matrix product
 
@@ -25,6 +25,10 @@ When a product has fewer than 128 tiles and `k` is 384 or more, as the weight gr
 ## GELU
 
 `vk_gelu` computes the exact GELU of the GPT, `y = x*Phi(x)`, and its slope `Phi(x) + x*phi(x)` for the backward pass, one thread per element, as `gelu` in [`kernels.blood`](../kernels.blood) does on the CPU. Vulkan has no `erf`, so `Phi` comes from the approximation 7.1.26 of Abramowitz and Stegun, within 1.5e-7 of `erfc`. Its `exp(-x*x/2)` also gives the density `phi`. From `|x| = 10*sqrt(2)` on, where that is below 4e-44, the kernel takes 0 instead, so a huge `x*x` never reaches `exp`. For negative inputs `Phi` is `erfc/2` itself rather than `(1 + erf)/2`, which avoids cancellation.
+
+## Layer norm
+
+`vk_norm` normalizes rows as `normalized` in [`kernels.blood`](../kernels.blood) does: the mean, then the variance around it, and `y = (x - mean)*inv*weight + bias` with `inv = 1/sqrt(variance + eps)`. It keeps `unit = (x - mean)*inv` and `inv` of each row for the backward pass. `vk_norm_back` gives the input gradient as `norm_back` does and adds the weight and bias gradients to `dp`. A workgroup of 64 threads handles one row. Each thread sums every 64th element, and a tree in workgroup memory adds the 64 partial sums in a fixed order. The weight and bias gradients add the rows of each column in row order, one thread per column, so their result does not depend on scheduling either.
 
 ## Check
 
@@ -39,6 +43,8 @@ the bound of the CUDA tensor check. The first 69 passed on one RTX 3090 and on [
 `|y - ref| <= |x|*E + 2^-23*|ref| + 2^-126` and `|slope - ref| <= E + |x|*phi(x)*(9 + 4*x*x)*u + 2^-23*|ref|`.
 
 The first-order bound takes every rounding of the kernel at its largest, `exp` and division at the precision that Vulkan requires, and 1.5e-7 for the approximation. It is largest near `x = 0`, at about 22u. `2^-126` allows for a device that flushes subnormal numbers. A sixth case checks that a buffer that is too short and more elements than one dispatch covers are refused. All 6 cases passed on [one Radeon 780M](#limits), with the largest error at 0.44 of its bound. A tanh form of GELU, a kernel without the sign of `x` and a slope without `x*phi(x)` failed all 5 comparisons. Changing one constant, `a3` to 1.4214 or 1.42142, `a5` to 1.0614 or `1/sqrt(2)` to 0.7071, failed 4 each, all but the single element. A kernel without its bounds check failed the 3 whose length is not a multiple of 256.
+
+`check` also runs the forward and backward pass of layer norm on 9 shapes: one element, rows of 5, rows of 1,000, constant rows, rows with a mean of 1,000, and 1,024 rows of widths 64, 128, 192 and 320. The backward pass takes the GPU's `unit` and `inv` as its inputs, and `dp` starts from random values. Each output passes within twice its first-order error bound, from the rounding of each sum, `inversesqrt` within 2 ulp and division within 2.5 ulp. The bounds are written out in [`vulkan/main.blood`](../vulkan/main.blood) at `vk_norm_check_one`. As for GELU, the buffers have tails that must stay unchanged, and a nineteenth case checks the refusal of too many rows and of short buffers. All 19 cases passed on [one Radeon 780M](#limits), with the largest error at 0.40 of its bound. A one-pass variance, a tree without its last step, a missing `eps`, an input gradient without its correction term, an overwritten `dp` and a loop that writes one element past each row each failed 4 to 16 of them.
 
 ## Speed
 
@@ -102,5 +108,5 @@ py -3.12 -m venv .tools/torch-rocm
 
 - Tested on three devices: an NVIDIA RTX 3090 with driver 621.14 and an AMD Radeon 780M (integrated, Ryzen 7 7840S) with Adrenalin 26.12.1, both on Windows 11, and an Apple M1 (MacBook Air, 7 GPU cores) with KosmicKrisp from the Vulkan SDK 1.4.370.0 on macOS 26.2. Other AMD and Apple GPUs and Intel are not tested, and no support is claimed for them.
 - Since the port to macOS ([#110](https://github.com/tribaxat/blood-torch/issues/110)), `check` has been repeated on Windows only on the Radeon 780M above, with Adrenalin 26.12.1 at revision `39827de`. All 70 products passed. It has not been repeated on the RTX 3090.
-- GELU has been checked only on the Radeon 780M above. One call covers at most 16,776,960 elements. FP32 only. No other operation of training exists on Vulkan yet.
+- GELU and layer norm have been checked only on the Radeon 780M above. One call of `vk_gelu` covers at most 16,776,960 elements, and one call of `vk_norm` or `vk_norm_back` at most 65,535 rows. FP32 only. No other operation of training exists on Vulkan yet.
 - Each call allocates its descriptor set from one pool that `vk_submit` resets, so a recorded batch holds at most 1,024 dispatches.

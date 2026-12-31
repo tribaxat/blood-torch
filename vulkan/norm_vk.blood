@@ -1,0 +1,267 @@
+namespace bloodtorch
+
+// Layer norm of the GPT, as normalized and norm_back in kernels.blood. One workgroup of 64 threads
+// per row: each thread sums every 64th element of the row, then a tree in workgroup memory adds the
+// 64 partial sums in a fixed order, so the result does not depend on scheduling. The forward pass takes
+// the mean, then the variance around it, as the CPU does. The weight gradient adds the rows of each
+// column in row order, one thread per column.
+
+const VK_NORM_THREADS: u32 = 64
+
+// for j = start; j < limit; j += step, between vk_loop and vk_loop_end. j is the counter in the body.
+struct VkLoop { var: u32, header: u32, cont: u32, done: u32, j: u32 }
+
+fn vk_loop(mut s: Spv, start: u32, limit: u32) -> VkLoop {
+    let u = s.tu32()
+    let var = s.local(u)
+    s.store(var,start)
+    let header = s.id()
+    let cond = s.id()
+    let body = s.id()
+    let cont = s.id()
+    let done = s.id()
+    s.branch(header)
+    s.label(header)
+    s.loop_merge(done,cont)
+    s.branch(cond)
+    s.label(cond)
+    let j = s.load(u,var)
+    let more = s.ult(j,limit)
+    s.branch_if(more,body,done)
+    s.label(body)
+    VkLoop { var, header, cont, done, j }
+}
+
+fn vk_loop_end(mut s: Spv, l: VkLoop, step: u32) {
+    s.branch(l.cont)
+    s.label(l.cont)
+    s.store(l.var,s.iadd(l.j,step))
+    s.branch(l.header)
+    s.label(l.done)
+}
+
+// Adds the 64 values of `sh` into sh[0] and returns it to every thread. Ends with a barrier, so sh can be reused.
+fn vk_tree_sum(mut s: Spv, sh: u32, tid: u32) -> u32 {
+    let f = s.tf32()
+    let pw = s.ptr(4,f)
+    s.barrier()
+    for h in [32u32,16,8,4,2,1] {
+        let live = s.ult(tid,s.cu(h))
+        let then = s.id()
+        let next = s.id()
+        s.selection(next)
+        s.branch_if(live,then,next)
+        s.label(then)
+        let at = s.chain(pw,sh,[tid])
+        s.store(at,s.fadd(s.load(f,at),s.load(f,s.chain(pw,sh,[s.iadd(tid,s.cu(h))]))))
+        s.branch(next)
+        s.label(next)
+        s.barrier()
+    }
+    let total = s.load(f,s.chain(pw,sh,[s.cu(0)]))
+    s.barrier()
+    total
+}
+
+// Buffers x, p, y, unit, inv. Push: n, base, eps. Row r is x[r*n..], its weight p[base..base+n] and bias p[base+n..].
+fn vk_norm_spirv() -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let f = s.tf32()
+    let v3 = s.tv3u()
+    let block = s.buffer_block(f)
+    let buf_x = s.binding(block,0)
+    let buf_p = s.binding(block,1)
+    let buf_y = s.binding(block,2)
+    let buf_u = s.binding(block,3)
+    let buf_i = s.binding(block,4)
+    let pf = s.ptr(12,f)
+    let pc = s.global(9,s.packed_block([u,u,f]))
+    let pu = s.ptr(9,u)
+    let pfc = s.ptr(9,f)
+    let wgid = s.builtin(26)
+    let lid = s.builtin(27)
+    let sh = s.global(4,s.array(f,VK_NORM_THREADS))
+    let pw = s.ptr(4,f)
+    s.begin([wgid,lid],VK_NORM_THREADS,1,1)
+    let zero = s.cu(0)
+    let fzero = s.cf(0.0)
+    let step = s.cu(VK_NORM_THREADS)
+    let n = s.load(u,s.chain(pu,pc,[zero]))
+    let base = s.load(u,s.chain(pu,pc,[s.cu(1)]))
+    let eps = s.load(f,s.chain(pfc,pc,[s.cu(2)]))
+    let row = s.extract(u,s.load(v3,wgid),0)
+    let tid = s.extract(u,s.load(v3,lid),0)
+    let off = s.imul(row,n)
+    let nf = s.utof(n)
+    let acc = s.local(f)
+    s.store(acc,fzero)
+    let a = vk_loop(mut s,tid,n)
+    s.store(acc,s.fadd(s.load(f,acc),s.load(f,s.chain(pf,buf_x,[zero,s.iadd(off,a.j)]))))
+    vk_loop_end(mut s,a,step)
+    s.store(s.chain(pw,sh,[tid]),s.load(f,acc))
+    let mean = s.fdiv(vk_tree_sum(mut s,sh,tid),nf)
+    s.store(acc,fzero)
+    let b = vk_loop(mut s,tid,n)
+    let d = s.fsub(s.load(f,s.chain(pf,buf_x,[zero,s.iadd(off,b.j)])),mean)
+    s.store(acc,s.fadd(s.load(f,acc),s.fmul(d,d)))
+    vk_loop_end(mut s,b,step)
+    s.store(s.chain(pw,sh,[tid]),s.load(f,acc))
+    let inv = s.ext1(f,32,s.fadd(s.fdiv(vk_tree_sum(mut s,sh,tid),nf),eps))
+    let c = vk_loop(mut s,tid,n)
+    let at = s.iadd(off,c.j)
+    let unit = s.fmul(s.fsub(s.load(f,s.chain(pf,buf_x,[zero,at])),mean),inv)
+    s.store(s.chain(pf,buf_u,[zero,at]),unit)
+    let w = s.load(f,s.chain(pf,buf_p,[zero,s.iadd(base,c.j)]))
+    let bias = s.load(f,s.chain(pf,buf_p,[zero,s.iadd(s.iadd(base,n),c.j)]))
+    s.store(s.chain(pf,buf_y,[zero,at]),s.fadd(s.fmul(unit,w),bias))
+    vk_loop_end(mut s,c,step)
+    let first = s.id()
+    let out = s.id()
+    let lead = s.ieq(tid,zero)
+    s.selection(out)
+    s.branch_if(lead,first,out)
+    s.label(first)
+    s.store(s.chain(pf,buf_i,[zero,row]),inv)
+    s.branch(out)
+    s.label(out)
+    s.finish()
+}
+
+// The input gradient. Buffers dy, p, unit, inv, dx. Push: n, base. dx = inv*(d - (sum(d) + unit*sum(d*unit))/n), d = dy*weight.
+fn vk_norm_back_spirv() -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let f = s.tf32()
+    let v3 = s.tv3u()
+    let block = s.buffer_block(f)
+    let buf_dy = s.binding(block,0)
+    let buf_p = s.binding(block,1)
+    let buf_u = s.binding(block,2)
+    let buf_i = s.binding(block,3)
+    let buf_dx = s.binding(block,4)
+    let pf = s.ptr(12,f)
+    let pc = s.global(9,s.packed_block([u,u]))
+    let pu = s.ptr(9,u)
+    let wgid = s.builtin(26)
+    let lid = s.builtin(27)
+    let sh_s = s.global(4,s.array(f,VK_NORM_THREADS))
+    let sh_c = s.global(4,s.array(f,VK_NORM_THREADS))
+    let pw = s.ptr(4,f)
+    s.begin([wgid,lid],VK_NORM_THREADS,1,1)
+    let zero = s.cu(0)
+    let fzero = s.cf(0.0)
+    let step = s.cu(VK_NORM_THREADS)
+    let n = s.load(u,s.chain(pu,pc,[zero]))
+    let base = s.load(u,s.chain(pu,pc,[s.cu(1)]))
+    let row = s.extract(u,s.load(v3,wgid),0)
+    let tid = s.extract(u,s.load(v3,lid),0)
+    let off = s.imul(row,n)
+    let nf = s.utof(n)
+    let acc_s = s.local(f)
+    let acc_c = s.local(f)
+    s.store(acc_s,fzero)
+    s.store(acc_c,fzero)
+    let a = vk_loop(mut s,tid,n)
+    let at = s.iadd(off,a.j)
+    let d = s.fmul(s.load(f,s.chain(pf,buf_dy,[zero,at])),s.load(f,s.chain(pf,buf_p,[zero,s.iadd(base,a.j)])))
+    s.store(acc_s,s.fadd(s.load(f,acc_s),d))
+    s.store(acc_c,s.fadd(s.load(f,acc_c),s.fmul(d,s.load(f,s.chain(pf,buf_u,[zero,at])))))
+    vk_loop_end(mut s,a,step)
+    s.store(s.chain(pw,sh_s,[tid]),s.load(f,acc_s))
+    s.store(s.chain(pw,sh_c,[tid]),s.load(f,acc_c))
+    let sum = vk_tree_sum(mut s,sh_s,tid)
+    let corr = vk_tree_sum(mut s,sh_c,tid)
+    let inv = s.load(f,s.chain(pf,buf_i,[zero,row]))
+    let b = vk_loop(mut s,tid,n)
+    let bt = s.iadd(off,b.j)
+    let unit = s.load(f,s.chain(pf,buf_u,[zero,bt]))
+    let e = s.fmul(s.load(f,s.chain(pf,buf_dy,[zero,bt])),s.load(f,s.chain(pf,buf_p,[zero,s.iadd(base,b.j)])))
+    let q = s.fdiv(s.fadd(sum,s.fmul(unit,corr)),nf)
+    s.store(s.chain(pf,buf_dx,[zero,bt]),s.fmul(inv,s.fsub(e,q)))
+    vk_loop_end(mut s,b,step)
+    s.finish()
+}
+
+// The weight and bias gradients, added to dp. Buffers dy, unit, dp. Push: rows, n, base. One thread per column.
+// ponytail: n threads only, each over every row; split the rows into chunks if this shows up in a profile.
+fn vk_norm_params_spirv() -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let f = s.tf32()
+    let v3 = s.tv3u()
+    let block = s.buffer_block(f)
+    let buf_dy = s.binding(block,0)
+    let buf_u = s.binding(block,1)
+    let buf_dp = s.binding(block,2)
+    let pf = s.ptr(12,f)
+    let pc = s.global(9,s.packed_block([u,u,u]))
+    let pu = s.ptr(9,u)
+    let wgid = s.builtin(26)
+    let lid = s.builtin(27)
+    s.begin([wgid,lid],VK_NORM_THREADS,1,1)
+    let zero = s.cu(0)
+    let fzero = s.cf(0.0)
+    let rows = s.load(u,s.chain(pu,pc,[zero]))
+    let n = s.load(u,s.chain(pu,pc,[s.cu(1)]))
+    let base = s.load(u,s.chain(pu,pc,[s.cu(2)]))
+    let j = s.iadd(s.imul(s.extract(u,s.load(v3,wgid),0),s.cu(VK_NORM_THREADS)),s.extract(u,s.load(v3,lid),0))
+    let g = s.local(f)
+    let bsum = s.local(f)
+    s.store(g,fzero)
+    s.store(bsum,fzero)
+    let inside = s.id()
+    let out = s.id()
+    let live = s.ult(j,n)
+    s.selection(out)
+    s.branch_if(live,inside,out)
+    s.label(inside)
+    let r = vk_loop(mut s,zero,rows)
+    let at = s.iadd(s.imul(r.j,n),j)
+    let dy = s.load(f,s.chain(pf,buf_dy,[zero,at]))
+    s.store(g,s.fadd(s.load(f,g),s.fmul(dy,s.load(f,s.chain(pf,buf_u,[zero,at])))))
+    s.store(bsum,s.fadd(s.load(f,bsum),dy))
+    vk_loop_end(mut s,r,s.cu(1))
+    let wg = s.chain(pf,buf_dp,[zero,s.iadd(base,j)])
+    s.store(wg,s.fadd(s.load(f,wg),s.load(f,g)))
+    let bg = s.chain(pf,buf_dp,[zero,s.iadd(s.iadd(base,n),j)])
+    s.store(bg,s.fadd(s.load(f,bg),s.load(f,bsum)))
+    s.branch(out)
+    s.label(out)
+    s.finish()
+}
+
+struct VkNormKernels { forward: VkKernel, back: VkKernel, params: VkKernel }
+
+fn vk_norm_kernels(ctx: VkContext) -> VkNormKernels needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    VkNormKernels { forward: vk_kernel(ctx,vk_norm_spirv(),5,12)?, back: vk_kernel(ctx,vk_norm_back_spirv(),5,8)?, params: vk_kernel(ctx,vk_norm_params_spirv(),3,12)? }
+}
+
+fn vk_drop_norm(ctx: VkContext, move k: VkNormKernels) needs { Vk } {
+    vk_drop_kernel(ctx,move k.forward)
+    vk_drop_kernel(ctx,move k.back)
+    vk_drop_kernel(ctx,move k.params)
+}
+
+priv fn vk_norm_shape(rows: u64, n: u64, base: u64, p: VkBuffer, rowed: [u64], inv: VkBuffer) -> bool {
+    let limit: u64 = 4294967295
+    if rows == 0 || n == 0 || rows > 65535 || rows*n >= limit || base+2*n >= limit || 4*(base+2*n) > p.bytes || 4*rows > inv.bytes { return false }
+    for b in rowed { if 4*rows*n > b { return false } }
+    true
+}
+
+// Records the forward pass for `rows` rows of n: y, unit = (x - mean)*inv and inv per row.
+fn vk_norm(ctx: VkContext, k: VkNormKernels, x: VkBuffer, p: VkBuffer, base: u64, eps: f32, y: VkBuffer, unit: VkBuffer, inv: VkBuffer, rows: u64, n: u64)
+    needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    if !vk_norm_shape(rows,n,base,p,[x.bytes,y.bytes,unit.bytes],inv) { fail VkError.Shape }
+    vk_dispatch(ctx,k.forward,[x.buf,p.buf,y.buf,unit.buf,inv.buf],[n.to_u32(),base.to_u32(),eps.to_bits()],rows.to_u32(),1,1)?
+}
+
+// Records the backward pass: dx, and the weight and bias gradients added to dp[base..base+2n].
+// The two dispatches read the same inputs and write different buffers, so they need no barrier between them.
+fn vk_norm_back(ctx: VkContext, k: VkNormKernels, dy: VkBuffer, p: VkBuffer, base: u64, unit: VkBuffer, inv: VkBuffer, dx: VkBuffer, dp: VkBuffer, rows: u64, n: u64)
+    needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    if !vk_norm_shape(rows,n,base,p,[dy.bytes,unit.bytes,dx.bytes],inv) || 4*(base+2*n) > dp.bytes { fail VkError.Shape }
+    vk_dispatch(ctx,k.back,[dy.buf,p.buf,unit.buf,inv.buf,dx.buf],[n.to_u32(),base.to_u32()],rows.to_u32(),1,1)?
+    vk_dispatch(ctx,k.params,[dy.buf,unit.buf,dp.buf],[rows.to_u32(),n.to_u32(),base.to_u32()],((n+63)/64).to_u32(),1,1)?
+}

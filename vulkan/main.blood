@@ -2,7 +2,7 @@ namespace bloodtorch
 
 // Vulkan check program. Arguments:
 //   devices   the chosen device and its driver, or "vulkan unavailable" / "vulkan no-device" (exit code 0)
-//   check     every product of vk_check_cases and GELU of vk_gelu_cases against a float64 CPU result
+//   check     every product of vk_check_cases, GELU of vk_gelu_cases and layer norm of vk_norm_cases against a float64 CPU result
 //   bench     time of each product of vk_bench_cases, from GPU timestamps and from the wall clock
 // Inputs are 24-bit values in [-1, 1) from a fixed LCG, exact in f32.
 
@@ -239,6 +239,162 @@ fn vk_gelu_refusals(ctx: VkContext, k: VkKernel) -> f64 needs { Vk, VkMem, std.U
     }
     if ok { 0.0 } else { 1.0e300 }
 }
+struct VkNormCase { name: str, rows: u64, n: u64, scale: f32, shift: f32 }
+
+// Rows of one element, short rows, rows longer than the 64 threads with a remainder, constant rows, rows with a
+// large mean and small spread, and every norm of training at widths 64 to 320 with 1,024 rows.
+fn vk_norm_cases() -> Vec<VkNormCase> {
+    let v = Vec.new<VkNormCase>()
+    v.push(VkNormCase { name: "norm 1x1", rows: 1, n: 1, scale: 4.0, shift: 0.0 })
+    v.push(VkNormCase { name: "norm 3x5", rows: 3, n: 5, scale: 4.0, shift: 0.0 })
+    v.push(VkNormCase { name: "norm 5x1000", rows: 5, n: 1000, scale: 4.0, shift: 0.0 })
+    v.push(VkNormCase { name: "norm constant rows", rows: 4, n: 100, scale: 0.0, shift: 0.3 })
+    v.push(VkNormCase { name: "norm mean 1000", rows: 2, n: 64, scale: 4.0, shift: 1000.0 })
+    for w in [64u64,128,192,320] { v.push(VkNormCase { name: "norm w${w}", rows: 1024, n: w, scale: 4.0, shift: 0.0 }) }
+    v
+}
+
+priv fn vk_ratio(err: f64, bound: f64) -> f64 { if bound > 0.0 { err/bound } else if err == 0.0 { 0.0 } else { 1.0e300 } }
+
+// Largest ratios of |gpu - ref| to twice the first-order error bound, (forward, backward). With u = 2^-24, M the
+// mean of |x|, var the variance, s = var + eps and Emean = (n+5)*u*M, the error of the mean:
+//   inv:  inv*dinv, dinv = ((n+8)*u*var + Emean^2 + u*s)/(2*s) + 4u (inversesqrt within 2 ulp)
+//   unit: Emean*inv + |unit|*(2u + dinv), y: |w|*Eunit + u*|unit*w| + u*|y|
+//   dx:   inv*(u*|d| + Eq + u*|r|) + u*|dx|, d = dy*w, t = sum(d) + unit*sum(d*unit), q = t/n, r = d - q,
+//         Eq = (n*u*sum|d| + |unit|*(n+1)*u*sum|d*unit| + u*|unit*sum(d*unit)| + 6u*|t|)/n
+//   dp:   rows*u*sum|dy*unit| + u*|dp| for the weight, rows*u*sum|dy| + u*|dp| for the bias; others unchanged.
+// Division is within 2.5 ulp. The backward pass takes the unit and inv of the GPU as its inputs. The buffers of rows
+// hold 300 more elements than the kernels are given, inv 3 more, and those must stay unchanged.
+fn vk_norm_check_one(ctx: VkContext, k: VkNormKernels, c: VkNormCase) -> (f64, f64) needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let rows = c.rows
+    let n = c.n
+    let base: u64 = 7
+    let np = base+2*n+3
+    let hx = vk_fill(rows*n,41)
+    for i in 0..hx.len() { hx[i] = hx[i]*c.scale+c.shift }
+    let hp = vk_fill(np,53)
+    for j in 0..n { hp[base+j] = 1.0+0.5*hp[base+j]; hp[base+n+j] = 0.1*hp[base+n+j] }
+    let hdy = vk_fill(rows*n,67)
+    let hdp = vk_fill(np,79)
+    let eps: f32 = 0.00001
+    let total = rows*n+300
+    let marks = Vec.filled<f32>(total,7.0)
+    let x = vk_buffer(ctx,4*rows*n,false)?
+    let p = vk_buffer(ctx,4*np,false)?
+    let y = vk_buffer(ctx,4*total,false)?
+    let un = vk_buffer(ctx,4*total,false)?
+    let iv = vk_buffer(ctx,4*(rows+3),false)?
+    let dy = vk_buffer(ctx,4*rows*n,false)?
+    let dx = vk_buffer(ctx,4*total,false)?
+    let dp = vk_buffer(ctx,4*np,false)?
+    vk_upload(ctx,y,0,marks)?
+    vk_upload(ctx,un,0,marks)?
+    vk_upload(ctx,dx,0,marks)?
+    vk_upload(ctx,iv,0,marks[0..(rows+3)])?
+    vk_upload(ctx,x,0,hx)?
+    vk_upload(ctx,p,0,hp)?
+    vk_upload(ctx,dy,0,hdy)?
+    vk_upload(ctx,dp,0,hdp)?
+    vk_begin(ctx)?
+    vk_norm(ctx,k,x,p,base,eps,y,un,iv,rows,n)?
+    vk_barrier(ctx)
+    vk_norm_back(ctx,k,dy,p,base,un,iv,dx,dp,rows,n)?
+    vk_barrier(ctx)
+    vk_submit(ctx)?
+    let gy = vk_download(ctx,y,0,total)?
+    let gu = vk_download(ctx,un,0,total)?
+    let gi = vk_download(ctx,iv,0,rows+3)?
+    let gx = vk_download(ctx,dx,0,total)?
+    let gp = vk_download(ctx,dp,0,np)?
+    vk_drop(ctx,move x); vk_drop(ctx,move p); vk_drop(ctx,move y); vk_drop(ctx,move un)
+    vk_drop(ctx,move iv); vk_drop(ctx,move dy); vk_drop(ctx,move dx); vk_drop(ctx,move dp)
+    let u: f64 = 1.0/16777216.0
+    let nn = n.to_f64()
+    let fwd: f64 = 0.0
+    let back: f64 = 0.0
+    for i in (rows*n)..total { if gy[i] != 7.0 || gu[i] != 7.0 { fwd = 1.0e300 }; if gx[i] != 7.0 { back = 1.0e300 } }
+    for i in rows..(rows+3) { if gi[i] != 7.0 { fwd = 1.0e300 } }
+    for r in 0..rows {
+        let sum: f64 = 0.0
+        let abs: f64 = 0.0
+        for j in 0..n { sum = sum+hx[r*n+j].to_f64(); abs = abs+std.f64.abs(hx[r*n+j].to_f64()) }
+        let mean = sum/nn
+        let var: f64 = 0.0
+        for j in 0..n { let a = hx[r*n+j].to_f64()-mean; var = var+a*a }
+        var = var/nn
+        let s = var+eps.to_f64()
+        let inv = 1.0/std.f64.sqrt(s)
+        let emean = (nn+5.0)*u*(abs/nn)
+        let dinv = ((nn+8.0)*u*var+emean*emean+u*s)/(2.0*s)+4.0*u
+        fwd = std.f64.max(fwd,vk_ratio(std.f64.abs(gi[r].to_f64()-inv),2.0*inv*dinv))
+        for j in 0..n {
+            let unit = (hx[r*n+j].to_f64()-mean)*inv
+            let w = hp[base+j].to_f64()
+            let want = unit*w+hp[base+n+j].to_f64()
+            let eu = emean*inv+std.f64.abs(unit)*(2.0*u+dinv)
+            let ey = std.f64.abs(w)*eu+u*std.f64.abs(unit*w)+u*std.f64.abs(want)
+            fwd = std.f64.max(fwd,vk_ratio(std.f64.abs(gu[r*n+j].to_f64()-unit),2.0*eu))
+            fwd = std.f64.max(fwd,vk_ratio(std.f64.abs(gy[r*n+j].to_f64()-want),2.0*ey))
+        }
+        let ds: f64 = 0.0
+        let da: f64 = 0.0
+        let dc: f64 = 0.0
+        let db: f64 = 0.0
+        for j in 0..n {
+            let d = hdy[r*n+j].to_f64()*hp[base+j].to_f64()
+            let du = d*gu[r*n+j].to_f64()
+            ds = ds+d; da = da+std.f64.abs(d); dc = dc+du; db = db+std.f64.abs(du)
+        }
+        let gi64 = gi[r].to_f64()
+        for j in 0..n {
+            let unit = gu[r*n+j].to_f64()
+            let d = hdy[r*n+j].to_f64()*hp[base+j].to_f64()
+            let t = ds+unit*dc
+            let rr = d-t/nn
+            let want = gi64*rr
+            let eq = (nn*u*da+std.f64.abs(unit)*(nn+1.0)*u*db+u*std.f64.abs(unit*dc)+6.0*u*std.f64.abs(t))/nn
+            let ex = gi64*(u*std.f64.abs(d)+eq+u*std.f64.abs(rr))+u*std.f64.abs(want)
+            back = std.f64.max(back,vk_ratio(std.f64.abs(gx[r*n+j].to_f64()-want),2.0*ex))
+        }
+    }
+    for i in 0..np {
+        let want = hdp[i].to_f64()
+        let bound: f64 = 0.0
+        if i >= base && i < base+2*n {
+            let j = (i-base)%n
+            let abs: f64 = 0.0
+            for r in 0..rows {
+                let t = if i < base+n { hdy[r*n+j].to_f64()*gu[r*n+j].to_f64() } else { hdy[r*n+j].to_f64() }
+                want = want+t
+                abs = abs+std.f64.abs(t)
+            }
+            bound = 2.0*(rows.to_f64()*u*abs+u*std.f64.abs(want))
+        }
+        back = std.f64.max(back,vk_ratio(std.f64.abs(gp[i].to_f64()-want),bound))
+    }
+    (fwd, back)
+}
+
+// 0 if vk_norm and vk_norm_back refuse more rows than one dispatch covers and a short buffer, else 1e300.
+fn vk_norm_refusals(ctx: VkContext, k: VkNormKernels) -> f64 needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let b = vk_buffer(ctx,4*65536*2,false)?
+    vk_begin(ctx)?
+    let rs = Vec.new<Result<(), VkError>>()
+    rs.push(try vk_norm(ctx,k,b,b,0,0.00001,b,b,b,65536,1))
+    rs.push(try vk_norm(ctx,k,b,b,0,0.00001,b,b,b,2,65537))
+    rs.push(try vk_norm_back(ctx,k,b,b,0,b,b,b,b,65536,1))
+    rs.push(try vk_norm_back(ctx,k,b,b,0,b,b,b,b,2,65537))
+    vk_submit(ctx)?
+    vk_drop(ctx,move b)
+    let ok = true
+    for r in rs {
+        match r {
+            .Ok(v) => { ok = false },
+            .Err(e) => { if e != VkError.Shape { ok = false } },
+        }
+    }
+    if ok { 0.0 } else { 1.0e300 }
+}
 // Products per round of the timing: about 4e10 floating-point operations, at least 5 and at most 2,560.
 priv fn vk_reps(g: VkGemm) -> u64 {
     std.num.max(5,std.num.min(2560,40000000000/(2*g.m*g.n*g.k*g.batch)))
@@ -352,7 +508,21 @@ pub fn main() fails { std.sys.IoError, std.Malformed, VkError } {
                 if refused > 1.0 { failed = failed+1 }
                 std.sys.Stdio.write_out("check,gelu refusals,2,$refused,${if refused <= 1.0 { "pass" } else { "fail" }}\n")?
                 vk_drop_kernel(ctx,move gelu)
-                std.sys.Stdio.write_out("checked ${cases.len()} products and ${more.len()+1} GELU cases, $failed failed\n")?
+                let nk = vk_norm_kernels(ctx)?
+                let norms = vk_norm_cases()
+                for c in norms {
+                    let r = vk_norm_check_one(ctx,nk,c)?
+                    for part in [("forward",r.0),("backward",r.1)] {
+                        let ok = part.1 <= 1.0
+                        if !ok { failed = failed+1 }
+                        std.sys.Stdio.write_out("check,${c.name} ${part.0},${c.rows}x${c.n},${part.1},${if ok { "pass" } else { "fail" }}\n")?
+                    }
+                }
+                let nrefused = vk_norm_refusals(ctx,nk)?
+                if nrefused > 1.0 { failed = failed+1 }
+                std.sys.Stdio.write_out("check,norm refusals,4,$nrefused,${if nrefused <= 1.0 { "pass" } else { "fail" }}\n")?
+                vk_drop_norm(ctx,move nk)
+                std.sys.Stdio.write_out("checked ${cases.len()} products, ${more.len()+1} GELU cases and ${2*norms.len()+1} layer norm cases, $failed failed\n")?
                 if failed > 0 { vk_close(move ctx); fail std.Malformed { at: failed } }
             }
         } else if cmd != "devices" {

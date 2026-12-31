@@ -228,8 +228,10 @@ fn Spv.feq(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(180,s.tbool(),a,b) }
 fn Spv.flt(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(184,s.tbool(),a,b) }
 fn Spv.fsub(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(131,s.tf32(),a,b) }
 fn Spv.fdiv(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(136,s.tf32(),a,b) }
+fn Spv.ieq(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(170,s.tbool(),a,b) }
+fn Spv.utof(mut s: Spv, a: u32) -> u32 { let r = s.id(); s.put(.Body,112,[s.tf32(),r,a]); r }
 
-// An instruction of the GLSL.std.450 set with one operand, such as 4 FAbs or 27 Exp. The set is imported once.
+// An instruction of the GLSL.std.450 set with one operand, such as 4 FAbs, 27 Exp or 32 InverseSqrt. The set is imported once.
 fn Spv.ext1(mut s: Spv, ty: u32, inst: u32, a: u32) -> u32 {
     if s.glsl == 0 {
         s.glsl = s.id()
