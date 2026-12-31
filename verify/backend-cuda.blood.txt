@@ -99,6 +99,12 @@ fn unsupported(mut t: Tally) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bl
     let z = bloodtorch.CudaBackend.upload(mut b,odd.view())?
     let shape: Option<bloodtorch.BackendError> = try { let _ = bloodtorch.CudaBackend.binary(mut b,x,z,.Add)?; Option.None } catch { e => .Some(e) }
     note(mut t,"incompatible shapes are a tensor error and launch nothing",shape == Option.Some(bloodtorch.BackendError.Tensor { error: bloodtorch.TensorError.Broadcast { axis: 1 } }) && counts(b) == 0)?
+    let cube = quarter([2,2,2],1)?
+    let deep = bloodtorch.CudaBackend.upload(mut b,cube.view())?
+    let live2 = b.live()
+    let rank: Option<bloodtorch.BackendError> = try { let _ = bloodtorch.CudaBackend.matmul(mut b,deep,deep)?; Option.None } catch { e => .Some(e) }
+    note(mut t,"matmul beyond rank 2 is unsupported and changes nothing",rank == Option.Some(bloodtorch.BackendError.Unsupported { op: .Matmul, device: .Cuda { index: 0 } }) && b.live() == live2 && counts(b) == 0)?
+    bloodtorch.CudaBackend.release(mut b,move deep)?
     // Control: the supported operation runs, is counted by the adapter and by the context.
     let s = bloodtorch.CudaBackend.binary(mut b,x,y,.Add)?
     note(mut t,"supported add is counted once by both counters",b.dispatched(.Add) == 1 && b.launched(.Add) == 1)?

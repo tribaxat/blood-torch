@@ -88,6 +88,22 @@ test "backend unsupported dtypes and operations are typed refusals that count no
     assert b.dispatched(.Add) == 1 && b.live() == 24 && sum.at([1,2]) == x.at([1,2])+y.at([1,2])
 }
 
+test "backend a matmul mismatch and a bad axis are tensor errors that count nothing" {
+    let b = CpuBackend.open(.Auto)?
+    let x = bk_filled([2,3],1)?
+    let held = b.upload(x.view())?
+    let live = b.live()
+    let bad: Option<BackendError> = try { let _ = b.matmul(held,held)?; Option.None } catch { e => .Some(e) }
+    assert bad == Option.Some(BackendError.Tensor { error: TensorError.Length { expected: 3, actual: 2 } })
+    let axis: Option<BackendError> = try { let _ = b.reduce(held,[5],false,.Sum)?; Option.None } catch { e => .Some(e) }
+    assert axis == Option.Some(BackendError.Tensor { error: TensorError.Axis { axis: 5, rank: 2 } })
+    assert b.live() == live && b.dispatched(.Matmul) == 0 && b.dispatched(.Sum) == 0
+    // Control: compatible operands run and are counted once.
+    let w = bk_filled([3,2],2)?
+    let p = b.matmul(held,w)?
+    assert b.dispatched(.Matmul) == 1 && b.live() == live+16 && p.layout().len() == 4
+}
+
 test "backend the diagnostic shows what ran and matches the CPU operators" {
     let b = CpuBackend.open(.Cpu)?
     let x = bk_filled([2,3],1)?

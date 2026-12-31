@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 # Checks the shared backend contract (docs/backend.md).
-# Default: runs the CPU adapter tests of backend_tests.blood and requires every one to execute and pass.
+# Default: runs the CPU adapter tests of backend_contract_tests.blood and requires every one to execute and pass.
 # -Gpu: also builds verify/backend-cuda.blood.txt against the staged library and runs it on the local
 # GPU. That fixture compares the CUDA adapter with the CPU adapter and tries missing devices, refused
 # allocations and unsupported operations. Run the -Gpu part alone, with the gpu lock held.
@@ -12,8 +12,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
-$expectedTests = 7
-$expectedCases = 31
+$expectedTests = 8
+$expectedCases = 32
 . "$root/scripts/windows.ps1"
 $old = $env:Path,$env:LIB,$env:BLOOD_CC,$env:BLOOD_NO_VERDICT_CACHE
 try {

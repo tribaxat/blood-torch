@@ -9,13 +9,23 @@ struct CudaBackend {
     priv ctx: CudaContext, priv index: u64, priv requested: DeviceRequest, priv peak: u64, priv limit: u64, priv log: DispatchLog
 }
 
-priv fn cuda_backend_error(e: CudaError, op: BackendOp, limit: u64) -> BackendError {
+// The operation the context refused, as the contract names it. Custom has no contract name: `fallback` stands in.
+priv fn cuda_backend_from(op: CudaOp, fallback: BackendOp) -> BackendOp {
+    match op {
+        .Add => BackendOp.Add, .Sub => BackendOp.Sub, .Mul => BackendOp.Mul, .Div => BackendOp.Div,
+        .Sum => BackendOp.Sum, .Mean => BackendOp.Mean, .Max => BackendOp.Max, .Matmul => BackendOp.Matmul,
+        .Custom => fallback,
+    }
+}
+
+// `fallback` names the call for an Unsupported error without an operation of its own. `index` is the adapter's device.
+priv fn cuda_backend_error(e: CudaError, fallback: BackendOp, index: u64, limit: u64) -> BackendError {
     match e {
         .NoDevice { index, status } => BackendError.Unavailable { device: .Cuda { index } },
         .OutOfMemory { bytes, status } => BackendError.OutOfMemory { bytes, limit },
         .Driver { call, status } => BackendError.Driver { status },
-        .Unsupported { op: _ } => BackendError.Unsupported { op, device: .Cuda { index: 0 } },
-        .UnsupportedLayout { op: _ } => BackendError.Unsupported { op, device: .Cuda { index: 0 } },
+        .Unsupported { op } => BackendError.Unsupported { op: cuda_backend_from(op,fallback), device: .Cuda { index } },
+        .UnsupportedLayout { op } => BackendError.Unsupported { op: cuda_backend_from(op,fallback), device: .Cuda { index } },
         .ForeignTensor => BackendError.Foreign,
     }
 }
@@ -31,7 +41,7 @@ priv fn cuda_backend_op(op: BackendOp) -> CudaOp {
 // before the driver is touched. A missing driver or device is Unavailable and nothing stays open.
 fn CudaBackend.open(request: DeviceRequest) -> CudaBackend needs { Cuda } fails { BackendError } {
     if request is .Cuda { index } {
-        let ctx = try { CudaContext.open(index)? } catch { e => fail cuda_backend_error(e,.Add,std.u64.MAX) }
+        let ctx = try { CudaContext.open(index)? } catch { e => fail cuda_backend_error(e,.Add,index,std.u64.MAX) }
         return CudaBackend { ctx, index, requested: request, peak: 0, limit: std.u64.MAX, log: DispatchLog.new() }
     }
     fail BackendError.Request
@@ -55,7 +65,7 @@ fn CudaBackend.dispatched(b: CudaBackend, op: BackendOp) -> u64 { b.log.count(op
 fn CudaBackend.launched(b: CudaBackend, op: BackendOp) -> u64 { b.ctx.launched(cuda_backend_op(op)) }
 fn CudaBackend.diagnostic(b: CudaBackend) -> str { b.log.report("cuda:${b.index}",b.requested,b.ctx.live(),b.peak) }
 fn CudaBackend.free_bytes(b: CudaBackend) -> u64 needs { Cuda } fails { BackendError } {
-    try { b.ctx.free_bytes()? } catch { e => fail cuda_backend_error(e,.Add,b.limit) }
+    try { b.ctx.free_bytes()? } catch { e => fail cuda_backend_error(e,.Add,b.index,b.limit) }
 }
 
 // Every call already waited for the device. The fence is for callers that expect one.
@@ -67,23 +77,23 @@ fn CudaBackend.sync(b: CudaBackend) needs { Cuda } fails { BackendError } {
 priv fn CudaBackend.note(mut b: CudaBackend) { if b.ctx.live() > b.peak { b.peak = b.ctx.live() } }
 
 fn CudaBackend.zeros(mut b: CudaBackend, shape: [u64], dtype: DType) -> CudaTensor needs { Cuda } fails { BackendError } {
-    let t = try { CudaTensor.zeros(mut b.ctx,shape,dtype)? } catch { CudaError.NoDevice { status, .. } | CudaError.Driver { status, .. } => fail BackendError.Driver { status }, CudaError.OutOfMemory { bytes, .. } => fail BackendError.OutOfMemory { bytes, limit: b.limit }, CudaError.Unsupported { .. } | CudaError.UnsupportedLayout { .. } => fail BackendError.Unsupported { op: .Add, device: .Cuda { index: b.index } }, CudaError.ForeignTensor => fail BackendError.Foreign, e => fail BackendError.Tensor { error: e } }
+    let t = try { CudaTensor.zeros(mut b.ctx,shape,dtype)? } catch { CudaError.NoDevice { status, .. } | CudaError.Driver { status, .. } => fail BackendError.Driver { status }, CudaError.OutOfMemory { bytes, .. } => fail BackendError.OutOfMemory { bytes, limit: b.limit }, CudaError.Unsupported { op } | CudaError.UnsupportedLayout { op } => fail BackendError.Unsupported { op: cuda_backend_from(op,.Add), device: .Cuda { index: b.index } }, CudaError.ForeignTensor => fail BackendError.Foreign, e => fail BackendError.Tensor { error: e } }
     b.note()
     t
 }
 
 fn CudaBackend.upload(mut b: CudaBackend, v: TensorView) -> CudaTensor needs { Cuda } fails { BackendError } {
-    let t = try { CudaTensor.upload(mut b.ctx,v)? } catch { e => fail cuda_backend_error(e,.Add,b.limit) }
+    let t = try { CudaTensor.upload(mut b.ctx,v)? } catch { e => fail cuda_backend_error(e,.Add,b.index,b.limit) }
     b.note()
     t
 }
 
 fn CudaBackend.download(b: CudaBackend, t: CudaTensor) -> Tensor needs { Cuda } fails { BackendError } {
-    try { CudaTensor.download(b.ctx,t)? } catch { CudaError.NoDevice { status, .. } | CudaError.Driver { status, .. } => fail BackendError.Driver { status }, CudaError.OutOfMemory { bytes, .. } => fail BackendError.OutOfMemory { bytes, limit: b.limit }, CudaError.Unsupported { .. } | CudaError.UnsupportedLayout { .. } => fail BackendError.Unsupported { op: .Add, device: .Cuda { index: b.index } }, CudaError.ForeignTensor => fail BackendError.Foreign, e => fail BackendError.Tensor { error: e } }
+    try { CudaTensor.download(b.ctx,t)? } catch { CudaError.NoDevice { status, .. } | CudaError.Driver { status, .. } => fail BackendError.Driver { status }, CudaError.OutOfMemory { bytes, .. } => fail BackendError.OutOfMemory { bytes, limit: b.limit }, CudaError.Unsupported { op } | CudaError.UnsupportedLayout { op } => fail BackendError.Unsupported { op: cuda_backend_from(op,.Add), device: .Cuda { index: b.index } }, CudaError.ForeignTensor => fail BackendError.Foreign, e => fail BackendError.Tensor { error: e } }
 }
 
 fn CudaBackend.release(mut b: CudaBackend, move t: CudaTensor) needs { Cuda } fails { BackendError } {
-    try { CudaTensor.release(mut b.ctx,move t)? } catch { e => fail cuda_backend_error(e,.Add,b.limit) }
+    try { CudaTensor.release(mut b.ctx,move t)? } catch { e => fail cuda_backend_error(e,.Add,b.index,b.limit) }
 }
 
 fn CudaBackend.binary(mut b: CudaBackend, x: CudaTensor, y: CudaTensor, op: BackendOp) -> CudaTensor needs { Cuda } fails { BackendError } {
@@ -111,5 +121,5 @@ fn CudaBackend.matmul(mut b: CudaBackend, x: CudaTensor, y: CudaTensor) -> CudaT
 
 // Release every tensor first. A tensor left over shows as a nonzero live count until close frees it.
 fn CudaBackend.close(move b: CudaBackend) needs { Cuda } fails { BackendError } {
-    try { CudaContext.close(move b.ctx)? } catch { e => fail cuda_backend_error(e,.Add,std.u64.MAX) }
+    try { CudaContext.close(move b.ctx)? } catch { e => fail cuda_backend_error(e,.Add,b.index,std.u64.MAX) }
 }

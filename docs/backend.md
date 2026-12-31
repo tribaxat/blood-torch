@@ -51,14 +51,17 @@ An adapter that fails to open returns no value, so no state is left behind. `Cpu
 ## Check
 
 ```powershell
-pwsh -NoProfile -File verify/backend.ps1          # the 7 CPU adapter tests; each must run and pass
-pwsh -NoProfile -File verify/backend.ps1 -Gpu     # also 31 CUDA cases on the local GPU, alone
+pwsh -NoProfile -File verify/backend.ps1          # the 8 CPU adapter tests; each must run and pass
+pwsh -NoProfile -File verify/backend.ps1 -Gpu     # also 32 CUDA cases on the local GPU, alone
 ```
 
 The CPU tests are in [backend_contract_tests.blood](../backend_contract_tests.blood) and run in CI through `build.ps1`. The CUDA fixture is [verify/backend-cuda.blood.txt](../verify/backend-cuda.blood.txt). It compares the CUDA adapter with the CPU adapter on quarter-valued inputs, where every result must match bit for bit, and compares live bytes and counters before and after each refusal. CI has no GPU, so the CUDA cases never run there.
 
 ## Limits
 
+- The device override and the dispatch diagnostic belong to the adapters only. No command-line flag, worker option or environment variable passes a `DeviceRequest`, and the diagnostic does not cover what the trainers and workers run. Wiring one entry point changes the CLI or the worker protocol and needs the owner's decision.
+- Only a tensor from `zeros`, `upload`, `binary`, `reduce` or `matmul` of the same adapter may be released through it. The CPU adapter does not track ownership, so releasing another tensor, such as one from `download`, lowers `live()` (not below 0) without a refusal. The CUDA adapter answers `Foreign`.
+- The `Driver` refusal and a machine with no driver are not tested: the fixture cannot make a driver call fail, and CI has no GPU. Unavailable is tested at indexes that do not exist. `CudaBackend.free_bytes` and `sync` are not in the fixture. A CUDA upload cannot meet an unsupported layout, since it copies the whole storage. A matmul beyond rank 2 is the tested layout refusal, and an error from a device other than index 0 is mapped with the adapter's own index but only index 0 was run.
 - The adapters cover the tensor operations of [CUDA tensors](cuda-tensors.md): there are no model, tape or trainer entry points. The worker `Backend` of `runtime/` still selects CPU or CUDA at build time and takes no `DeviceRequest`.
 - There is no automatic choice of a device and no fallback between devices. Both belong to the conformance and fallback work that follows this contract.
 - No other device is implemented. The contract was written from the CPU and CUDA code only. A later backend can show that a method needs to change.
