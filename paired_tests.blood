@@ -140,7 +140,6 @@ test "paired byte input is checked before it allocates the float image" {
 test "paired text and target masks refuse a bad length, value, empty target and target at the first byte" {
     assert paired_refusal(Vec.filled<f32>(12,0.5),2,2,"q\na",[0u8,0,1]) is .None
     assert paired_refusal(Vec.filled<f32>(12,0.5),2,2,"",[0u8]) == .Some(PairedError.Text { len: 0 })
-    let long = Vec.filled<u8>(513,97)
     let mask = Vec.filled<u8>(513,0)
     mask[511] = 1
     mask[512] = 1
@@ -154,7 +153,6 @@ test "paired text and target masks refuse a bad length, value, empty target and 
     assert paired_refusal(Vec.filled<f32>(12,0.5),2,2,"q\na",[0u8,0,0]) == .Some(PairedError.MaskTarget)
     assert paired_refusal(Vec.filled<f32>(12,0.5),2,2,"q\na",[1u8,0,1]) == .Some(PairedError.MaskTarget)
     assert paired_refusal(Vec.filled<f32>(12,0.5),2,2,"q\na",[0u8,1,1]) is .None
-    assert long.len() == 513
 }
 
 test "scene fixture is deterministic and holds four questions per distinct 64 by 64 scene" {
@@ -177,26 +175,86 @@ test "scene fixture is deterministic and holds four questions per distinct 64 by
     assert c.len() == 28 && c[5].digest() == a[5].digest() && c[23].digest() == a[23].digest()
 }
 
+// Whether pixel (ox, oy) of quadrant q is not background. The probes below
+// are read off the pixels alone, so they check the drawing independently.
+priv fn paired_lit(e: PairedExample, q: u64, ox: u64, oy: u64) -> bool {
+    let background = 16u8.to_f32()/255.0
+    let lit = false
+    for c in 0..3 { if e.pixels().at([c,(q/2)*32+oy,(q%2)*32+ox]) != background { lit = true } }
+    lit
+}
+
+// 0 square, 1 circle, 2 triangle, 3 cross, from corner probes at +-9 and 7.
+priv fn paired_shape_at(e: PairedExample, q: u64) -> u64 {
+    if paired_lit(e,q,7,7) { 0 }
+    else if !paired_lit(e,q,23,23) { 3 }
+    else if paired_lit(e,q,25,25) { 2 }
+    else { 1 }
+}
+
+// 0 red, 1 green, 2 blue, 3 yellow, from the red channel at the centre.
+priv fn paired_colour_at(e: PairedExample, q: u64) -> u64 {
+    let r = e.pixels().at([0,(q/2)*32+16,(q%2)*32+16])
+    if r == 220u8.to_f32()/255.0 { 0 } else if r == 40u8.to_f32()/255.0 { 1 } else if r == 50u8.to_f32()/255.0 { 2 } else { 3 }
+}
+
+priv fn paired_shape_word(k: u64) -> str { if k == 0 { "square" } else if k == 1 { "circle" } else if k == 2 { "triangle" } else { "cross" } }
+priv fn paired_colour_word(k: u64) -> str { if k == 0 { "red" } else if k == 1 { "green" } else if k == 2 { "blue" } else { "yellow" } }
+priv fn paired_place_word(k: u64) -> str { if k == 0 { "top left" } else if k == 1 { "top right" } else if k == 2 { "bottom left" } else { "bottom right" } }
+
+// True when both questions are the same text, ignoring the answers.
+priv fn paired_same_question(a: PairedExample, b: PairedExample) -> bool {
+    let n: u64 = 0
+    while n < a.ids().len() && a.ids()[n] != 10 { n = n+1 }
+    let same = n < b.ids().len() && b.ids()[n] == 10
+    for i in 0..n { if i >= b.ids().len() || a.ids()[i] != b.ids()[i] { same = false } }
+    same
+}
+
+priv fn paired_ids_differ(a: PairedExample, b: PairedExample) -> bool {
+    let differ = a.ids().len() != b.ids().len()
+    for i in 0..std.num.min(a.ids().len(),b.ids().len()) { if a.ids()[i] != b.ids()[i] { differ = true } }
+    differ
+}
+
 test "scene fixture questions repeat across scenes with different answers and every answer fits the picture" {
     let all = paired_scenes(24)?
     let counts = Set.new<u64>()
-    let same_question: u64 = 0
+    let same_count: u64 = 0
+    let same_other: u64 = 0
     for i in 0..all.len() {
         let e = all[i]
+        // Objects in reading order, read from the pixels: each centre is inside any shape.
+        let objects = Vec.new<u64>()
+        for q in 0..4 { if paired_lit(e,q,16,16) { objects.push(q) } }
+        let n = objects.len()
+        assert n >= 1 && n <= 4 && n == paired_objects(e)
+        let at = objects[e.question()%n]
         if e.question() == 0 {
             assert paired_question_is(e,"how many objects are there?")
-            let n = paired_objects(e)
-            assert n >= 1 && n <= 4
             assert paired_answer_is(e,if n == 1 { "one" } else if n == 2 { "two" } else if n == 3 { "three" } else { "four" })
             counts.insert(n)
+        } else if e.question() == 1 {
+            assert paired_question_is(e,"what shape is the ${paired_colour_word(paired_colour_at(e,at))} object?")
+            assert paired_answer_is(e,paired_shape_word(paired_shape_at(e,at)))
+        } else if e.question() == 2 {
+            assert paired_question_is(e,"what colour is the ${paired_shape_word(paired_shape_at(e,at))}?")
+            assert paired_answer_is(e,paired_colour_word(paired_colour_at(e,at)))
+        } else {
+            assert paired_question_is(e,"where is the ${paired_colour_word(paired_colour_at(e,at))} object?")
+            assert paired_answer_is(e,paired_place_word(at))
         }
         assert e.mask()[e.mask().len()-1] == 1 && e.mask()[0] == 0
         for j in 0..i {
-            if all[j].question() == e.question() && all[j].scene() != e.scene() && e.question() == 0 { same_question = same_question+1 }
+            if all[j].question() == e.question() && all[j].scene() != e.scene() && paired_same_question(all[j],e) {
+                // Same question text on another scene with a different answer.
+                if paired_ids_differ(e,all[j]) { if e.question() == 0 { same_count = same_count+1 } else { same_other = same_other+1 } }
+            }
         }
     }
-    // Identical question text on different scenes, and the answers are not all alike.
-    assert same_question > 100 && counts.len() >= 3
+    assert same_count > 100 && counts.len() >= 3
+    // Questions 1 to 3 also recur with different answers.
+    assert same_other > 0
 }
 
 test "scene fixture splits whole compositions, so no scene or composition crosses a partition" {

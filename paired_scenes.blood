@@ -2,13 +2,13 @@ namespace bloodtorch
 
 // Reference fixture: 64x64 RGB scenes of one to four shapes, one per
 // quadrant, with four questions each. See docs/paired-inputs.md.
-const SCENE_SIDE: u64 = 64
-const SCENE_QUESTIONS: u64 = 4
+priv const SCENE_SIDE: u64 = 64
+priv const SCENE_QUESTIONS: u64 = 4
 
 // shape and colour per quadrant (top left, top right, bottom left, bottom
 // right). 4 means the quadrant is empty.
 @derive(Copy)
-struct Scene { shape: [u64; 4], colour: [u64; 4], count: u64 }
+priv struct Scene { shape: [u64; 4], colour: [u64; 4], count: u64 }
 
 priv fn shape_name(k: u64) -> str {
     if k == 0 { "square" } else if k == 1 { "circle" } else if k == 2 { "triangle" } else { "cross" }
@@ -43,7 +43,7 @@ priv fn permutation4(mut rng: Random) -> [u64; 4] {
     p
 }
 
-fn Scene.draw(mut rng: Random) -> Scene {
+priv fn Scene.draw(mut rng: Random) -> Scene {
     let n = 1+rng.draw(4)
     let quad = permutation4(mut rng)
     let shapes = permutation4(mut rng)
@@ -57,14 +57,14 @@ fn Scene.draw(mut rng: Random) -> Scene {
 }
 
 // Content hashes, so two draws of one arrangement are one scene.
-fn Scene.id(s: Scene) -> u64 {
+priv fn Scene.id(s: Scene) -> u64 {
     let h = paired_hash(PAIRED_BASIS,s.count)
     for q in 0..4 { h = paired_hash(paired_hash(h,s.shape[q]),s.colour[q]) }
     h
 }
 
 // The arrangement of shapes alone, ignoring colours.
-fn Scene.composition(s: Scene) -> u64 {
+priv fn Scene.composition(s: Scene) -> u64 {
     let h = paired_hash(PAIRED_BASIS,17)
     for q in 0..4 { h = paired_hash(h,s.shape[q]) }
     h
@@ -79,7 +79,7 @@ priv fn inside(shape: u64, dx: i64, dy: i64) -> bool {
     else { ax <= 10 && ay <= 10 && (ax <= 2 || ay <= 2) }
 }
 
-fn Scene.rgb8(s: Scene) -> Vec<u8> {
+priv fn Scene.rgb8(s: Scene) -> Vec<u8> {
     let out = Vec.filled<u8>(SCENE_SIDE*SCENE_SIDE*3,16)
     for y in 0..SCENE_SIDE {
         for x in 0..SCENE_SIDE {
@@ -107,7 +107,7 @@ priv fn nth_quadrant(s: Scene, k: u64) -> u64 {
 
 // Question q of a scene: 0 count, 1 shape of a colour, 2 colour of a shape,
 // 3 place of a colour. Returns the question and its answer.
-fn Scene.ask(s: Scene, q: u64) -> (str, str) {
+priv fn Scene.ask(s: Scene, q: u64) -> (str, str) {
     let at = nth_quadrant(s,q%s.count)
     if q == 0 { ("how many objects are there?", count_name(s.count)) }
     else if q == 1 { ("what shape is the ${colour_name(s.colour[at])} object?", shape_name(s.shape[at])) }

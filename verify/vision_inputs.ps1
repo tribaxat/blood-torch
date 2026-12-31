@@ -47,6 +47,7 @@ $cases = [ordered]@{
     'same-scene' = 'PairedError.DuplicateScene { scene: \d+ }'
     'same-composition' = 'PairedError.DuplicateComposition { composition: \d+ }'
 }
+$passed = $false
 Push-Location $dir
 try {
     # The Python launcher is installed in WINDIR itself, so leave that out.
@@ -78,10 +79,13 @@ try {
     $out = (./vision.exe refuse bogus 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -eq 0 -or $out -match '(?m)^accepted' -or $out -notmatch 'vision_demo.Outcome') { throw "Unknown case not refused cleanly: $out" }
     Write-Output "refused as expected: unknown case"
+    $passed = $true
 }
 finally {
     Pop-Location
     $env:Path,$env:BLOOD_CC,$env:LIB = $old
+    # Keep a failed run's folder for inspection.
+    if ($passed) { Remove-Item -LiteralPath $dir.FullName -Recurse -Force }
 }
 # A refused input exits nonzero, which the CI shell would report.
 exit 0

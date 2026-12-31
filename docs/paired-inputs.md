@@ -21,7 +21,7 @@ digest. A change to any rule below needs a new version.
 | Size | `width` and `height` each 1 to 256 (`MAX_PAIRED_SIDE`) |
 | Normalization | A byte `b` becomes the `f32` `b / 255`. Float input must already lie in 0 to 1, ends included. Mean and standard deviation scaling is not applied, and a model may add it |
 | Text | UTF-8, 1 to 512 bytes (`MAX_PAIRED_TEXT`). The ids are the bytes, 0 to 255, which are the base of every BloodTorch vocabulary. Merges are applied by the host's tokenizer, not here |
-| Target mask | One byte per id, 0 or 1. A 1 marks an id a loss may score. At least one 1, and the first id is never a target because nothing precedes it |
+| Target mask | One byte per id, 0 or 1. A 1 marks an id a loss may score. At least one 1, and the first id is never a target because nothing precedes it. The mask is per byte: the host aligns it to character boundaries, and a target may start inside a multi-byte character |
 | Identity | `scene`, `composition` and `question`, three `u64` chosen by the host. `identity()` is FNV-1a 64 over the version and the three |
 | Digest | `digest()` is FNV-1a 64 over the identity, the size, every pixel's `f32` bits, and each id with its mask bit. Equal inputs give equal digests on every machine; a changed value changes it, bar a hash collision |
 
@@ -53,7 +53,7 @@ background (16, 16, 16). It holds one to four objects, at most one per quadrant,
 each with its own shape (square, circle, triangle, cross) and colour (red,
 green, blue, yellow) in a 32 by 32 cell around its centre. The scene id and
 the composition id are hashes of the content, so two draws of one arrangement
-are one scene.
+are one scene. The scene type and its drawing are internal; the public surface is `paired_scenes` and `paired_partition`.
 
 | `question` | Text | Answer |
 | --- | --- | --- |
@@ -71,7 +71,7 @@ answers.
 ## Splitting
 
 `paired_split(composition, salt)` gives `Train` (80 percent), `Validation` (10)
-or `Test` (10) from a hash of the composition. A whole composition goes to one
+or `Test` (10) from a hash of the composition. The ratios are expected values over compositions, not exact counts, and a composition covers every recolouring and question. The 48-scene fixture gives 156, 28 and 8 examples, so its test side is two scenes. A host chooses the salt and the scene count. A whole composition goes to one
 side, and with it every scene, recolouring and question. `paired_partition`
 filters a list that way. Decide the split first. Any augmentation the host adds
 later must keep the scene and composition of its source, so a variant cannot
