@@ -1,0 +1,149 @@
+[
+  {
+    "mutation": "gelu-tanh-form",
+    "exit_code": 1,
+    "failed": 5,
+    "failed_cases": "gelu special values; gelu 1; gelu 257; gelu w64 hidden; gelu w320 hidden",
+    "stopped": false
+  },
+  {
+    "mutation": "gelu-no-sign",
+    "exit_code": 1,
+    "failed": 5,
+    "failed_cases": "gelu special values; gelu 1; gelu 257; gelu w64 hidden; gelu w320 hidden",
+    "stopped": false
+  },
+  {
+    "mutation": "gelu-slope-without-density",
+    "exit_code": 1,
+    "failed": 5,
+    "failed_cases": "gelu special values; gelu 1; gelu 257; gelu w64 hidden; gelu w320 hidden",
+    "stopped": false
+  },
+  {
+    "mutation": "gelu-a3-1.4214",
+    "exit_code": 1,
+    "failed": 4,
+    "failed_cases": "gelu special values; gelu 257; gelu w64 hidden; gelu w320 hidden",
+    "stopped": false
+  },
+  {
+    "mutation": "gelu-a3-1.42142",
+    "exit_code": 1,
+    "failed": 4,
+    "failed_cases": "gelu special values; gelu 257; gelu w64 hidden; gelu w320 hidden",
+    "stopped": false
+  },
+  {
+    "mutation": "gelu-a5-1.0614",
+    "exit_code": 1,
+    "failed": 4,
+    "failed_cases": "gelu special values; gelu 257; gelu w64 hidden; gelu w320 hidden",
+    "stopped": false
+  },
+  {
+    "mutation": "gelu-c1-0.7071",
+    "exit_code": 1,
+    "failed": 4,
+    "failed_cases": "gelu special values; gelu 257; gelu w64 hidden; gelu w320 hidden",
+    "stopped": false
+  },
+  {
+    "mutation": "gelu-no-guard",
+    "exit_code": 1,
+    "failed": 3,
+    "failed_cases": "gelu special values; gelu 1; gelu 257",
+    "stopped": false
+  },
+  {
+    "mutation": "gelu-no-count-limit",
+    "exit_code": 1,
+    "failed": 1,
+    "failed_cases": "gelu refusals",
+    "stopped": false
+  },
+  {
+    "mutation": "gelu-exact-size-refused",
+    "exit_code": 1,
+    "failed": 1,
+    "failed_cases": "gelu refusals",
+    "stopped": false
+  },
+  {
+    "mutation": "norm-one-pass-variance",
+    "exit_code": 1,
+    "failed": 9,
+    "failed_cases": "norm 1x1 forward; norm 3x5 forward; norm 5x1000 forward; norm constant rows forward; norm mean 1000 forward; norm w64 forward; norm w128 forward; norm w192 forward; norm w320 forward",
+    "stopped": false
+  },
+  {
+    "mutation": "norm-tree-without-last-step",
+    "exit_code": 1,
+    "failed": 16,
+    "failed_cases": "norm 3x5 forward; norm 3x5 backward; norm 5x1000 forward; norm 5x1000 backward; norm constant rows forward; norm constant rows backward; norm mean 1000 forward; norm mean 1000 backward; norm w64 forward; norm w64 backward; norm w128 forward; norm w128 backward; norm w192 forward; norm w192 backward; norm w320 forward; norm w320 backward",
+    "stopped": false
+  },
+  {
+    "mutation": "norm-variance-over-n-1",
+    "exit_code": 1,
+    "failed": 9,
+    "failed_cases": "norm 1x1 forward; norm 1x1 backward; norm 3x5 forward; norm 5x1000 forward; norm mean 1000 forward; norm w64 forward; norm w128 forward; norm w192 forward; norm w320 forward",
+    "stopped": false
+  },
+  {
+    "mutation": "norm-tree-without-barriers",
+    "exit_code": 0,
+    "failed": 0,
+    "failed_cases": "",
+    "stopped": false
+  },
+  {
+    "mutation": "norm-no-dispatch-limit",
+    "exit_code": 1,
+    "failed": 1,
+    "failed_cases": "norm refusals",
+    "stopped": false
+  },
+  {
+    "mutation": "norm-no-eps",
+    "exit_code": 1,
+    "failed": 5,
+    "failed_cases": "norm 1x1 forward; norm 1x1 backward; norm 3x5 forward; norm constant rows forward; norm w64 forward",
+    "stopped": false
+  },
+  {
+    "mutation": "norm-dx-without-corr",
+    "exit_code": 1,
+    "failed": 7,
+    "failed_cases": "norm 3x5 backward; norm 5x1000 backward; norm mean 1000 backward; norm w64 backward; norm w128 backward; norm w192 backward; norm w320 backward",
+    "stopped": false
+  },
+  {
+    "mutation": "norm-dp-overwritten",
+    "exit_code": 1,
+    "failed": 9,
+    "failed_cases": "norm 1x1 backward; norm 3x5 backward; norm 5x1000 backward; norm constant rows backward; norm mean 1000 backward; norm w64 backward; norm w128 backward; norm w192 backward; norm w320 backward",
+    "stopped": false
+  },
+  {
+    "mutation": "norm-write-loop-one-more",
+    "exit_code": 1,
+    "failed": 9,
+    "failed_cases": "norm 1x1 forward; norm 3x5 forward; norm 5x1000 forward; norm constant rows forward; norm mean 1000 forward; norm w64 forward; norm w128 forward; norm w192 forward; norm w320 forward",
+    "stopped": false
+  },
+  {
+    "mutation": "norm-no-row-limit",
+    "exit_code": 1,
+    "failed": 1,
+    "failed_cases": "norm refusals",
+    "stopped": false
+  },
+  {
+    "mutation": "norm-exact-size-refused",
+    "exit_code": 1,
+    "failed": 0,
+    "failed_cases": "",
+    "stopped": true
+  }
+]

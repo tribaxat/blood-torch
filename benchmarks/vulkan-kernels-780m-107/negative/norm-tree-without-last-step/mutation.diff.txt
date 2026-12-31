@@ -1,0 +1,13 @@
+diff --git a/vulkan/norm_vk.blood b/vulkan/norm_vk.blood
+index c37c23e..0c87d12 100644
+--- a/vulkan/norm_vk.blood
++++ b/vulkan/norm_vk.blood
+@@ -47,7 +47,7 @@ fn vk_tree_sum(mut s: Spv, sh: u32, tid: u32) -> u32 {
+     let pw = s.ptr(4,f)
+     s.barrier()
+     let h = VK_NORM_THREADS/2
+-    while h > 0 {
++    while h > 1 {
+         let live = s.ult(tid,s.cu(h))
+         let then = s.id()
+         let next = s.id()

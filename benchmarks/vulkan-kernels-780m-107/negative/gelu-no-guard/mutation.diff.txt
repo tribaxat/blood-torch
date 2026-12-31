@@ -1,0 +1,13 @@
+diff --git a/vulkan/gelu_vk.blood b/vulkan/gelu_vk.blood
+index 39811f9..37c6b4b 100644
+--- a/vulkan/gelu_vk.blood
++++ b/vulkan/gelu_vk.blood
+@@ -26,7 +26,7 @@ fn vk_gelu_spirv() -> Vec<u32> {
+     let i = s.iadd(s.imul(s.extract(u,s.load(v3,wgid),0),s.cu(256)),s.extract(u,s.load(v3,lid),0))
+     let inside = s.id()
+     let out = s.id()
+-    let live = s.ult(i,n)
++    let live = s.ult(i,s.cu(4294967295))
+     s.selection(out)
+     s.branch_if(live,inside,out)
+     s.label(inside)

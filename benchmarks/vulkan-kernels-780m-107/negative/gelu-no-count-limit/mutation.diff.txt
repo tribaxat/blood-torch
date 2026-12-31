@@ -1,0 +1,12 @@
+diff --git a/vulkan/gelu_vk.blood b/vulkan/gelu_vk.blood
+index 39811f9..1fe9a7e 100644
+--- a/vulkan/gelu_vk.blood
++++ b/vulkan/gelu_vk.blood
+@@ -49,6 +49,6 @@ fn vk_gelu_spirv() -> Vec<u32> {
+ // Records y = GELU(x) and its slope for the first n elements of each buffer, between vk_begin and vk_submit.
+ fn vk_gelu(ctx: VkContext, k: VkKernel, x: VkBuffer, y: VkBuffer, slope: VkBuffer, n: u64) needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+     if n == 0 { return }
+-    if (n+255)/256 > 65535 || 4*n > x.bytes || 4*n > y.bytes || 4*n > slope.bytes { fail VkError.Shape }
++    if 4*n > x.bytes || 4*n > y.bytes || 4*n > slope.bytes { fail VkError.Shape }
+     vk_dispatch(ctx,k,[x.buf,y.buf,slope.buf],[n.to_u32()],((n+255)/256).to_u32(),1,1)?
+ }

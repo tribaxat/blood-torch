@@ -1,0 +1,13 @@
+diff --git a/vulkan/norm_vk.blood b/vulkan/norm_vk.blood
+index c37c23e..58b2a4f 100644
+--- a/vulkan/norm_vk.blood
++++ b/vulkan/norm_vk.blood
+@@ -226,7 +226,7 @@ fn vk_norm_params_spirv() -> Vec<u32> {
+     s.store(bsum,s.fadd(s.load(f,bsum),dy))
+     vk_loop_end(mut s,r,s.cu(1))
+     let wg = s.chain(pf,buf_dp,[zero,s.iadd(base,j)])
+-    s.store(wg,s.fadd(s.load(f,wg),s.load(f,g)))
++    s.store(wg,s.load(f,g))
+     let bg = s.chain(pf,buf_dp,[zero,s.iadd(s.iadd(base,n),j)])
+     s.store(bg,s.fadd(s.load(f,bg),s.load(f,bsum)))
+     s.branch(out)

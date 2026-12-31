@@ -1,0 +1,13 @@
+diff --git a/vulkan/norm_vk.blood b/vulkan/norm_vk.blood
+index c37c23e..688d055 100644
+--- a/vulkan/norm_vk.blood
++++ b/vulkan/norm_vk.blood
+@@ -264,7 +264,7 @@ fn vk_norm(ctx: VkContext, k: VkNormKernels, x: VkBuffer, p: VkBuffer, base: u64
+ // The two dispatches read the same inputs and write different buffers, so they need no barrier between them.
+ fn vk_norm_back(ctx: VkContext, k: VkNormKernels, dy: VkBuffer, p: VkBuffer, base: u64, unit: VkBuffer, inv: VkBuffer, dx: VkBuffer, dp: VkBuffer, rows: u64, n: u64)
+     needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+-    if !vk_norm_shape(rows,n,base,p,[dy.bytes,unit.bytes,dx.bytes],inv) || 4*(base+2*n) > dp.bytes || (n+63)/64 > 65535 { fail VkError.Shape }
++    if !vk_norm_shape(rows,n,base,p,[dy.bytes,unit.bytes,dx.bytes],inv) || 4*(base+2*n) > dp.bytes { fail VkError.Shape }
+     vk_dispatch(ctx,k.back,[dy.buf,p.buf,unit.buf,inv.buf,dx.buf],[n.to_u32(),base.to_u32()],rows.to_u32(),1,1)?
+     vk_dispatch(ctx,k.params,[dy.buf,unit.buf,dp.buf],[rows.to_u32(),n.to_u32(),base.to_u32()],((n+63)/64).to_u32(),1,1)?
+ }
