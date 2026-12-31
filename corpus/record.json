@@ -1,0 +1,71 @@
+{
+  "format": 1,
+  "issue": 137,
+  "corpus": {
+    "name": "FineWeb-Edu, config sample-10BT",
+    "chosen_by": "owner",
+    "repository": "HuggingFaceFW/fineweb-edu",
+    "source": "https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu",
+    "config": "sample-10BT",
+    "revision": "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9",
+    "revision_date": "2025-07-11",
+    "config_size": "about 10 billion GPT-2 tokens in 14 Parquet files, 28,518,193,415 bytes (dataset card; manifest)",
+    "run_subset": "first 1,000,000,000 GPT-2 tokens in manifest order"
+  },
+  "terms": [
+    {
+      "name": "Open Data Commons Attribution License 1.0 (ODC-By)",
+      "url": "https://opendatacommons.org/licenses/by/1-0/",
+      "read": "2026-12-31",
+      "says": "Licenses the database and its structure and the database rights, with commercial use and derivative databases allowed. Public redistribution of the database or a derivative needs the licence text or its URI and the existing notices. A public work produced from it needs a notice that it came from the database. It does not cover rights in individual contents, such as copyright or privacy."
+    },
+    {
+      "name": "Common Crawl Terms of Use, updated 2024-03-07",
+      "url": "https://commoncrawl.org/terms-of-use",
+      "read": "2026-12-31",
+      "says": "The crawled content may carry the terms of its owners. Common Crawl takes no responsibility for it and asks users to respect third-party rights, to follow applicable law and to avoid harvesting personal information for separate use. The user indemnifies Common Crawl for claims from using it, including AI training. Counsel is advised before commercial use."
+    },
+    {
+      "name": "FineWeb-Edu dataset card, licensing section",
+      "url": "https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu",
+      "read": "2026-12-31",
+      "says": "Declares ODC-By 1.0 and states that use is also subject to the Common Crawl Terms of Use."
+    }
+  ],
+  "parts": [
+    {"path": "sample/10BT/000_00000.parquet", "terms": "ODC-By 1.0 and Common Crawl Terms of Use", "status": "included"},
+    {"path": "sample/10BT/001_00000.parquet", "terms": "ODC-By 1.0 and Common Crawl Terms of Use", "status": "included"},
+    {"path": "sample/10BT/002_00000.parquet to sample/10BT/013_00000.parquet", "terms": "ODC-By 1.0 and Common Crawl Terms of Use", "status": "not_used", "reason": "Not needed for 1,000,000,000 tokens. The terms are the same as above."}
+  ],
+  "excluded": [
+    {"what": "Rights of the individual web pages", "reason": "Neither ODC-By nor the card grants or clears them, and the corpus carries no licence per document. Exact terms of each page are unknown. The owner must accept this residual risk before a model is published; see the record text."},
+    {"what": "Any other corpus, config or Common Crawl dump", "reason": "Not read. Not part of this choice."}
+  ],
+  "split": {
+    "unit": "document, identified by the id column",
+    "heldout_rule": "SHA-256 of the UTF-8 id; the first 8 bytes as a big-endian unsigned integer, modulo 1000, equal to 0",
+    "heldout_expected_share": "0.1 percent of documents, about 1,000,000 tokens",
+    "isolation": "No document of the training data shares an id, an exact normalized text or a near-duplicate (containment 0.5 or more of 8-word shingles in either direction) with a held-out document. Training documents that do are removed; held-out documents are never removed."
+  },
+  "near_duplicate_method": {
+    "normalize": "lowercase, keep runs of the ASCII letters and digits a-z and 0-9 as words, drop all other characters",
+    "shingle": "windows of 8 consecutive words joined by one space; a document under 8 words is one shingle of all its words",
+    "held_out_and_benchmark": "remove a training document when the shingles shared with the reference document are 0.5 or more of either document's shingles",
+    "within_training": "remove the later of two training documents whose shingle Jaccard similarity is 0.8 or more",
+    "reference_implementation": "verify/corpus_record.ps1, function Test-NearDuplicate and Select-Clean, checked on a synthetic fixture",
+    "scale_note": "The reference implementation is quadratic and small. A run on 1,000,000,000 tokens needs a hashed index; it must reproduce the reference results on the fixture."
+  },
+  "benchmark_text": {
+    "method": "Apply the same shingle test with each benchmark question, passage and answer text as the reference document. Remove the training document on a match.",
+    "benchmarks": ["HellaSwag", "ARC", "MMLU", "PIQA", "OpenBookQA", "the held-out text of this record"],
+    "status": "The list is proposed. The benchmark files are not downloaded; each needs the owner's yes with its source and size."
+  },
+  "steps": [
+    {"id": "subset", "name": "Take the first 1,000,000,000 tokens in manifest order", "unit": "documents", "before": "pending", "after": "pending"},
+    {"id": "heldout", "name": "Carve out the held-out documents by the id rule", "unit": "documents", "before": "pending", "after": "pending"},
+    {"id": "heldout_overlap", "name": "Remove training documents that match a held-out document", "unit": "documents", "before": "pending", "after": "pending"},
+    {"id": "benchmark", "name": "Remove training documents that match benchmark text", "unit": "documents", "before": "pending", "after": "pending"},
+    {"id": "near_duplicate", "name": "Remove near-duplicates within the training data", "unit": "documents", "before": "pending", "after": "pending"}
+  ],
+  "counts_status": "pending: the counts need the corpus text. They are not estimated."
+}
