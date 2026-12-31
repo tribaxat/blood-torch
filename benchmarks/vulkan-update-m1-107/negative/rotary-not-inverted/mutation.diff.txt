@@ -1,0 +1,13 @@
+diff --git a/vulkan/train_vk.blood b/vulkan/train_vk.blood
+index fb4f0b2..14e332a 100644
+--- a/vulkan/train_vk.blood
++++ b/vulkan/train_vk.blood
+@@ -617,7 +617,7 @@ priv fn vk_step_on(ctx: VkContext, mut ks: VkGemmKernels, tk: VkTrainKernels, b:
+     let attn: [u32; 5] = [(rows*heads).to_u32(),w.to_u32(),time.to_u32(),heads.to_u32(),scale.to_bits()]
+     let attn4: [u32; 4] = [(rows*heads).to_u32(),w.to_u32(),time.to_u32(),heads.to_u32()]
+     let rot = [(rows*w).to_u32(),w.to_u32(),time.to_u32(),(1.0f32).to_bits()]
+-    let unrot = [(rows*w).to_u32(),w.to_u32(),time.to_u32(),(-1.0f32).to_bits()]
++    let unrot = [(rows*w).to_u32(),w.to_u32(),time.to_u32(),(1.0f32).to_bits()]
+     let add: [u32; 2] = [(rows*w).to_u32(),0]
+     let p = b[VK_P]
+     let dp = b[VK_DP]

@@ -1,6 +1,6 @@
 # Vulkan training update on an RTX 3090 (#107)
 
-The Vulkan kernels and the training update that had run only on [one Radeon 780M](../vulkan-update-780m-107/README.md) ran on one RTX 3090. The 70 products, 6 GELU cases, 19 layer norm cases and 8 update cases of `check` all passed. Each of the 17 deliberately wrong kernels or host steps of the 780M record failed at least one case, and the same cases as there. Two results differ from the 780M: a batch of random tokens [passed](#random-tokens), and layer norm without the barriers between the steps of its sum [failed](#barriers). Recorded at the clean revision `9e240a0` on 31 December 2026. This is a correctness record, not a timing.
+The Vulkan kernels and the training update first checked on [one Radeon 780M](../vulkan-update-780m-107/README.md) ran on one RTX 3090. An [Apple M1](../vulkan-update-m1-107/README.md) has its own record. The 70 products, 6 GELU cases, 19 layer norm cases and 8 update cases of `check` all passed. Each of the 17 deliberately wrong kernels or host steps of the 780M record failed at least one case, and the same cases as there. Two results differ from the 780M: a batch of random tokens [passed](#random-tokens), and layer norm without the barriers between the steps of its sum [failed](#barriers). Recorded at the clean revision `9e240a0` on 31 December 2026. This is a correctness record, not a timing.
 
 ## Machine
 
@@ -54,7 +54,7 @@ Each folder in [negative](negative) holds a change to one file as `mutation.diff
 
 Half the weight decay failed 6 × 192 by only 1.05 times its limit and 8 × 320 by 1.36 times. It passed 2 × 64 at 0.55, 4 × 128 at 0.87 and 2 × 96 at 0.80. The direct AdamW cases failed it at 210 times their bound.
 
-- <a id="barriers"></a>**Barriers.** This change comes from the [GELU and layer norm record](../vulkan-kernels-780m-107/README.md#wrong-kernels), where it passed every case on the 780M. Here every forward and backward pass of layer norm failed except the single element, where all partial sums but one are zero, by at least 23,000 times its bound. The updates failed too: they contain layer norm, and their loss and gradient norm use the same sum. This fits a GPU that runs 32 threads together, so that half of the 64 threads of a workgroup can read a partial sum before it is written. The number of threads that run together was not measured here.
+- <a id="barriers"></a>**Barriers.** This change comes from the [GELU and layer norm record](../vulkan-kernels-780m-107/README.md#wrong-kernels), where it passed every case on the 780M, at a revision without the update cases. Here every forward and backward pass of layer norm failed except the single element, where all partial sums but one are zero, by at least 23,000 times its bound. The updates failed too: they contain layer norm, and their loss and gradient norm use the same sum. This fits a GPU that runs 32 threads together, so that half of the 64 threads of a workgroup can read a partial sum before it is written. The number of threads that run together was not measured here.
 
 Two variants change the inputs rather than the code:
 
