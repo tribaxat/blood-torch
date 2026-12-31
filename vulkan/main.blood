@@ -2,7 +2,9 @@ namespace bloodtorch
 
 // Vulkan check program. Arguments:
 //   devices   the chosen device and its driver, or "vulkan unavailable" / "vulkan no-device" (exit code 0)
-//   check     every product of vk_check_cases, GELU of vk_gelu_cases and layer norm of vk_norm_cases against a float64 CPU result
+//   check     every product of vk_check_cases, GELU of vk_gelu_cases and layer norm of vk_norm_cases against a float64 CPU result,
+//             then the first two training updates of each of vk_update_shapes against the CPU model and AdamW alone
+//   update    only those updates
 //   bench     time of each product of vk_bench_cases, from GPU timestamps and from the wall clock
 // Inputs are 24-bit values in [-1, 1) from a fixed LCG, exact in f32.
 
@@ -433,6 +435,219 @@ fn vk_norm_refusals(ctx: VkContext, k: VkNormKernels) -> f64 needs { Vk, VkMem, 
     vk_refused(good,bad)
 }
 // Products per round of the timing: about 4e10 floating-point operations, at least 5 and at most 2,560.
+priv fn vk_max_diff(a: [f32], b: [f32]) -> f64 {
+    let err: f64 = 0.0
+    for i in 0..a.len() { err = std.f64.max(err,vk_ratio(std.f64.abs(a[i].to_f64()-b[i].to_f64()),1.0)) }
+    err
+}
+
+// The first two updates of a GPT of `layers` and width w on the device and with GPT.forward, cross_entropy,
+// GPT.backward and AdamW.update, at rates 0.003 and 0.001 as in the direct CUDA example, from the weights and batch of
+// the CUDA check: seed 42 and `sequences` of `time` tokens of the story corpus, 16 of 128 in the CUDA check. The second update also checks the
+// moments that the first leaves. Returns the largest of the differences in loss, gradient, updated weight and
+// gradient norm over both updates, each over the limit of the CUDA check: 1e-4, 5e-5, 5e-4 and 5e-4, and in both
+// moments of AdamW over 1e-5, the limit of verify/accumulation.ps1, or 1e300 when the second loss is not below the first.
+fn vk_update_check(ctx: VkContext, mut ks: VkGemmKernels, tk: VkTrainKernels, layers: u64, w: u64, sequences: u64, time: u64) -> f64
+    needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError, std.sys.IoError } {
+    let g = GPT { layers, width: w }
+    let p = g.init(42)
+    let seen = Map.new<str,bool>()
+    let _ = corpus(mut seen,38179,32)
+    let train = corpus(mut seen,51037,2048)
+    let rng = Random { state: 42 }
+    let b = batch_at(train,mut rng,sequences,time)
+    let ids = b.x
+    let targets = b.y
+    let opt = AdamW.new(g.count())
+    let updated = p.clone()
+    let st = vk_train_state(ctx,g,p,ids,targets,time)?
+    let worst: f64 = 0.0
+    let losses = Vec.new<f32>()
+    for step in 1..3u64 {
+        let rate: f32 = if step == 1 { 0.003 } else { 0.001 }
+        let pred = g.forward(updated,ids,time)
+        let want_loss = cross_entropy(mut pred.logits,targets,g.vocab)
+        let grad = g.backward(updated,ids,time,pred)
+        let want_norm = opt.update(mut updated,grad,rate)
+        let got = vk_train_step(ctx,mut ks,tk,st,g,time,step,rate)?
+        let dp = vk_download(ctx,st.bufs[VK_DP],0,g.count())?
+        let np = vk_download(ctx,st.bufs[VK_P],0,g.count())?
+        let dl = vk_ratio(std.f64.abs(got.0.to_f64()-want_loss.to_f64()),1.0)
+        let dg = vk_max_diff(dp,grad)
+        let dw = vk_max_diff(np,updated)
+        let dn = vk_ratio(std.f64.abs(got.1.to_f64()-want_norm.to_f64()),1.0)
+        let dm = vk_max_diff(vk_download(ctx,st.bufs[VK_M],0,g.count())?,opt.first)
+        let dv = vk_max_diff(vk_download(ctx,st.bufs[VK_V],0,g.count())?,opt.second)
+        std.sys.Stdio.write_out("update,${layers}x${w},step=$step,cpu_loss=$want_loss,gpu_loss=${got.0},cpu_norm=$want_norm,gpu_norm=${got.1},max_grad_diff=$dg,max_weight_diff=$dw,max_m_diff=$dm,max_v_diff=$dv\n")?
+        worst = std.f64.max(worst,std.f64.max(std.f64.max(dl/0.0001,dg/0.00005),std.f64.max(dw/0.0005,dn/0.0005)))
+        worst = std.f64.max(worst,std.f64.max(dm,dv)/0.00001)
+        losses.push(got.0)
+    }
+    vk_drop_state(ctx,move st)
+    if !(losses[1] < losses[0]) { return 1.0e300 }
+    worst
+}
+
+// AdamW alone through vk_adamw at step 3 and rate 0.002, on 4,099 parameters with gradients of about `scale`, so that
+// the norm of 0.5 is clipped and that of 0.01 is not, with zero and tiny gradients and moments among them, against a
+// float64 result from the same f32 constants. A parameter and both moments pass within twice the first-order error
+// bound, from each rounding, sqrt within 4.5 ulp (1/inversesqrt) and division within 2.5 ulp; the 300 floats after
+// each buffer must stay unchanged. Returns the largest ratio of error to bound.
+fn vk_adamw_check(ctx: VkContext, tk: VkTrainKernels, scale: f32) -> f64 needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let n: u64 = 4099
+    let total = n+300
+    let p = Vec.filled<f32>(total,7.0)
+    let g = Vec.filled<f32>(total,7.0)
+    let m = Vec.filled<f32>(total,7.0)
+    let v = Vec.filled<f32>(total,7.0)
+    let fp = vk_fill(n,91)
+    let fg = vk_fill(n,92)
+    let fm = vk_fill(n,93)
+    let fv = vk_fill(n,94)
+    for i in 0..n {
+        p[i] = fp[i]
+        g[i] = fg[i]*scale
+        m[i] = 0.1*fm[i]*scale
+        v[i] = 0.05*fv[i]*fv[i]*scale*scale+0.000000000001
+    }
+    let special: [(f32, f32, f32); 6] = [(0.0,0.0,0.0),(0.0,0.001,0.000001),(0.00000001,0.0,0.0),(-0.00000001,0.0,0.0),(0.000000003,0.0,0.0),(-0.000000001,0.000000001,0.000000000000000001)]
+    for k in 0..6 { g[k] = special[k].0; m[k] = special[k].1; v[k] = special[k].2 }
+    let sum: f64 = 0.0
+    for i in 0..n { sum = sum+g[i].to_f64()*g[i].to_f64() }
+    let sq32 = sum.to_f32()
+    let bufs = Vec.new<VkBuffer>()
+    for x in [p.clone(),g.clone(),m.clone(),v.clone(),[sq32].to_vec()] {
+        let b = vk_buffer(ctx,4*x.len(),false)?
+        vk_upload(ctx,b,0,x)?
+        bufs.push(b)
+    }
+    let step: u64 = 3
+    let rate: f32 = 0.002
+    vk_begin(ctx)?
+    vk_adamw(ctx,tk,bufs[0],bufs[1],bufs[2],bufs[3],bufs[4],n,step,rate)?
+    vk_submit(ctx)?
+    let gp = vk_download(ctx,bufs[0],0,total)?
+    let gm = vk_download(ctx,bufs[2],0,total)?
+    let gv = vk_download(ctx,bufs[3],0,total)?
+    for b in move bufs { vk_drop(ctx,move b) }
+    let worst: f64 = 0.0
+    for i in n..total { if gp[i] != 7.0 || gm[i] != 7.0 || gv[i] != 7.0 { worst = 1.0e300 } }
+    let u: f64 = 1.0/16777216.0
+    let c09 = (0.9f32).to_f64()
+    let c01 = (0.1f32).to_f64()
+    let c095 = (0.95f32).to_f64()
+    let c005 = (0.05f32).to_f64()
+    let mcor = (1.0f32-std.f32.pow(0.9,step.to_f32())).to_f64()
+    let vcor = (1.0f32-std.f32.pow(0.95,step.to_f32())).to_f64()
+    let keep = (1.0f32-rate*0.05).to_f64()
+    let rt = rate.to_f64()
+    let eps = (0.00000001f32).to_f64()
+    let norm = std.f64.sqrt(sq32.to_f64())
+    let c = std.f64.min(1.0,1.0/(norm+(0.000001f32).to_f64()))
+    let eg = 17.0*u
+    for i in 0..n {
+        let gc = g[i].to_f64()*c
+        let pm = m[i].to_f64()
+        let pv = v[i].to_f64()
+        let m1 = c09*pm+c01*gc
+        let dm = 2.0*u*c09*std.f64.abs(pm)+(eg+2.0*u)*c01*std.f64.abs(gc)+u*std.f64.abs(m1)
+        let v1 = c095*pv+c005*gc*gc
+        let dv = 2.0*u*c095*pv+(2.0*eg+3.0*u)*c005*gc*gc+u*v1
+        let mh = m1/mcor
+        let dmh = dm/mcor+5.0*u*std.f64.abs(mh)
+        let vh = v1/vcor
+        let dvh = dv/vcor+5.0*u*vh
+        let r = std.f64.sqrt(vh)
+        let dr = (if r > 0.0 { std.f64.min(dvh/(2.0*r),std.f64.sqrt(dvh)) } else { std.f64.sqrt(dvh) })+9.0*u*r
+        let den = r+eps
+        let dden = dr+u*den
+        let delta = mh/den
+        let dd = dmh/den+std.f64.abs(mh)*dden/(den*den)+5.0*u*std.f64.abs(delta)
+        let p1 = p[i].to_f64()*keep-rt*delta
+        let dp = u*std.f64.abs(p[i].to_f64()*keep)+rt*dd+u*rt*std.f64.abs(delta)+u*std.f64.abs(p1)
+        worst = std.f64.max(worst,vk_ratio(std.f64.abs(gm[i].to_f64()-m1),2.0*dm))
+        worst = std.f64.max(worst,vk_ratio(std.f64.abs(gv[i].to_f64()-v1),2.0*dv))
+        worst = std.f64.max(worst,vk_ratio(std.f64.abs(gp[i].to_f64()-p1),2.0*dp))
+    }
+    worst
+}
+
+priv fn vk_state_ok(ctx: VkContext, g: GPT, p: [f32], ids: [u64], targets: [u64], time: u64) needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let st = vk_train_state(ctx,g,p,ids,targets,time)?
+    vk_drop_state(ctx,move st)
+}
+
+// 0 if the training kernels accept buffers of exactly the floats they need, the most threads one dispatch covers, a
+// sum over a whole buffer, a valid batch and a vocabulary of 1,024, and refuse each alone: one float more than a buffer
+// holds, one thread more, a sum over one float more, an input or a target outside the vocabulary, rows that do not fill
+// whole sequences, sequences of 0, weights one short, a vocabulary of 1,025, a width of 48, auxiliary memory and
+// absolute positions; else 1e300.
+fn vk_train_refusals(ctx: VkContext, tk: VkTrainKernels) -> f64 needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let most: u64 = 65535*256
+    let a = vk_buffer(ctx,4*(most+1),false)?
+    let b = vk_buffer(ctx,4*(most+1),false)?
+    let part = vk_buffer(ctx,4*256,false)?
+    let one = vk_buffer(ctx,4,false)?
+    let good = Vec.new<Result<(), VkError>>()
+    let bad = Vec.new<Result<(), VkError>>()
+    vk_begin(ctx)?
+    good.push(try vk_run(ctx,tk.ew,[a,b],[most+1,most+1],[0,0],1))
+    bad.push(try vk_run(ctx,tk.ew,[a,b],[most+1,most+2],[0,0],1))
+    good.push(try vk_run(ctx,tk.ew,[a,b],[most,most],[0,0],most))
+    bad.push(try vk_run(ctx,tk.ew,[a,b],[most+1,most+1],[0,0],most+1))
+    good.push(try vk_sum(ctx,tk.sum,a,most+1,true,part,one,0))
+    bad.push(try vk_sum(ctx,tk.sum,a,most+2,true,part,one,0))
+    vk_submit(ctx)?
+    for x in [a,b,part,one] { vk_drop(ctx,move x) }
+    let g = GPT { layers: 1, width: 32 }
+    let p = g.init(1)
+    let ids = [1u64,2,3,4,5,6,7,8].to_vec()
+    let wrong = ids.clone()
+    wrong[7] = 257
+    good.push(try vk_state_ok(ctx,g,p,ids,ids,4))
+    bad.push(try vk_state_ok(ctx,g,p,wrong,ids,4))
+    bad.push(try vk_state_ok(ctx,g,p,ids,wrong,4))
+    bad.push(try vk_state_ok(ctx,g,p,ids,ids,3))
+    bad.push(try vk_state_ok(ctx,g,p,ids,ids,0))
+    bad.push(try vk_state_ok(ctx,g,p[0..(p.len()-1)],ids,ids,4))
+    let most_vocab = GPT { layers: 1, width: 32, vocab: 1024 }
+    good.push(try vk_state_ok(ctx,most_vocab,zeros(most_vocab.count()),ids,ids,4))
+    for other in [GPT { layers: 1, width: 32, vocab: 1025 },GPT { layers: 1, width: 48 },GPT { layers: 1, width: 32, memory: true },GPT { layers: 1, width: 32, absolute_head: 32 }] {
+        bad.push(try vk_state_ok(ctx,other,zeros(other.count()),ids,ids,4))
+    }
+    vk_refused(good,bad)
+}
+
+// Prints each update of vk_update_shapes as a check line and returns how many failed.
+fn vk_updates(ctx: VkContext) -> u64 needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError, std.sys.IoError } {
+    let ks = vk_gemm_kernels(ctx)?
+    let tk = vk_train_kernels(ctx)?
+    let failed: u64 = 0
+    for sh in vk_update_shapes() {
+        let r = vk_update_check(ctx,mut ks,tk,sh.0,sh.1,sh.2,sh.3)?
+        let ok = r <= 1.0
+        if !ok { failed = failed+1 }
+        std.sys.Stdio.write_out("check,update ${sh.0}x${sh.1},${sh.2}x${sh.3},$r,${if ok { "pass" } else { "fail" }}\n")?
+    }
+    for c in [("adamw clipped",0.5f32),("adamw unclipped",0.01)] {
+        let r = vk_adamw_check(ctx,tk,c.1)?
+        let ok = r <= 1.0
+        if !ok { failed = failed+1 }
+        std.sys.Stdio.write_out("check,${c.0},4099,$r,${if ok { "pass" } else { "fail" }}\n")?
+    }
+    let refused = vk_train_refusals(ctx,tk)?
+    if refused > 1.0 { failed = failed+1 }
+    std.sys.Stdio.write_out("check,train refusals,17,$refused,${if refused <= 1.0 { "pass" } else { "fail" }}\n")?
+    vk_drop_train(ctx,move tk)
+    vk_drop_gemm(ctx,move ks)
+    failed
+}
+
+// The update shapes of vk_update_check as layers, width, sequences and tokens per sequence: the small, medium and large
+// presets and 8 layers of width 320 on the batch of the CUDA check, and 2 layers of width 96 on 3 sequences of 99,
+// where no kernel has a whole number of workgroups.
+fn vk_update_shapes() -> Vec<(u64, u64, u64, u64)> { [(2u64,64u64,16u64,128u64),(4,128,16,128),(6,192,16,128),(8,320,16,128),(2,96,3,99)].to_vec() }
+
 priv fn vk_reps(g: VkGemm) -> u64 {
     std.num.max(5,std.num.min(2560,40000000000/(2*g.m*g.n*g.k*g.batch)))
 }
@@ -559,9 +774,14 @@ pub fn main() fails { std.sys.IoError, std.Malformed, VkError } {
                 if nrefused > 1.0 { failed = failed+1 }
                 std.sys.Stdio.write_out("check,norm refusals,10,$nrefused,${if nrefused <= 1.0 { "pass" } else { "fail" }}\n")?
                 vk_drop_norm(ctx,move nk)
-                std.sys.Stdio.write_out("checked ${cases.len()} products, ${more.len()+1} GELU cases and ${2*norms.len()+1} layer norm cases, $failed failed\n")?
+                failed = failed+vk_updates(ctx)?
+                std.sys.Stdio.write_out("checked ${cases.len()} products, ${more.len()+1} GELU cases, ${2*norms.len()+1} layer norm cases and ${vk_update_shapes().len()+3} update cases, $failed failed\n")?
                 if failed > 0 { vk_close(move ctx); fail std.Malformed { at: failed } }
             }
+        } else if cmd == "update" {
+            let failed = vk_updates(ctx)?
+            std.sys.Stdio.write_out("checked ${vk_update_shapes().len()+3} update cases, $failed failed\n")?
+            if failed > 0 { vk_close(move ctx); fail std.Malformed { at: failed } }
         } else if cmd != "devices" {
             vk_close(move ctx)
             fail std.Malformed { at: 0 }

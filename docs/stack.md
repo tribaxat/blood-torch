@@ -9,7 +9,7 @@ Toolchain and layout checked against `1fa3927` on 29 December 2026. See the [roo
 | Root `*.blood` | CPU library, tensors, tape, model, optimizers, tokenizer and checkpoints. Tests are in `checks.blood`, `stories.blood` and `*_tests.blood`. | Package `bloodtorch` |
 | [cli](../cli/main.blood) | Command-line trainer | Package `btcli`, imports the root package |
 | [gpu](../gpu/main.blood) | CUDA graph, PTX generation, cuBLAS bindings and standalone trainer | Built from staged copies in `runs/gpu-build` |
-| [vulkan](vulkan.md) | Vulkan binding, SPIR-V generator, matrix product, GELU and layer norm with their check. Not used by the trainer or workers yet. | Built from staged copies in `runs/vulkan-build` |
+| [vulkan](vulkan.md) | Vulkan binding, SPIR-V generator, matrix product, GELU, layer norm and one training update with their check. Not used by the trainer or workers yet. | Built from staged copies in `runs/vulkan-build`, with the root model as reference |
 | [runtime](../runtime/README.md) | JSON-lines training workers for CPU and CUDA | Built from staged copies in `runs/worker-cpu` and `runs/worker-cuda` |
 | [examples/one-step](../examples/one-step/main.blood) | Smallest library consumer | Built and run by `build.ps1` |
 | [examples/tensor](../examples/tensor/main.blood) | Tensor storage consumer | Built and run by `build.ps1` |

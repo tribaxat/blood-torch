@@ -40,13 +40,13 @@ fn vk_loop_end(mut s: Spv, l: VkLoop, step: u32) {
     s.label(l.done)
 }
 
-// Adds the VK_NORM_THREADS values of `sh`, a power of two, into sh[0] and returns it to every thread. Ends with a
-// barrier, so sh can be reused.
-fn vk_tree_sum(mut s: Spv, sh: u32, tid: u32) -> u32 {
+// Adds the `threads` values of `sh`, a power of two and the size of the workgroup, into sh[0] and returns it to every
+// thread. Ends with a barrier, so sh can be reused.
+fn vk_tree_sum(mut s: Spv, sh: u32, tid: u32, threads: u32) -> u32 {
     let f = s.tf32()
     let pw = s.ptr(4,f)
     s.barrier()
-    let h = VK_NORM_THREADS/2
+    let h = threads/2
     while h > 0 {
         let live = s.ult(tid,s.cu(h))
         let then = s.id()
@@ -103,14 +103,14 @@ fn vk_norm_spirv() -> Vec<u32> {
     s.store(acc,s.fadd(s.load(f,acc),s.load(f,s.chain(pf,buf_x,[zero,s.iadd(off,a.j)]))))
     vk_loop_end(mut s,a,step)
     s.store(s.chain(pw,sh,[tid]),s.load(f,acc))
-    let mean = s.fdiv(vk_tree_sum(mut s,sh,tid),nf)
+    let mean = s.fdiv(vk_tree_sum(mut s,sh,tid,VK_NORM_THREADS),nf)
     s.store(acc,fzero)
     let b = vk_loop(mut s,tid,n)
     let d = s.fsub(s.load(f,s.chain(pf,buf_x,[zero,s.iadd(off,b.j)])),mean)
     s.store(acc,s.fadd(s.load(f,acc),s.fmul(d,d)))
     vk_loop_end(mut s,b,step)
     s.store(s.chain(pw,sh,[tid]),s.load(f,acc))
-    let inv = s.ext1(f,32,s.fadd(s.fdiv(vk_tree_sum(mut s,sh,tid),nf),eps))
+    let inv = s.ext1(f,32,s.fadd(s.fdiv(vk_tree_sum(mut s,sh,tid,VK_NORM_THREADS),nf),eps))
     let c = vk_loop(mut s,tid,n)
     let at = s.iadd(off,c.j)
     let unit = s.fmul(s.fsub(s.load(f,s.chain(pf,buf_x,[zero,at])),mean),inv)
@@ -173,8 +173,8 @@ fn vk_norm_back_spirv() -> Vec<u32> {
     vk_loop_end(mut s,a,step)
     s.store(s.chain(pw,sh_s,[tid]),s.load(f,acc_s))
     s.store(s.chain(pw,sh_c,[tid]),s.load(f,acc_c))
-    let sum = vk_tree_sum(mut s,sh_s,tid)
-    let corr = vk_tree_sum(mut s,sh_c,tid)
+    let sum = vk_tree_sum(mut s,sh_s,tid,VK_NORM_THREADS)
+    let corr = vk_tree_sum(mut s,sh_c,tid,VK_NORM_THREADS)
     let inv = s.load(f,s.chain(pf,buf_i,[zero,row]))
     let b = vk_loop(mut s,tid,n)
     let bt = s.iadd(off,b.j)

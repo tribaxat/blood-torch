@@ -141,7 +141,8 @@ struct VkContext {
     pool: u64
 }
 
-// A buffer with its memory. `mapped` is 0 unless the memory is host visible.
+// A buffer with its memory. `mapped` is 0 unless the memory is host visible. A copy names the same buffer: drop one.
+@derive(Copy)
 struct VkBuffer { buf: u64, mem: u64, bytes: u64, mapped: u64 }
 
 // Whether this computer has a Vulkan 1.1+ loader. Calls no Vulkan function.
