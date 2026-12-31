@@ -50,7 +50,7 @@ A [Vulkan backend](docs/vulkan.md) is in progress. So far it has the matrix prod
 | Train on my own text and resume later | [JSON-lines worker](runtime/README.md) · [Streaming](docs/stream.md) · [Snapshots](docs/snapshots.md) |
 | Use BloodTorch in a Blood package | [Install with the Scheduler grant](docs/library.md#install-from-github) · [One update](examples/one-step/main.blood) |
 | Build a model from layers | [Classifier](docs/classifier.md) · [GPT](docs/composable-gpt.md) · [Custom layer](docs/extending.md) |
-| Choose a backend or model size | [Supported operations](docs/compatibility.md) · [CUDA tensors](docs/cuda-tensors.md) · [Model shapes](docs/configuration.md#model-shapes) |
+| Choose a backend or model size | [Supported operations](docs/compatibility.md) · [CUDA tensors](docs/cuda-tensors.md) · [Backend contract and device choice](docs/backend.md) · [Model shapes](docs/configuration.md#model-shapes) |
 
 The dedicated GPT trainer can split a CPU batch across eight task groups. It merges gradients in a fixed order. To reproduce the next CPU update exactly, keep the data, worker count and optimizer settings the same. The composed GPT uses a single CPU thread unless the caller splits the batch with [`GptTape.parallel_backward`](docs/composable-gpt.md#threads). Then the group count is part of the recipe as well.
 

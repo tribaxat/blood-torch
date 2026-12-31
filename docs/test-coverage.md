@@ -37,6 +37,7 @@ it already owns the behavior. The last column names extra scripts under `verify/
 
 | Source | Behavior and counterexample | Blood tests | Extra checks |
 | --- | --- | --- | --- |
+| backend_contract | Device requests and their refusals, CPU adapter allocation limits, unsupported dtypes and operations, dispatch counts and the diagnostic. A refusal is compared with live bytes, peak and counters, then with a control that succeeds. | backend_contract_tests | backend.ps1, and with -Gpu the CUDA adapter in gpu/backend_cuda.blood |
 | tensor, views | Ownership, aliasing (including direct, named and cloned output views passed to `add_into`), shapes, strides, empty and oversized layouts, invalid indexes | tensor_tests, views_tests | tensor.ps1, compatibility.ps1 |
 | operators | Scalar references, broadcasting, strided matmul, reduction tails, IEEE division, allocation bounds, parallel bit equality, caller-supplied result reuse and shape refusal | operators_tests, operators_into_tests | tensor.ps1, compatibility.ps1 |
 | tape, tape_ops, tape_views, gradcheck | Finite differences, shared gradients, gradient parts and their refusals, stale values, [shared digest mutations](autograd.md#holes-and-how-they-are-closed), refused operations and custom rules | tape_tests, tape_ops_tests, tape_views_tests, tape_custom_tests | tensor.ps1, custom-layer.ps1 |
@@ -106,6 +107,7 @@ A missing reply or failed process in a successful session fails the check.
   The [CUDA suite](cuda-tensors.md#check) also checks exact zero and overflow
   boundaries, a refused release through a different context, mixed-context
   tape leaves, and singleton broadcasts over shared matrix products.
+- `backend.ps1` runs the 7 `backend` tests of [backend_contract_tests.blood](../backend_contract_tests.blood) and requires all to run and pass. With `-Gpu` it builds [backend-cuda.blood.txt](../verify/backend-cuda.blood.txt) against the staged library and runs 31 CUDA cases alone on the GPU: refused devices, allocation limits, unsupported operations, a foreign tensor, bit equality with the CPU adapter and the dispatch counters, each refusal checked against live bytes and counters. See the [backend contract](backend.md#check). The CUDA cases are not in CI.
 - The root build exercises the workspace, CLI, one-step and tensor packages.
   `gpu/library.ps1 -Run` builds the CUDA example. Classifier, custom-layer and GPT
   consumers have separate scripts. `examples.ps1 -Local` checks local sources,

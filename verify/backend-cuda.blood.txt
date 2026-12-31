@@ -1,0 +1,173 @@
+namespace cuda_backend
+
+// Checks the CUDA adapter of the shared backend contract (docs/backend.md) and compares it
+// with the CPU adapter on exact inputs: multiples of 1/4 in -2..2, whose sums and products
+// are exact in FP32, so every result must match bit for bit. Each refusal is followed by a
+// control on the same adapter, and each case compares the live bytes and the dispatch
+// counters before and after, so a refusal that leaves partial state fails.
+
+struct Tally { n: u64 = 0, bad: u64 = 0, live: u64 = 0 }
+
+fn note(mut t: Tally, name: str, ok: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    t.n = t.n+1
+    if !ok { t.bad = t.bad+1 }
+    std.sys.Stdio.write_out("case $name ${if ok { "pass" } else { "FAIL" }}\n")?
+}
+
+// Every adapter is closed through here, so the summary counts the bytes still live at the last close.
+fn shut(mut t: Tally, move b: bloodtorch.CudaBackend) needs { bloodtorch.Cuda } fails { bloodtorch.BackendError } {
+    t.live = t.live+b.live()
+    bloodtorch.CudaBackend.close(move b)?
+}
+
+fn quarter(shape: [u64], salt: u64) -> bloodtorch.Tensor fails { bloodtorch.TensorError } {
+    let t = bloodtorch.Tensor.zeros(shape)?
+    let v = t.values_mut()
+    for i in 0..v.len() { v[i] = ((i*7+salt*3) % 17).to_f32()/4.0-2.0 }
+    t
+}
+
+fn same(a: bloodtorch.Tensor, b: bloodtorch.Tensor) -> bool {
+    let x = a.values()
+    let y = b.values()
+    if x.len() != y.len() { return false }
+    for i in 0..x.len() { if x[i] != y[i] { return false } }
+    true
+}
+
+fn counts(b: bloodtorch.CudaBackend) -> u64 {
+    let n: u64 = 0
+    for op in [bloodtorch.BackendOp.Add,.Sub,.Mul,.Div,.Sum,.Mean,.Max,.Matmul] { n = n+b.dispatched(op)*10+b.launched(op) }
+    n
+}
+
+fn opening(mut t: Tally) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.BackendError, std.sys.IoError } {
+    for bad in [bloodtorch.DeviceRequest.Auto,.Cpu] {
+        let e: Option<bloodtorch.BackendError> = try { let _ = bloodtorch.CudaBackend.open(bad)?; Option.None } catch { e => .Some(e) }
+        note(mut t,"cuda adapter refuses ${bad.name()}",e == Option.Some(bloodtorch.BackendError.Request))?
+    }
+    for index in [1000u64, 4294967296] {
+        let e: Option<bloodtorch.BackendError> = try { let _ = bloodtorch.CudaBackend.open(.Cuda { index })?; Option.None } catch { e => .Some(e) }
+        note(mut t,"missing device $index is unavailable",e == Option.Some(bloodtorch.BackendError.Unavailable { device: .Cuda { index } }))?
+    }
+    // Control: the refusals left the driver usable and nothing allocated.
+    let b = bloodtorch.CudaBackend.open(.Cuda { index: 0 })?
+    let caps = b.caps()
+    note(mut t,"a valid open after refusals starts empty",b.live() == 0 && b.peak() == 0 && counts(b) == 0 && b.name()?.len() > 0)?
+    note(mut t,"capabilities name the supported subset",caps.device == bloodtorch.TensorDevice.Cuda { index: 0 } && caps.ordered && caps.supports(.Add) && caps.supports(.Mul) && caps.supports(.Sum) && caps.supports(.Matmul) && !caps.supports(.Sub) && !caps.supports(.Div) && !caps.supports(.Mean) && !caps.supports(.Max) && !caps.bf16 && !caps.f16)?
+    shut(mut t,move b)?
+}
+
+fn allocation(mut t: Tally) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.BackendError, bloodtorch.TensorError, std.sys.IoError } {
+    let b = bloodtorch.CudaBackend.open(.Cuda { index: 0 })?
+    bloodtorch.CudaBackend.limit(mut b,64)
+    let held = bloodtorch.CudaBackend.zeros(mut b,[16],.F32)?
+    note(mut t,"allocation within the limit is counted",b.live() == 64 && b.peak() == 64)?
+    let big: Option<bloodtorch.BackendError> = try { let _ = bloodtorch.CudaBackend.zeros(mut b,[1],.F32)?; Option.None } catch { e => .Some(e) }
+    note(mut t,"refused allocation leaves live and peak unchanged",big == Option.Some(bloodtorch.BackendError.OutOfMemory { bytes: 4, limit: 64 }) && b.live() == 64 && b.peak() == 64)?
+    let host = quarter([2,3],1)?
+    let up: Option<bloodtorch.BackendError> = try { let _ = bloodtorch.CudaBackend.upload(mut b,host.view())?; Option.None } catch { e => .Some(e) }
+    note(mut t,"refused upload leaves live unchanged",up == Option.Some(bloodtorch.BackendError.OutOfMemory { bytes: 24, limit: 64 }) && b.live() == 64)?
+    bloodtorch.CudaBackend.release(mut b,move held)?
+    note(mut t,"release returns the bytes and keeps the peak",b.live() == 0 && b.peak() == 64)?
+    let again = bloodtorch.CudaBackend.zeros(mut b,[1],.F32)?
+    note(mut t,"the refused request succeeds after a release",b.live() == 4)?
+    bloodtorch.CudaBackend.release(mut b,move again)?
+    bloodtorch.CudaBackend.limit(mut b,std.u64.MAX)
+    let huge: Option<bloodtorch.BackendError> = try { let _ = bloodtorch.CudaBackend.zeros(mut b,[std.u64.MAX],.F32)?; Option.None } catch { e => .Some(e) }
+    note(mut t,"oversized shape is a tensor error and counts nothing",huge == Option.Some(bloodtorch.BackendError.Tensor { error: bloodtorch.TensorError.Oversized }) && b.live() == 0)?
+    let low: Option<bloodtorch.BackendError> = try { let _ = bloodtorch.CudaBackend.zeros(mut b,[2],.BF16)?; Option.None } catch { e => .Some(e) }
+    note(mut t,"bf16 is refused as a tensor error",low == Option.Some(bloodtorch.BackendError.Tensor { error: bloodtorch.TensorError.UnsupportedDType { dtype: .BF16 } }) && b.live() == 0)?
+    shut(mut t,move b)?
+}
+
+fn unsupported(mut t: Tally) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.BackendError, bloodtorch.TensorError, std.sys.IoError } {
+    let b = bloodtorch.CudaBackend.open(.Cuda { index: 0 })?
+    let h = quarter([2,3],1)?
+    let x = bloodtorch.CudaBackend.upload(mut b,h.view())?
+    let y = bloodtorch.CudaBackend.upload(mut b,h.view())?
+    let live = b.live()
+    for op in [bloodtorch.BackendOp.Sub,.Div,.Sum] {
+        let e: Option<bloodtorch.BackendError> = try { let _ = bloodtorch.CudaBackend.binary(mut b,x,y,op)?; Option.None } catch { e => .Some(e) }
+        note(mut t,"binary ${op.name()} is unsupported and changes nothing",e == Option.Some(bloodtorch.BackendError.Unsupported { op, device: .Cuda { index: 0 } }) && b.live() == live && counts(b) == 0)?
+    }
+    for op in [bloodtorch.BackendOp.Mean,.Max,.Add] {
+        let e: Option<bloodtorch.BackendError> = try { let _ = bloodtorch.CudaBackend.reduce(mut b,x,[0],false,op)?; Option.None } catch { e => .Some(e) }
+        note(mut t,"reduce ${op.name()} is unsupported and changes nothing",e == Option.Some(bloodtorch.BackendError.Unsupported { op, device: .Cuda { index: 0 } }) && b.live() == live && counts(b) == 0)?
+    }
+    let odd = quarter([4],1)?
+    let z = bloodtorch.CudaBackend.upload(mut b,odd.view())?
+    let shape: Option<bloodtorch.BackendError> = try { let _ = bloodtorch.CudaBackend.binary(mut b,x,z,.Add)?; Option.None } catch { e => .Some(e) }
+    note(mut t,"incompatible shapes are a tensor error and launch nothing",shape == Option.Some(bloodtorch.BackendError.Tensor { error: bloodtorch.TensorError.Broadcast { axis: 1 } }) && counts(b) == 0)?
+    // Control: the supported operation runs, is counted by the adapter and by the context.
+    let s = bloodtorch.CudaBackend.binary(mut b,x,y,.Add)?
+    note(mut t,"supported add is counted once by both counters",b.dispatched(.Add) == 1 && b.launched(.Add) == 1)?
+    bloodtorch.CudaBackend.release(mut b,move s)?
+    bloodtorch.CudaBackend.release(mut b,move z)?
+    bloodtorch.CudaBackend.release(mut b,move y)?
+    bloodtorch.CudaBackend.release(mut b,move x)?
+    // A tensor of another adapter is refused and nothing changes.
+    let other = bloodtorch.CudaBackend.open(.Cuda { index: 0 })?
+    let mine = bloodtorch.CudaBackend.upload(mut b,h.view())?
+    let theirs = bloodtorch.CudaBackend.upload(mut other,h.view())?
+    let foreign: Option<bloodtorch.BackendError> = try { let _ = bloodtorch.CudaBackend.binary(mut b,mine,theirs,.Add)?; Option.None } catch { e => .Some(e) }
+    note(mut t,"a foreign tensor is refused",foreign == Option.Some(bloodtorch.BackendError.Foreign) && b.dispatched(.Add) == 1)?
+    bloodtorch.CudaBackend.release(mut b,move mine)?
+    bloodtorch.CudaBackend.release(mut other,move theirs)?
+    shut(mut t,move other)?
+    note(mut t,"an adapter with all tensors released holds no bytes",b.live() == 0)?
+    shut(mut t,move b)?
+}
+
+fn parity(mut t: Tally) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.BackendError, bloodtorch.TensorError, std.sys.IoError } {
+    let g = bloodtorch.CudaBackend.open(.Cuda { index: 0 })?
+    let c = bloodtorch.CpuBackend.open(.Auto)?
+    let a = quarter([4,5],1)?
+    let w = quarter([5,3],2)?
+    let a2 = quarter([4,5],3)?
+    let ga = bloodtorch.CudaBackend.upload(mut g,a.view())?
+    let gw = bloodtorch.CudaBackend.upload(mut g,w.view())?
+    let ga2 = bloodtorch.CudaBackend.upload(mut g,a2.view())?
+    let ca = bloodtorch.CpuBackend.upload(mut c,a.view())?
+    let cw = bloodtorch.CpuBackend.upload(mut c,w.view())?
+    let ca2 = bloodtorch.CpuBackend.upload(mut c,a2.view())?
+    let gm = bloodtorch.CudaBackend.matmul(mut g,ga,gw)?
+    let cm = bloodtorch.CpuBackend.matmul(mut c,ca,cw)?
+    note(mut t,"matmul matches the CPU adapter",same(g.download(gm)?,cm))?
+    let gs = bloodtorch.CudaBackend.binary(mut g,ga,ga2,.Add)?
+    let cs = bloodtorch.CpuBackend.binary(mut c,ca,ca2,.Add)?
+    note(mut t,"add matches the CPU adapter",same(g.download(gs)?,cs))?
+    let gp = bloodtorch.CudaBackend.binary(mut g,ga,ga2,.Mul)?
+    let cp = bloodtorch.CpuBackend.binary(mut c,ca,ca2,.Mul)?
+    note(mut t,"mul matches the CPU adapter",same(g.download(gp)?,cp))?
+    let gr = bloodtorch.CudaBackend.reduce(mut g,gm,[0],false,.Sum)?
+    let cr = bloodtorch.CpuBackend.reduce(mut c,cm,[0],false,.Sum)?
+    note(mut t,"sum matches the CPU adapter",same(g.download(gr)?,cr))?
+    let ok = g.dispatched(.Add) == g.launched(.Add) && g.dispatched(.Mul) == g.launched(.Mul) && g.dispatched(.Sum) == g.launched(.Sum) && g.dispatched(.Matmul) == g.launched(.Matmul)
+    note(mut t,"adapter counters equal the context launch counters",ok && g.dispatched(.Matmul) == 1)?
+    let want = "device=cuda:0 requested=cuda:0 live=${g.live()} peak=${g.peak()} add=1 sub=0 mul=1 div=0 sum=1 mean=0 max=0 matmul=1"
+    note(mut t,"the diagnostic shows the actual dispatch",g.diagnostic() == want)?
+    note(mut t,"the CPU diagnostic names its own device",c.diagnostic() == "device=cpu requested=auto live=${c.live()} peak=${c.peak()} add=1 sub=0 mul=1 div=0 sum=1 mean=0 max=0 matmul=1")?
+    bloodtorch.CudaBackend.release(mut g,move gr)?
+    bloodtorch.CudaBackend.release(mut g,move gp)?
+    bloodtorch.CudaBackend.release(mut g,move gs)?
+    bloodtorch.CudaBackend.release(mut g,move gm)?
+    bloodtorch.CudaBackend.release(mut g,move ga2)?
+    bloodtorch.CudaBackend.release(mut g,move gw)?
+    bloodtorch.CudaBackend.release(mut g,move ga)?
+    note(mut t,"all device tensors are released",g.live() == 0)?
+    shut(mut t,move g)?
+}
+
+pub fn main() fails { std.Malformed, std.sys.IoError, bloodtorch.BackendError, bloodtorch.TensorError } {
+    provide { std.sys.Host, bloodtorch.Cuda } {
+        let t = Tally {}
+        std.sys.Stdio.write_out("device ${bloodtorch.device_name()?}\n")?
+        opening(mut t)?
+        allocation(mut t)?
+        unsupported(mut t)?
+        parity(mut t)?
+        std.sys.Stdio.write_out("summary cases=${t.n} failed=${t.bad} live_bytes_at_close=${t.live}\n")?
+        if t.bad > 0 || t.live != 0 { fail std.Malformed { at: t.bad } }
+    }
+}

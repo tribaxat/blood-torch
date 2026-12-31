@@ -39,6 +39,7 @@ See the [coverage map](../docs/test-coverage.md) for inputs, expectations and re
 | Worker errors, masked retries, generation, frozen models and their tokenizer | `worker-boundaries.ps1` |
 | CPU profiling refusal and exact sampler replay | `profile-replay.ps1` |
 | Library and streamed [snapshot writers](../docs/snapshots.md#verification) | `snapshot-writers.ps1` |
+| Backend contract and its CPU and CUDA adapters, see the [backend contract](../docs/backend.md#check) | `backend.ps1`, and with `-Gpu` the CUDA cases alone on an idle GPU |
 | Root scratch exclusion and invalid UTF-8 in an archive | `build-inputs.ps1` with Git and the pinned compiler, then `candidate.ps1` after commit |
 
 After changing `worker-fixture.ps1`, run all five worker checks above and
