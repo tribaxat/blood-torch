@@ -1,0 +1,4 @@
+info,matmul_tn_l,threads,1
+info,matmul_tn_l,workers_parallel,8
+check,matmul_tn_l,parallel_vs_library,0,0,pass
+sink,16.4375

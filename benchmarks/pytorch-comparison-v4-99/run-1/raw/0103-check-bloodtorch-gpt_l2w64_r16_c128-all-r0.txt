@@ -1,0 +1,4 @@
+info,gpt_l2w64_r16_c128,threads_composed,1
+info,gpt_l2w64_r16_c128,threads_specialized,8
+info,gpt_l2w64_r16_c128,threads_composed_groups,8
+sink,19.021694

@@ -66,7 +66,7 @@ Median milliseconds per complete update, lower is better. The two numbers in eac
 | 2 × 64 | 4 × 512 | 68.34 | 40.47 / 40.90 | 24.63 / 24.75 | Slower |
 | 4 × 128 | 8 × 128 | 94.28 | 54.77 / 52.97 | 38.35 / 38.73 | Slower |
 
-The four-layer update beat **compiled** PyTorch in both runs (59.90 / 59.47 ms). The first run's ranges overlapped. Each step includes forward, loss, backward, clipping and AdamW. It excludes process startup, worker messages and evaluation.
+The four-layer update beat **compiled** PyTorch in both runs (59.90 / 59.47 ms). Split into the same eight groups, the composed GPT took 54.93 / 55.74 ms against 39.66 / 40.31 ms for eager PyTorch in [two later runs](benchmarks/pytorch-comparison-v4-99/README.md). The first run's ranges overlapped. Each step includes forward, loss, backward, clipping and AdamW. It excludes process startup, worker messages and evaluation.
 
 <details>
 <summary>What made the four-layer step faster?</summary>

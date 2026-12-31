@@ -1,0 +1,3 @@
+info,matmul_nt_s,threads,8
+check,matmul_nt_s,result_vs_bloodtorch,0,0,pass
+check,matmul_nt_s,parallel_result_vs_bloodtorch,0,0,pass

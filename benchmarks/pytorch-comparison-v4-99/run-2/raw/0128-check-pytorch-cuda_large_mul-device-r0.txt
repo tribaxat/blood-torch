@@ -1,0 +1,3 @@
+info,cuda_large_mul,threads,8
+check,cuda_large_mul,result_vs_bloodtorch,0,0,pass
+info,cuda_large_mul,device,NVIDIA GeForce RTX 3090

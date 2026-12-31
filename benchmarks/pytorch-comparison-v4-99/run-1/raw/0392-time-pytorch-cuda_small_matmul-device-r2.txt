@@ -1,0 +1,12 @@
+info,cuda_small_matmul,threads,8
+check,cuda_small_matmul,result_vs_bloodtorch,0,0,pass
+check,cuda_small_matmul,random_pytorch_vs_float64,1.49448553e-06,8.37698429e-05,pass
+check,cuda_small_matmul,random_bloodtorch_vs_float64,1.49448553e-06,8.37698429e-05,pass
+info,cuda_small_matmul,device,NVIDIA GeForce RTX 3090
+window,cuda_small_matmul,library,warmup,0,200,5002700
+window,cuda_small_matmul,library,warmup,1,200,4849100
+window,cuda_small_matmul,library,sample,2,200,5852900
+window,cuda_small_matmul,library,sample,3,200,5247800
+window,cuda_small_matmul,library,sample,4,200,5375400
+window,cuda_small_matmul,library,sample,5,200,5065700
+window,cuda_small_matmul,library,sample,6,200,4978100

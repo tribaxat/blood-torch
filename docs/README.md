@@ -47,7 +47,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Pilot](pilot.md) | Repeat the 10M-class run |
 | [Ladder](ladder.md) | Repeat the 32M, 64M and 125M-class runs |
 | [Matched comparison](matched.md) | Compare a worker with PyTorch at equal quality |
-| [PyTorch comparison](pytorch-comparison.md) | Repeat CPU and CUDA workloads and read the [two v3 runs at d5e579f](../benchmarks/pytorch-comparison-91-101/README.md) or the v0.5.0 baseline |
+| [PyTorch comparison](pytorch-comparison.md) | Repeat CPU and CUDA workloads and read the [two v4 runs at 714ffee](../benchmarks/pytorch-comparison-v4-99/README.md) with the composed GPT split into task groups, the [two v3 runs at d5e579f](../benchmarks/pytorch-comparison-91-101/README.md) or the v0.5.0 baseline |
 | [GPU comparison](../GPU.md) | Set up CUDA or repeat the v0.2 comparison |
 
 ## Project

@@ -1,0 +1,17 @@
+info,sum_axis0_l,threads,1
+check,sum_axis0_l,into_vs_library,0,0,pass
+window,sum_axis0_l,library,warmup,0,5,11362400
+window,sum_axis0_l,into,warmup,0,5,11253600
+window,sum_axis0_l,into,warmup,1,5,11323300
+window,sum_axis0_l,library,warmup,1,5,11186800
+window,sum_axis0_l,library,sample,2,5,10450700
+window,sum_axis0_l,into,sample,2,5,10827700
+window,sum_axis0_l,into,sample,3,5,13404000
+window,sum_axis0_l,library,sample,3,5,12719000
+window,sum_axis0_l,library,sample,4,5,12605100
+window,sum_axis0_l,into,sample,4,5,13643500
+window,sum_axis0_l,into,sample,5,5,13508200
+window,sum_axis0_l,library,sample,5,5,11676700
+window,sum_axis0_l,library,sample,6,5,12176900
+window,sum_axis0_l,into,sample,6,5,13546600
+sink,1155.0

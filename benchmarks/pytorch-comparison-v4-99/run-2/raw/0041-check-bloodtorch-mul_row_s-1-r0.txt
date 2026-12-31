@@ -1,0 +1,3 @@
+info,mul_row_s,threads,1
+check,mul_row_s,into_vs_library,0,0,pass
+sink,2.5

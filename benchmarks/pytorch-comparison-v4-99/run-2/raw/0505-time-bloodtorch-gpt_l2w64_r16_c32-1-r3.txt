@@ -1,0 +1,17 @@
+info,gpt_l2w64_r16_c32,threads_composed,1
+info,gpt_l2w64_r16_c32,threads_specialized,1
+window,gpt_l2w64_r16_c32,specialized,warmup,0,10,218522900
+window,gpt_l2w64_r16_c32,composed,warmup,0,10,208123500
+window,gpt_l2w64_r16_c32,composed,warmup,1,10,207197700
+window,gpt_l2w64_r16_c32,specialized,warmup,1,10,217035500
+window,gpt_l2w64_r16_c32,specialized,sample,2,10,217467100
+window,gpt_l2w64_r16_c32,composed,sample,2,10,209822800
+window,gpt_l2w64_r16_c32,composed,sample,3,10,209662100
+window,gpt_l2w64_r16_c32,specialized,sample,3,10,215642500
+window,gpt_l2w64_r16_c32,specialized,sample,4,10,217315500
+window,gpt_l2w64_r16_c32,composed,sample,4,10,211164200
+window,gpt_l2w64_r16_c32,composed,sample,5,10,213356600
+window,gpt_l2w64_r16_c32,specialized,sample,5,10,218680200
+window,gpt_l2w64_r16_c32,specialized,sample,6,10,218349200
+window,gpt_l2w64_r16_c32,composed,sample,6,10,207980400
+sink,211.56766

@@ -1,0 +1,5 @@
+info,add_column_s,threads,1
+info,add_column_s,workers_parallel,8
+check,add_column_s,parallel_vs_library,0,0,pass
+check,add_column_s,into_vs_library,0,0,pass
+sink,0.75

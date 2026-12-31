@@ -191,6 +191,14 @@ tape and 20.927 and 19.365 ms for the specialized trainer split the
 same way. Across the three cases the split composed update took
 0.88–1.14 times the split specialized one.
 
+Against PyTorch, [protocol v4](pytorch-comparison.md#version-4) times
+the same split as `composed_groups`. In [two runs at 714ffee](../benchmarks/pytorch-comparison-v4-99/README.md)
+the four-layer, width-128 update with eight groups took 54.93 and
+55.74 ms, against 39.66 and 40.31 ms for eager PyTorch with eight
+threads and 60.20 and 60.92 ms for compiled PyTorch. It was faster than
+eager PyTorch at 16 rows of 32, equal at 16 rows of 128 and slower at
+4 rows of 512.
+
 For #99 the script adds `stages.csv` to the existing protocol. On the
 untimed first-update control, record node count and heap calls and bytes
 for the composed forward including tape creation and loss, backward, and

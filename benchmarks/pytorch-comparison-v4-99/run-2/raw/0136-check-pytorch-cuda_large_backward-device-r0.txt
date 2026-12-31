@@ -1,0 +1,9 @@
+info,cuda_large_backward,threads,8
+check,cuda_large_backward,loss_vs_bloodtorch,0,6061.40032,pass
+check,cuda_large_backward,grad_w_vs_bloodtorch,0,1.47278438,pass
+check,cuda_large_backward,grad_b_vs_bloodtorch,0,0.7921625,pass
+check,cuda_large_backward,compiled.loss_vs_bloodtorch,0,6061.40032,pass
+check,cuda_large_backward,compiled.grad_w_vs_bloodtorch,0,1.47278438,pass
+check,cuda_large_backward,compiled.grad_b_vs_bloodtorch,0,0.7921625,pass
+info,cuda_large_backward,compile_and_check_seconds,7.1
+info,cuda_large_backward,device,NVIDIA GeForce RTX 3090

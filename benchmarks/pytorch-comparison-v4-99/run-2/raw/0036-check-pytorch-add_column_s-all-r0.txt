@@ -1,0 +1,4 @@
+info,add_column_s,threads,8
+check,add_column_s,result_vs_bloodtorch,0,0,pass
+check,add_column_s,parallel_result_vs_bloodtorch,0,0,pass
+check,add_column_s,into_result_vs_bloodtorch,0,0,pass

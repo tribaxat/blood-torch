@@ -1,0 +1,10 @@
+info,cuda_small_mul,threads,8
+check,cuda_small_mul,result_vs_bloodtorch,0,0,pass
+info,cuda_small_mul,device,NVIDIA GeForce RTX 3090
+window,cuda_small_mul,library,warmup,0,200,2481000
+window,cuda_small_mul,library,warmup,1,200,2524400
+window,cuda_small_mul,library,sample,2,200,2620800
+window,cuda_small_mul,library,sample,3,200,2490900
+window,cuda_small_mul,library,sample,4,200,2323800
+window,cuda_small_mul,library,sample,5,200,2279100
+window,cuda_small_mul,library,sample,6,200,2344200
