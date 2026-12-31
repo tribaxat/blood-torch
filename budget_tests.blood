@@ -1,0 +1,47 @@
+namespace bloodtorch
+
+priv fn plans(g: GPT, rows: u64, context: u64) -> bool {
+    try {
+        let _ = memory_plan(g,rows,context,1,false)?
+        true
+    } catch { std.Malformed { .. } => false, }
+}
+
+test "plan accepts 2^32-65536 logit elements and refuses 2^32" {
+    let g = GPT { layers: 1, width: 32, vocab: 65536 }
+    assert plans(g,65535,1) && !plans(g,65536,1)
+    // Same bound on the elements of the output tensor with a smaller vocabulary.
+    let narrow = GPT { vocab: 65535, ..g }
+    assert plans(narrow,65536,1)
+    assert !plans(g,0,1) && !plans(g,1,0) && !plans(g,1,4097)
+}
+
+test "plan sizes workspaces above 2^32 bytes without wrapping and refuses them against a smaller budget" {
+    let g = GPT { layers: 1, width: 32, vocab: 65536 }
+    let big = memory_plan(g,65535,1,1,false)?
+    assert big.logits == 2*aligned_bytes(65535*65536)
+    assert big.workspace() > 4294967296 && big.workspace() > 4*big.parameters
+    assert big.workspace() == big.parameters+big.gradient+big.optimizer+big.activations+big.attention+big.logits+big.scratch
+    // One more row of the same vocabulary adds exactly one aligned row of logits.
+    let more = memory_plan(g,65534,1,1,false)?
+    assert big.logits-more.logits == 2*(aligned_bytes(65535*65536)-aligned_bytes(65534*65536))
+    // Without CUDA support (context 1 is outside 128..4096) a device budget never admits it.
+    assert !big.cuda_supported && !big.fits(true,std.u64.MAX,std.u64.MAX)
+    assert big.fits(false,std.u64.MAX,0)
+}
+
+test "device budget admits a plan at its exact size and refuses one byte less" {
+    let g = GPT { layers: 1, width: 32, vocab: 32768 }
+    // 64 rows of 128 targets at 32,768 entries is exactly 2^28 logits, the 1 GiB tensor cap.
+    let cap = memory_plan(g,64,128,1,false)?
+    assert cap.cuda_supported && g.batch_error(64,128,true).is_empty()
+    assert cap.logits == 2*aligned_bytes(64*128*32768) && cap.logits >= 2147483648
+    let need = cap.device_bytes()
+    assert cap.fits(true,cap.host_bytes(true),need)
+    assert !cap.fits(true,cap.host_bytes(true),need-1)
+    assert !cap.fits(true,cap.host_bytes(true)-1,need)
+    // Past the cap the plan is still computed but the CUDA flag is false.
+    let over = memory_plan(g,65,128,1,false)?
+    assert !over.cuda_supported && !g.batch_error(65,128,true).is_empty()
+    assert !over.fits(true,std.u64.MAX,std.u64.MAX)
+}
