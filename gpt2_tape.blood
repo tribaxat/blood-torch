@@ -61,7 +61,8 @@ priv fn gpt2_bad(e: TensorError) -> Gpt2TapeError { Gpt2TapeError.Tape { error: 
 
 // Random weights in the flat layout of the frozen forward, with 128 positions: GPT-2's scales (0.02, the
 // residual projections divided by sqrt(2*layers), positions 0.01), unit norm gains and zero biases. For
-// tests and the checks of verify/gpt2_tape.ps1. The same seed gives the same values.
+// tests and the checks of verify/gpt2_tape.ps1. The same seed gives the same values. Test helper: an unsupported
+// config is a programming error here and asserts, unlike new and with_positions, which return Config.
 fn Gpt2Tape.init_flat(g: GPT, seed: u64) -> Vec<f32> {
     assert Gpt2Tape.config_error(g).is_empty()
     let w = g.width
@@ -279,17 +280,24 @@ priv fn gpt2_block(m: Gpt2Tape, mut t: GradTape, ps: ParamSet, i: u64, input: Va
 
 // Logits [rows, time, vocab] for `ids` of rows*time tokens. A time of 0, beyond the position table, or ids
 // that do not fill whole rows are Length, an id of vocab or more BadIndex, both before anything is recorded.
-// A failed call leaves the tape as it was. Nothing in the model gets a gradient. The entries of `ps` do, when the
-// set holds the adapter entries of gpt2_block.
+// An entry of `ps` that is not h<i>.qkv.lora_a or lora_b of a layer i is UnknownParam. A failed call leaves the tape
+// as it was. Nothing in the model gets a gradient. The entries of `ps` do, as the adapter entries of gpt2_block.
 fn Gpt2Tape.forward(m: Gpt2Tape, mut t: GradTape, ps: ParamSet, ids: [u64], time: u64) -> Var fails { TapeError } {
     let n = t.len()
     errdefer { gpt_tape_rewind(mut t,n) }
     if time == 0 || time > m.positions() || ids.len() == 0 || ids.len()%time != 0 {
         fail TapeError.Tensor { error: TensorError.Length { expected: time, actual: ids.len() } }
     }
+    // Every entry of the set must be an adapter matrix of a layer: any other would train nothing and keep a zero gradient.
+    let named: u64 = 0
+    for i in 0..m.blocks.len() {
+        if ps.find("h${i}.qkv.lora_a").is_some() { named = named+1 }
+        if ps.find("h${i}.qkv.lora_b").is_some() { named = named+1 }
+    }
+    if named != ps.len() { fail TapeError.UnknownParam }
     let w = m.config.width
     let rows = ids.len()/time
-    let at = Vec.with_capacity<u64>(ids.len())
+    let at =Vec.with_capacity<u64>(ids.len())
     for r in 0..ids.len() { at.push(r%time) }
     let extra = 8+20*m.blocks.len()
     t.vals.reserve(extra)
@@ -313,7 +321,7 @@ fn Gpt2Tape.loss(m: Gpt2Tape, mut t: GradTape, ps: ParamSet, ids: [u64], targets
 }
 
 // backward of the tape, refused with NoTrainable when the set has no entry, so a graph with nothing to train
-// is not run silently. Entries of the set that the graph does not reach keep a zero gradient.
+// is not run silently. Forward already refuses an entry the graph would not read.
 fn gpt2_backward(t: GradTape, mut ps: ParamSet, loss: Var) fails { Gpt2TapeError } {
     if ps.len() == 0 { fail Gpt2TapeError.NoTrainable }
     try { t.backward(mut ps,loss)? } catch { e => fail Gpt2TapeError.Tape { error: e } }

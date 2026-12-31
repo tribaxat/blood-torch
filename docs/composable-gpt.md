@@ -1,6 +1,6 @@
 # A composable GPT beside the specialized trainer
 
-This API is new in 0.5.0. [`gpt_tape.blood`](../gpt_tape.blood) builds the current small byte model (`gpt.blood`) from the [tape](autograd.md), the [layers](layers.md), a [`ParamSet`](parameters.md) and an [`Optimizer`](optimizers.md). The model operations use public calls. Reserving tape storage and rolling back failed calls use private internals. The specialized CPU trainer is the reference and is unchanged. A GPT-2-shaped model with absolute positions and a frozen backbone is [a separate model](gpt2-tape.md). The worker, the presets and every file format still use it alone.
+This API is new in 0.5.0. [`gpt_tape.blood`](../gpt_tape.blood) builds the current small byte model (`gpt.blood`) from the [tape](autograd.md), the [layers](layers.md), a [`ParamSet`](parameters.md) and an [`Optimizer`](optimizers.md). The model operations use public calls. Reserving tape storage and rolling back failed calls use private internals. The specialized CPU trainer is the reference and is unchanged. The worker, the presets and every file format still use it alone. A GPT-2-shaped model with absolute positions and a frozen backbone is [a separate model](gpt2-tape.md).
 
 ```blood
 let g = bloodtorch.GPT { layers: 2, width: 64 }

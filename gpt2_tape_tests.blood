@@ -140,6 +140,12 @@ test "gpt2 tape refuses other shapes, wrong lengths and bad inputs before record
     let half = ParamSet.new()
     let _ = half.register("h0.qkv.lora_a",g2_fill([w,2],1,0.05)?)?
     assert g2_forward_error(m,half,ids,4) == Option.Some(TapeError.UnknownParam)
+    // An entry the graph never reads is refused: a mistyped name, a layer past the model, or an unrelated entry.
+    for name in ["h0.qkv.lora_c","h2.qkv.lora_a","h7.qkv.lora_a","wte"] {
+        let stray = ParamSet.new()
+        let _ = stray.register(name,g2_fill([w,2],1,0.05)?)?
+        assert g2_forward_error(m,stray,ids,4) == Option.Some(TapeError.UnknownParam)
+    }
 }
 
 test "gpt2 tape reads longer contexts only from a longer position table, and stays causal" {

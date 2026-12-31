@@ -35,11 +35,11 @@ The model owns its tensors. A forward call puts a copy of each weight on the tap
 
 ## The adapter
 
-The model reads the set `ps` for the entries `h<i>.qkv.lora_a` `[width, rank]` and `h<i>.qkv.lora_b` `[rank, 3*width]` of layer `i`, and adds `(n1.a).b` to the qkv projection when both exist. One of the two alone is `TapeError.UnknownParam`. This is the smallest hook to run an adapter through the frozen blocks, with no scale and no dropout. #41 can keep or replace it. Gradients of these entries pass through every later frozen block.
+The model reads the set `ps` for the entries `h<i>.qkv.lora_a` `[width, rank]` and `h<i>.qkv.lora_b` `[rank, 3*width]` of layer `i`, and adds `(n1.a).b` to the qkv projection when both exist. One of the two alone is `TapeError.UnknownParam`, and so is any entry of the set that is not such a matrix of a layer of the model (a mistyped name, a layer past the last, an unrelated entry): the graph would never read it and it would train nothing. This is the smallest hook to run an adapter through the frozen blocks, with no scale and no dropout. #41 can keep or replace it. Gradients of these entries pass through every later frozen block.
 
 ## Nothing to train
 
-`gpt2_backward(t, mut ps, loss)` is `GradTape.backward`, refused with `Gpt2TapeError.NoTrainable` when the set has no entry. `gpt2_step(mut opt, mut ps)` is `Optimizer.step`, refused with `NoTrainable` when every entry is frozen with `Optimizer.freeze` or there is none, and changes nothing then. `Gpt2TapeError.message` says what to do: add adapter entries and leave one unfrozen. A frozen adapter entry keeps its value and moments and is left out of the clipping norm (`Optimizer.freeze`, [optimizers](optimizers.md)).
+`gpt2_backward(t, mut ps, loss)` is `GradTape.backward`, refused with `Gpt2TapeError.NoTrainable` when the set has no entry. A set whose entries the graph would not read never reaches it: `forward` refuses it with `UnknownParam`. `gpt2_step(mut opt, mut ps)` is `Optimizer.step`, refused with `NoTrainable` when every entry is frozen with `Optimizer.freeze` or there is none, and changes nothing then. `Gpt2TapeError.message` says what to do: add adapter entries and leave one unfrozen. A frozen adapter entry keeps its value and moments and is left out of the clipping norm (`Optimizer.freeze`, [optimizers](optimizers.md)).
 
 ## Tolerances
 
