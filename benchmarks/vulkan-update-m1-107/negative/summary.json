@@ -1,0 +1,142 @@
+[
+  {
+    "mutation": "attend-unnormalized",
+    "exit_code": 1,
+    "failed": 5,
+    "failed_cases": "update 2x64; update 4x128; update 6x192; update 8x320; update 2x96",
+    "stopped": false
+  },
+  {
+    "mutation": "attend-unscaled",
+    "exit_code": 1,
+    "failed": 5,
+    "failed_cases": "update 2x64; update 4x128; update 6x192; update 8x320; update 2x96",
+    "stopped": false
+  },
+  {
+    "mutation": "rotary-not-inverted",
+    "exit_code": 1,
+    "failed": 5,
+    "failed_cases": "update 2x64; update 4x128; update 6x192; update 8x320; update 2x96",
+    "stopped": false
+  },
+  {
+    "mutation": "attend-q-without-mean",
+    "exit_code": 1,
+    "failed": 5,
+    "failed_cases": "update 2x64; update 4x128; update 6x192; update 8x320; update 2x96",
+    "stopped": false
+  },
+  {
+    "mutation": "attend-kv-skips-own-row",
+    "exit_code": 1,
+    "failed": 5,
+    "failed_cases": "update 2x64; update 4x128; update 6x192; update 8x320; update 2x96",
+    "stopped": false
+  },
+  {
+    "mutation": "xent-without-onehot",
+    "exit_code": 1,
+    "failed": 5,
+    "failed_cases": "update 2x64; update 4x128; update 6x192; update 8x320; update 2x96",
+    "stopped": false
+  },
+  {
+    "mutation": "norm-not-squared",
+    "exit_code": 1,
+    "failed": 5,
+    "failed_cases": "update 2x64; update 4x128; update 6x192; update 8x320; update 2x96",
+    "stopped": false
+  },
+  {
+    "mutation": "adamw-unclipped",
+    "exit_code": 1,
+    "failed": 6,
+    "failed_cases": "update 2x64; update 4x128; update 6x192; update 8x320; update 2x96; adamw clipped",
+    "stopped": false
+  },
+  {
+    "mutation": "adamw-first-moment-not-decayed",
+    "exit_code": 1,
+    "failed": 7,
+    "failed_cases": "update 2x64; update 4x128; update 6x192; update 8x320; update 2x96; adamw clipped; adamw unclipped",
+    "stopped": false
+  },
+  {
+    "mutation": "adamw-second-moment-forgotten",
+    "exit_code": 1,
+    "failed": 7,
+    "failed_cases": "update 2x64; update 4x128; update 6x192; update 8x320; update 2x96; adamw clipped; adamw unclipped",
+    "stopped": false
+  },
+  {
+    "mutation": "embedding-gradient-overwritten",
+    "exit_code": 1,
+    "failed": 5,
+    "failed_cases": "update 2x64; update 4x128; update 6x192; update 8x320; update 2x96",
+    "stopped": false
+  },
+  {
+    "mutation": "residual-dropped",
+    "exit_code": 1,
+    "failed": 5,
+    "failed_cases": "update 2x64; update 4x128; update 6x192; update 8x320; update 2x96",
+    "stopped": false
+  },
+  {
+    "mutation": "gelu-slope-added",
+    "exit_code": 1,
+    "failed": 5,
+    "failed_cases": "update 2x64; update 4x128; update 6x192; update 8x320; update 2x96",
+    "stopped": false
+  },
+  {
+    "mutation": "run-without-size-check",
+    "exit_code": 1,
+    "failed": 1,
+    "failed_cases": "train refusals",
+    "stopped": false
+  },
+  {
+    "mutation": "adamw-half-decay",
+    "exit_code": 1,
+    "failed": 4,
+    "failed_cases": "update 6x192; update 8x320; adamw clipped; adamw unclipped",
+    "stopped": false
+  },
+  {
+    "mutation": "adamw-no-decay",
+    "exit_code": 1,
+    "failed": 7,
+    "failed_cases": "update 2x64; update 4x128; update 6x192; update 8x320; update 2x96; adamw clipped; adamw unclipped",
+    "stopped": false
+  },
+  {
+    "mutation": "variant-80-layers",
+    "exit_code": 0,
+    "failed": 0,
+    "failed_cases": "",
+    "stopped": false
+  },
+  {
+    "mutation": "state-accepts-any-token",
+    "exit_code": 1,
+    "failed": 1,
+    "failed_cases": "train refusals",
+    "stopped": false
+  },
+  {
+    "mutation": "variant-random-tokens",
+    "exit_code": 1,
+    "failed": 1,
+    "failed_cases": "update 8x320",
+    "stopped": false
+  },
+  {
+    "mutation": "norm-tree-without-barriers",
+    "exit_code": 1,
+    "failed": 13,
+    "failed_cases": "norm w64 forward; norm w64 backward; norm w128 forward; norm w128 backward; norm w192 forward; norm w192 backward; norm w320 forward; norm w320 backward; update 2x64; update 4x128; update 6x192; update 8x320; update 2x96",
+    "stopped": false
+  }
+]
