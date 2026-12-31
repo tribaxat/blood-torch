@@ -43,8 +43,14 @@ Use these [project skills](docs/ai-setup.md) from the active checkout. The linke
 - [Setup review](.agents/skills/bloodtorch-setup-review/SKILL.md) for instructions, skills, file conventions or verification policy.
 - [Code review](.agents/skills/bloodtorch-code-review/SKILL.md) for implementations, build scripts and tests.
 - [Documentation](.agents/skills/bloodtorch-docs/SKILL.md) for every change. Update the main README, changelog, affected guides, commands, examples and contracts in the same change or explain why they remain accurate.
+
+These describe the order of recurring work. They grant no permission.
+
+- [Work branch](.agents/skills/bloodtorch-work-branch/SKILL.md) from the worktree to the merge and the cleanup.
+- [Measurements](.agents/skills/bloodtorch-measurements/SKILL.md) for benchmarks, PyTorch comparisons and checks on certain hardware.
+- [Release](.agents/skills/bloodtorch-release/SKILL.md) for a version, its notes, tag and GitHub release.
+- [Handoff](.agents/skills/bloodtorch-handoff/SKILL.md) for progress, the next step and a text for the next session.
 - [Vulkan kernel](.agents/skills/bloodtorch-vulkan-kernel/SKILL.md) for a new or changed kernel in `vulkan/`.
-- [Hardware record](.agents/skills/bloodtorch-hardware-record/SKILL.md) for a check on one GPU recorded in `benchmarks/`, or the prompt that has another machine run it.
 - [Failure triage](.agents/skills/bloodtorch-failure-triage/SKILL.md) when a build, test or check fails, before changing code.
 
 Codex finds the skills in `.agents/skills/`. Claude Code does not look there, so each skill has an entry in `.claude/skills/` with the same name and description that points to the shared file. Edit the instructions only in `.agents/skills/`.
@@ -68,7 +74,7 @@ Review independently of the implementation. Apply both reviews when scopes overl
 ## Easy to miss
 
 - **Adding or renaming a root module.** Update the shared [module lists](scripts/modules.ps1) or the worker-only list in `runtime/build.ps1`. Check both workers, the GPU trainer and the Vulkan check from empty staging directories. The root build cannot detect missing staged dependencies. The optional parity fixture uses only the model list.
-- **Changing the version.** It is stored in `package.blood` and `gpu/package.blood`, and `verify/candidate.ps1` checks for the exact value.
+- **Changing the version.** It is stored in `package.blood`, `gpu/package.blood` and `vulkan/package.blood`. `verify/candidate.ps1` checks for the exact value in the first two.
 - **Adding a file type.** `verify/candidate.ps1` checks committed files against the extension list, requires valid UTF-8 and rejects broken relative links in Markdown.
 - **Scratch programs.** Run `build.ps1 -CheckOnly` once to establish the ignored [package boundary](docs/stack.md#components) before direct compiler commands. Keep disposable sources under `runs/`.
 - **Worktrees in `runs/`.** They sit below this file. In one of them, follow the guide from its own checkout.
