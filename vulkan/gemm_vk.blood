@@ -1,0 +1,305 @@
+namespace bloodtorch
+
+// C = alpha*A*B + beta*C over a batch, for any element strides, so one kernel covers plain,
+// transposed and batched products. A workgroup of 16x16 threads computes a 64x64 tile of C,
+// each thread 4x4 elements at rows ty+16i and columns tx+16j, over steps of 16 along k held in
+// workgroup memory (rows padded to 65 floats against bank conflicts). Loads past the matrix
+// read element 0 and use 0.0 instead, so no bound is crossed. With beta 0, C is not used.
+// The layout of the tile loads follows which stride is 1, so neighbouring threads read
+// neighbouring floats: four variants, chosen on the host. When few tiles would cover C and k is
+// long, the sum over k is split into chunks that run as separate workgroups into a scratch buffer,
+// and a second kernel adds the chunks in chunk order, so the result does not depend on scheduling.
+
+const VK_TILE: u64 = 64
+const VK_STEP: u64 = 16
+const VK_PAD: u32 = 65
+
+// Element (r, k) of A is A[a_off + batch*a_bs + r*a_rs + k*a_cs], and likewise for B and C.
+@derive(Copy)
+struct VkGemm {
+    m: u64, n: u64, k: u64, batch: u64 = 1,
+    a_off: u64 = 0, a_rs: u64, a_cs: u64, a_bs: u64 = 0,
+    b_off: u64 = 0, b_rs: u64, b_cs: u64, b_bs: u64 = 0,
+    c_off: u64 = 0, c_rs: u64, c_cs: u64, c_bs: u64 = 0,
+    alpha: f32 = 1.0, beta: f32 = 0.0
+}
+
+// a_k: A is contiguous along k (a_cs == 1). b_n: B is contiguous along n (b_cs == 1).
+fn vk_gemm_spirv(a_k: bool, b_n: bool) -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let f = s.tf32()
+    let bl = s.tbool()
+    let v3 = s.tv3u()
+    let block = s.buffer_block(f)
+    let buf_a = s.binding(block,0)
+    let buf_b = s.binding(block,1)
+    let buf_c = s.binding(block,2)
+    let pf = s.ptr(12,f)
+    let members = Vec.new<u32>()
+    for i in 0..17 { members.push(u) }
+    members.push(f); members.push(f)
+    let pcs = s.packed_block(members)
+    let pc = s.global(9,pcs)
+    let pu = s.ptr(9,u)
+    let pfc = s.ptr(9,f)
+    let wgid = s.builtin(26)
+    let lid = s.builtin(27)
+    let tile = s.array(f,VK_STEP.to_u32()*VK_PAD)
+    let tile_a = s.global(4,tile)
+    let tile_b = s.global(4,tile)
+    let pw = s.ptr(4,f)
+    s.begin([wgid,lid],16,16,1)
+    let zero = s.cu(0)
+    let fzero = s.cf(0.0)
+    let p = Vec.new<u32>()
+    for i in 0..15u32 { p.push(s.load(u,s.chain(pu,pc,[s.cu(i)]))) }
+    let split = s.load(u,s.chain(pu,pc,[s.cu(15)]))
+    let chunk = s.load(u,s.chain(pu,pc,[s.cu(16)]))
+    let alpha = s.load(f,s.chain(pfc,pc,[s.cu(17)]))
+    let beta = s.load(f,s.chain(pfc,pc,[s.cu(18)]))
+    let m = p[0]
+    let n = p[1]
+    let k = p[2]
+    let wg = s.load(v3,wgid)
+    let bx = s.extract(u,wg,0)
+    let by = s.extract(u,wg,1)
+    let bz = s.extract(u,wg,2)
+    let li = s.load(v3,lid)
+    let tx = s.extract(u,li,0)
+    let ty = s.extract(u,li,1)
+    let tid = s.iadd(s.imul(ty,s.cu(16)),tx)
+    let row0 = s.imul(by,s.cu(64))
+    let col0 = s.imul(bx,s.cu(64))
+    // z counts (batch, chunk) pairs. C of a split product is the scratch, one slot per pair.
+    let batch = s.op2(134,u,bz,split)
+    let part = s.op2(137,u,bz,split)
+    let kbeg = s.imul(part,chunk)
+    let kend0 = s.iadd(kbeg,chunk)
+    let kend = s.select(u,s.ult(kend0,k),kend0,k)
+    let abase = s.iadd(p[3],s.imul(batch,p[12]))
+    let bbase = s.iadd(p[6],s.imul(batch,p[13]))
+    let cbase = s.iadd(p[9],s.imul(bz,p[14]))
+    let acc = Vec.new<u32>()
+    for i in 0..16 { let v = s.local(f); acc.push(v) }
+    let kt = s.local(u)
+    for v in acc { s.store(v,fzero) }
+    s.store(kt,kbeg)
+    let header = s.id()
+    let cond_l = s.id()
+    let body = s.id()
+    let cont = s.id()
+    let done = s.id()
+    s.branch(header)
+    s.label(header)
+    s.loop_merge(done,cont)
+    s.branch(cond_l)
+    s.label(cond_l)
+    let k0 = s.load(u,kt)
+    s.branch_if(s.ult(k0,kend),body,done)
+    s.label(body)
+    // Each of the 256 threads moves 4 of the 16x64 elements of each tile.
+    for q in 0..4u32 {
+        let e = s.iadd(tid,s.cu(256*q))
+        let ak = if a_k { s.iand(e,s.cu(15)) } else { s.ishr(e,s.cu(6)) }
+        let am = if a_k { s.ishr(e,s.cu(4)) } else { s.iand(e,s.cu(63)) }
+        let gr = s.iadd(row0,am)
+        let gk = s.iadd(k0,ak)
+        let ok = s.both(s.ult(gr,m),s.ult(gk,kend))
+        let at = s.iadd(abase,s.iadd(s.imul(gr,p[4]),s.imul(gk,p[5])))
+        let x = s.load(f,s.chain(pf,buf_a,[zero,s.select(u,ok,at,zero)]))
+        s.store(s.chain(pw,tile_a,[s.iadd(s.imul(ak,s.cu(VK_PAD)),am)]),s.select(f,ok,x,fzero))
+        let bk = if b_n { s.ishr(e,s.cu(6)) } else { s.iand(e,s.cu(15)) }
+        let bn = if b_n { s.iand(e,s.cu(63)) } else { s.ishr(e,s.cu(4)) }
+        let gc = s.iadd(col0,bn)
+        let hk = s.iadd(k0,bk)
+        let okb = s.both(s.ult(hk,kend),s.ult(gc,n))
+        let bt = s.iadd(bbase,s.iadd(s.imul(hk,p[7]),s.imul(gc,p[8])))
+        let y = s.load(f,s.chain(pf,buf_b,[zero,s.select(u,okb,bt,zero)]))
+        s.store(s.chain(pw,tile_b,[s.iadd(s.imul(bk,s.cu(VK_PAD)),bn)]),s.select(f,okb,y,fzero))
+    }
+    s.barrier()
+    for kk in 0..VK_STEP.to_u32() {
+        let av = Vec.new<u32>()
+        let bv = Vec.new<u32>()
+        for i in 0..4u32 { av.push(s.load(f,s.chain(pw,tile_a,[s.iadd(ty,s.cu(kk*VK_PAD+16*i))]))) }
+        for j in 0..4u32 { bv.push(s.load(f,s.chain(pw,tile_b,[s.iadd(tx,s.cu(kk*VK_PAD+16*j))]))) }
+        for i in 0..4u64 {
+            for j in 0..4u64 {
+                let a = acc[4*i+j]
+                s.store(a,s.fadd(s.load(f,a),s.fmul(av[i],bv[j])))
+            }
+        }
+    }
+    s.barrier()
+    s.branch(cont)
+    s.label(cont)
+    s.store(kt,s.iadd(k0,s.cu(VK_STEP.to_u32())))
+    s.branch(header)
+    s.label(done)
+    let beta_zero = s.feq(beta,fzero)
+    for i in 0..4u32 {
+        for j in 0..4u32 {
+            let r = s.iadd(row0,s.iadd(ty,s.cu(16*i)))
+            let c = s.iadd(col0,s.iadd(tx,s.cu(16*j)))
+            let inside = s.both(s.ult(r,m),s.ult(c,n))
+            let then = s.id()
+            let next = s.id()
+            s.selection(next)
+            s.branch_if(inside,then,next)
+            s.label(then)
+            let at = s.iadd(cbase,s.iadd(s.imul(r,p[10]),s.imul(c,p[11])))
+            let ptr = s.chain(pf,buf_c,[zero,at])
+            let old = s.fmul(beta,s.load(f,ptr))
+            let sum = s.fmul(alpha,s.load(f,acc[(4*i+j).to_u64()]))
+            s.store(ptr,s.fadd(sum,s.select(f,beta_zero,fzero,old)))
+            s.branch(next)
+            s.label(next)
+        }
+    }
+    s.finish()
+}
+
+// C = alpha*sum of the chunks + beta*C, one thread per element of C, chunks added in order.
+// Push: m, n, split, total, c_off, c_rs, c_cs, c_bs, alpha, beta. Scratch slot z*split+p holds chunk p of batch z.
+fn vk_reduce_spirv() -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let f = s.tf32()
+    let v3 = s.tv3u()
+    let block = s.buffer_block(f)
+    let buf_s = s.binding(block,0)
+    let buf_c = s.binding(block,1)
+    let pf = s.ptr(12,f)
+    let members = Vec.new<u32>()
+    for i in 0..8 { members.push(u) }
+    members.push(f); members.push(f)
+    let pc = s.global(9,s.packed_block(members))
+    let pu = s.ptr(9,u)
+    let pfc = s.ptr(9,f)
+    let wgid = s.builtin(26)
+    let lid = s.builtin(27)
+    s.begin([wgid,lid],256,1,1)
+    let zero = s.cu(0)
+    let fzero = s.cf(0.0)
+    let p = Vec.new<u32>()
+    for i in 0..8u32 { p.push(s.load(u,s.chain(pu,pc,[s.cu(i)]))) }
+    let alpha = s.load(f,s.chain(pfc,pc,[s.cu(8)]))
+    let beta = s.load(f,s.chain(pfc,pc,[s.cu(9)]))
+    let gid = s.iadd(s.imul(s.extract(u,s.load(v3,wgid),0),s.cu(256)),s.extract(u,s.load(v3,lid),0))
+    let inside = s.id()
+    let out = s.id()
+    let live = s.ult(gid,p[3])
+    s.selection(out)
+    s.branch_if(live,inside,out)
+    s.label(inside)
+    let mn = s.imul(p[0],p[1])
+    let batch = s.op2(134,u,gid,mn)
+    let rem = s.op2(137,u,gid,mn)
+    let r = s.op2(134,u,rem,p[1])
+    let col = s.op2(137,u,rem,p[1])
+    let base = s.iadd(s.imul(s.imul(batch,p[2]),mn),rem)
+    let sum = s.local(f)
+    let i = s.local(u)
+    s.store(sum,fzero)
+    s.store(i,zero)
+    let header = s.id()
+    let cond_l = s.id()
+    let body = s.id()
+    let cont = s.id()
+    let done = s.id()
+    s.branch(header)
+    s.label(header)
+    s.loop_merge(done,cont)
+    s.branch(cond_l)
+    s.label(cond_l)
+    let i0 = s.load(u,i)
+    s.branch_if(s.ult(i0,p[2]),body,done)
+    s.label(body)
+    let x = s.load(f,s.chain(pf,buf_s,[zero,s.iadd(base,s.imul(i0,mn))]))
+    s.store(sum,s.fadd(s.load(f,sum),x))
+    s.branch(cont)
+    s.label(cont)
+    s.store(i,s.iadd(i0,s.cu(1)))
+    s.branch(header)
+    s.label(done)
+    let at = s.iadd(p[4],s.iadd(s.imul(batch,p[7]),s.iadd(s.imul(r,p[5]),s.imul(col,p[6]))))
+    let ptr = s.chain(pf,buf_c,[zero,at])
+    let old = s.fmul(beta,s.load(f,ptr))
+    let v = s.fmul(alpha,s.load(f,sum))
+    s.store(ptr,s.fadd(v,s.select(f,s.feq(beta,fzero),fzero,old)))
+    s.branch(out)
+    s.label(out)
+    s.finish()
+}
+
+// The four product variants, indexed by 2*a_k + b_n, the chunk sum, and scratch buffers. A buffer
+// is kept until vk_drop_gemm, because recorded commands may still use it.
+struct VkGemmKernels { kernels: Vec<VkKernel>, reduce: VkKernel, scratch: Vec<VkBuffer> }
+
+fn vk_gemm_kernels(ctx: VkContext) -> VkGemmKernels needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let ks = Vec.new<VkKernel>()
+    for a_k in [false,true] {
+        for b_n in [false,true] { ks.push(vk_kernel(ctx,vk_gemm_spirv(a_k,b_n),3,76)?) }
+    }
+    VkGemmKernels { kernels: ks, reduce: vk_kernel(ctx,vk_reduce_spirv(),2,40)?, scratch: Vec.new<VkBuffer>() }
+}
+
+fn vk_drop_gemm(ctx: VkContext, move g: VkGemmKernels) needs { Vk } {
+    for k in move g.kernels { vk_drop_kernel(ctx,move k) }
+    vk_drop_kernel(ctx,move g.reduce)
+    for b in move g.scratch { vk_drop(ctx,move b) }
+}
+
+// The number of chunks along k: enough workgroups to fill a large GPU when the tiles alone are
+// few and k is 384 or more, with chunks of at least 128 and a multiple of 16. 1 means no split.
+fn vk_split(g: VkGemm) -> (u64, u64) {
+    let tiles = ((g.n+VK_TILE-1)/VK_TILE)*((g.m+VK_TILE-1)/VK_TILE)*g.batch
+    if tiles >= 128 || g.k < 384 { return (1, g.k) }
+    let want = std.num.min((256+tiles-1)/tiles,(g.k+127)/128)
+    let chunk = ((g.k+want-1)/want+VK_STEP-1)/VK_STEP*VK_STEP
+    ((g.k+chunk-1)/chunk, chunk)
+}
+
+priv fn vk_last(g: VkGemm, rs: u64, cs: u64, bs: u64, off: u64, rows: u64, cols: u64) -> u64 {
+    if rows == 0 || cols == 0 { return off }
+    off+(g.batch-1)*bs+(rows-1)*rs+(cols-1)*cs
+}
+
+// Records C = alpha*A*B + beta*C between vk_begin and vk_submit. Refuses an index that does not
+// fit in 32 bits or lies past its buffer.
+fn vk_gemm(ctx: VkContext, mut ks: VkGemmKernels, a: VkBuffer, b: VkBuffer, c: VkBuffer, g: VkGemm) needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    if g.m == 0 || g.n == 0 || g.batch == 0 { return }
+    let la = vk_last(g,g.a_rs,g.a_cs,g.a_bs,g.a_off,g.m,g.k)
+    let lb = vk_last(g,g.b_rs,g.b_cs,g.b_bs,g.b_off,g.k,g.n)
+    let lc = vk_last(g,g.c_rs,g.c_cs,g.c_bs,g.c_off,g.m,g.n)
+    let limit: u64 = 4294967295
+    if la >= limit || lb >= limit || lc >= limit || g.m >= limit || g.n >= limit || g.k >= limit || g.batch > 65535 { fail VkError.Shape }
+    if 4*(la+1) > a.bytes || 4*(lb+1) > b.bytes || 4*(lc+1) > c.bytes { fail VkError.Shape }
+    let which = (if g.a_cs == 1 { 2u64 } else { 0 })+(if g.b_cs == 1 { 1u64 } else { 0 })
+    let gx = (g.n+VK_TILE-1)/VK_TILE
+    let gy = (g.m+VK_TILE-1)/VK_TILE
+    let parts = vk_split(g)
+    let split = parts.0
+    let total = g.m*g.n*g.batch
+    if split == 1 || total*split >= limit || (total+255)/256 > 65535 || g.batch*split > 65535 {
+        let push = Vec.new<u32>()
+        for v in [g.m,g.n,g.k,g.a_off,g.a_rs,g.a_cs,g.b_off,g.b_rs,g.b_cs,g.c_off,g.c_rs,g.c_cs,g.a_bs,g.b_bs,g.c_bs,1,g.k] { push.push(v.to_u32()) }
+        push.push(g.alpha.to_bits()); push.push(g.beta.to_bits())
+        vk_dispatch(ctx,ks.kernels[which],[a.buf,b.buf,c.buf],push,gx.to_u32(),gy.to_u32(),g.batch.to_u32())?
+        return
+    }
+    let need = 4*total*split
+    let have = if ks.scratch.len() == 0 { 0 } else { ks.scratch[ks.scratch.len()-1].bytes }
+    if have < need { ks.scratch.push(vk_buffer(ctx,need,false)?) }
+    let scratch = ks.scratch[ks.scratch.len()-1].buf
+    let push = Vec.new<u32>()
+    for v in [g.m,g.n,g.k,g.a_off,g.a_rs,g.a_cs,g.b_off,g.b_rs,g.b_cs,0,g.n,1,g.a_bs,g.b_bs,g.m*g.n,split,parts.1] { push.push(v.to_u32()) }
+    push.push((1.0f32).to_bits()); push.push((0.0f32).to_bits())
+    vk_dispatch(ctx,ks.kernels[which],[a.buf,b.buf,scratch],push,gx.to_u32(),gy.to_u32(),(g.batch*split).to_u32())?
+    vk_barrier(ctx)
+    let sum = Vec.new<u32>()
+    for v in [g.m,g.n,split,total,g.c_off,g.c_rs,g.c_cs,g.c_bs] { sum.push(v.to_u32()) }
+    sum.push(g.alpha.to_bits()); sum.push(g.beta.to_bits())
+    vk_dispatch(ctx,ks.reduce,[scratch,c.buf],sum,((total+255)/256).to_u32(),1,1)?
+}

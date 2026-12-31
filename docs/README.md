@@ -13,6 +13,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Parameters](parameters.md) | Name, find and share trainable tensors (0.5.0) |
 | [Layers](layers.md) | Build a model from layers and compute its loss (0.5.0) |
 | [CUDA tensors](cuda-tensors.md) | Keep tensors on the GPU and run backward there (0.5.0) |
+| [Vulkan backend](vulkan.md) | Check the Vulkan matrix product that is to bring GPU training to AMD, Intel and Apple ([#107](https://github.com/tribaxat/blood-torch/issues/107)) |
 | [Composable GPT](composable-gpt.md) | Build the GPT from public layers or compare it with the specialized trainer (0.5.0) |
 | [Classifier](classifier.md) | Train, save and reload a non-GPT model from its own package (0.5.0) |
 | [Compatibility matrix](compatibility.md) | Check which operators, dtypes and devices the v0.5 tensor API supports, its numerical limits and what it refuses (0.5.0) |

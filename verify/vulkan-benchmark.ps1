@@ -1,0 +1,80 @@
+#Requires -Version 7.4
+# Times the Vulkan matrix products of vulkan/main.blood ("bench") and, when the CUDA toolkit is present,
+# cuBLAS on the same shapes (verify/vulkan-cublas.blood.txt), on this PC's GPU. Not run in CI. Run it alone
+# on an idle machine. It writes raw output, metadata and a joined table to a new folder in runs/ and makes
+# no claim itself. Both sides time 20 back-to-back products with GPU timers and report the median of 5 rounds.
+# The Vulkan side times plain, transposed and batched layouts as training uses them. The cuBLAS side times
+# every shape as a plain row-major product, so a row compares shapes, not identical layouts.
+param(
+    [string]$Cuda = $(if ($env:BLOODTORCH_CUDA) { $env:BLOODTORCH_CUDA } else { "$PSScriptRoot\..\.tools\cu13" })
+)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$root = Split-Path -Parent $PSScriptRoot
+. "$root/scripts/windows.ps1"
+$dir = (New-Item -ItemType Directory -Path "$root/runs/vulkan-bench-$([guid]::NewGuid().ToString('n'))").FullName
+Write-Host "Results in runs/$(Split-Path $dir -Leaf)"
+$meta = [ordered]@{
+    revision = git -C $root rev-parse HEAD
+    dirty = [bool](git -C $root status --porcelain)
+    started_utc = [datetime]::UtcNow.ToString('o')
+    blood = ((& "$root/.tools/bin/blood.exe" --version) -join ' ')
+    os = [Environment]::OSVersion.VersionString
+    cpu = (Get-CimInstance Win32_Processor).Name.Trim()
+    gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) driver $($_.DriverVersion)" })
+    program_sha256 = [ordered]@{}
+}
+foreach ($f in 'vulkan/vulkan.blood','vulkan/spirv.blood','vulkan/gemm_vk.blood','vulkan/main.blood','verify/vulkan-cublas.blood.txt','gpu/cuda.blood') {
+    $meta.program_sha256[$f] = (Get-FileHash "$root/$f").Hash
+}
+& pwsh -NoProfile -File "$root/vulkan/build.ps1"
+if ($LASTEXITCODE) { throw 'Vulkan build failed' }
+$vk = @(& "$root/bloodtorch-vulkan.exe" bench)
+if ($LASTEXITCODE) { throw "Vulkan bench exited with $LASTEXITCODE" }
+$vk | Set-Content "$dir/raw-vulkan.txt"
+$meta.vulkan_device = ($vk | Where-Object { $_ -like 'device *' } | Select-Object -First 1)
+if (!$meta.vulkan_device) { throw "No Vulkan device: $($vk -join ' ')" }
+$rows = foreach ($line in $vk | Where-Object { $_ -like 'bench,*' }) {
+    $f = $line -split ','
+    [pscustomobject][ordered]@{ case = $f[1]; shape = $f[2]; vulkan_ns = [double]$f[3]; vulkan_gflops = [math]::Round([double]$f[4],1)
+        cublas_ns = ''; cublas_gflops = ''; vulkan_over_cublas = '' }
+}
+if (!$rows) { throw 'No Vulkan timings' }
+$cudaRoot = Resolve-Path -LiteralPath $Cuda -ErrorAction SilentlyContinue
+if ($cudaRoot) {
+    $b = (New-Item -ItemType Directory -Path "$dir/cublas").FullName
+    Copy-Item "$root/gpu/cuda.blood" $b
+    Copy-Item "$PSScriptRoot/vulkan-cublas.blood.txt" "$b/main.blood"
+    'Package { name: "bloodtorch", version: "0.0.1", entry: "bloodtorch.main", ffi: Ffi { symbols: ["cu*"], windows: Link { libs: ["cuda","cublas"] } } }' | Set-Content "$b/package.blood" -Encoding ascii
+    $old = $env:Path,$env:LIB,$env:BLOOD_CC
+    Push-Location $b
+    try {
+        $env:Path = "$root/.tools/bin;$root/.tools/llvm/bin;$env:Path"
+        $env:BLOOD_CC = "$root/.tools/llvm/bin/clang-23.exe"
+        $env:LIB = "$b;$cudaRoot\lib\x64;$msvc\lib\x64;$sdk\ucrt\x64;$sdk\um\x64;$env:LIB"
+        @('LIBRARY cublas64_13.dll','EXPORTS','cublasCreate_v2','cublasDestroy_v2','cublasSetStream_v2','cublasSgemm_v2','cublasSgemmStridedBatched') | Set-Content cublas.def -Encoding ascii
+        & "$msvc\bin\Hostx64\x64\lib.exe" /nologo /machine:x64 /def:cublas.def /out:cublas.lib | Out-Null
+        if ($LASTEXITCODE) { throw 'cuBLAS import library failed' }
+        & blood.exe build --release -o cublas-bench.exe | Out-Null
+        if ($LASTEXITCODE) { throw 'cuBLAS bench build failed' }
+        $env:Path = "$cudaRoot\bin\x86_64;$cudaRoot\bin;$env:Path"
+        $cb = @(./cublas-bench.exe)
+        if ($LASTEXITCODE) { throw "cuBLAS bench exited with $LASTEXITCODE" }
+    } finally {
+        Pop-Location
+        $env:Path,$env:LIB,$env:BLOOD_CC = $old
+    }
+    $cb | Set-Content "$dir/raw-cublas.txt"
+    $byShape = @{}
+    foreach ($line in $cb | Where-Object { $_ -like 'cublas,*' }) { $f = $line -split ','; $byShape[$f[1]] = $f }
+    foreach ($r in $rows) {
+        if (!$byShape.ContainsKey($r.shape)) { throw "No cuBLAS timing for $($r.shape)" }
+        $f = $byShape[$r.shape]
+        $r.cublas_ns = [double]$f[2]; $r.cublas_gflops = [math]::Round([double]$f[3],1)
+        $r.vulkan_over_cublas = [math]::Round($r.vulkan_ns/[double]$f[2],2)
+    }
+}
+$meta.finished_utc = [datetime]::UtcNow.ToString('o')
+$rows | Export-Csv "$dir/results.csv" -NoTypeInformation
+[ordered]@{ meta = $meta; rows = $rows } | ConvertTo-Json -Depth 5 | Set-Content "$dir/results.json"
+$rows | Format-Table case,shape,vulkan_ns,cublas_ns,vulkan_over_cublas -AutoSize | Out-String -Width 200 | Write-Host

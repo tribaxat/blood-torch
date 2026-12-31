@@ -1,0 +1,439 @@
+namespace bloodtorch
+
+// Vulkan compute through the loader of the graphics driver (vulkan-1.dll), without the SDK.
+// The DLL is delay-loaded, so a program starts on a PC without it: vk_open checks with
+// LoadLibraryA first and refuses with VkError.Unavailable before any Vulkan call. Structures
+// are written into zeroed C memory at the offsets of the Vulkan 1.2 headers for 64-bit Windows.
+
+@derive(Copy, Eq, Show)
+enum VkError {
+    // No vulkan-1.dll, or a loader without vkEnumerateInstanceVersion (before Vulkan 1.1).
+    Unavailable,
+    // The loader works but reports no device with a compute queue and Vulkan 1.2.
+    NoDevice,
+    // A Vulkan call returned this result code.
+    Call { code: i32 },
+    // An argument outside what this backend supports, such as an index past 2^32 elements.
+    Shape
+}
+
+extern service Win {
+    fn load_library(@ptr name: [u8]) -> u64 = "LoadLibraryA"
+    fn proc(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
+}
+
+extern service VkMem {
+    fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    fn free(p: u64) = "free"
+    fn write_f32(dst: u64, @ptr src: [f32], bytes: u64) -> u64 = "memmove"
+    fn read_f32(@ptr mut dst: [f32], src: u64, bytes: u64) -> u64 = "memcpy"
+}
+
+extern service Vk {
+    fn version(@ptr mut v: [u32]) -> i32 = "vkEnumerateInstanceVersion"
+    fn create_instance(info: u64, alloc: u64, @ptr mut out: [u64]) -> i32 = "vkCreateInstance"
+    fn destroy_instance(inst: u64, alloc: u64) = "vkDestroyInstance"
+    fn devices(inst: u64, @ptr mut n: [u32], @ptr mut out: [u64]) -> i32 = "vkEnumeratePhysicalDevices"
+    fn queue_families(dev: u64, @ptr mut n: [u32], out: u64) = "vkGetPhysicalDeviceQueueFamilyProperties"
+    fn memory_properties(dev: u64, out: u64) = "vkGetPhysicalDeviceMemoryProperties"
+    fn properties(dev: u64, out: u64) = "vkGetPhysicalDeviceProperties"
+    fn create_device(dev: u64, info: u64, alloc: u64, @ptr mut out: [u64]) -> i32 = "vkCreateDevice"
+    fn destroy_device(dev: u64, alloc: u64) = "vkDestroyDevice"
+    fn queue(dev: u64, family: u32, index: u32, @ptr mut out: [u64]) = "vkGetDeviceQueue"
+    fn create_buffer(dev: u64, info: u64, alloc: u64, @ptr mut out: [u64]) -> i32 = "vkCreateBuffer"
+    fn destroy_buffer(dev: u64, buf: u64, alloc: u64) = "vkDestroyBuffer"
+    fn buffer_requirements(dev: u64, buf: u64, out: u64) = "vkGetBufferMemoryRequirements"
+    fn allocate(dev: u64, info: u64, alloc: u64, @ptr mut out: [u64]) -> i32 = "vkAllocateMemory"
+    fn release(dev: u64, mem: u64, alloc: u64) = "vkFreeMemory"
+    fn bind(dev: u64, buf: u64, mem: u64, offset: u64) -> i32 = "vkBindBufferMemory"
+    fn map(dev: u64, mem: u64, offset: u64, size: u64, flags: u32, @ptr mut out: [u64]) -> i32 = "vkMapMemory"
+    fn create_shader(dev: u64, info: u64, alloc: u64, @ptr mut out: [u64]) -> i32 = "vkCreateShaderModule"
+    fn destroy_shader(dev: u64, module: u64, alloc: u64) = "vkDestroyShaderModule"
+    fn create_set_layout(dev: u64, info: u64, alloc: u64, @ptr mut out: [u64]) -> i32 = "vkCreateDescriptorSetLayout"
+    fn destroy_set_layout(dev: u64, layout: u64, alloc: u64) = "vkDestroyDescriptorSetLayout"
+    fn create_layout(dev: u64, info: u64, alloc: u64, @ptr mut out: [u64]) -> i32 = "vkCreatePipelineLayout"
+    fn destroy_layout(dev: u64, layout: u64, alloc: u64) = "vkDestroyPipelineLayout"
+    fn create_pipelines(dev: u64, cache: u64, n: u32, info: u64, alloc: u64, @ptr mut out: [u64]) -> i32 = "vkCreateComputePipelines"
+    fn destroy_pipeline(dev: u64, pipe: u64, alloc: u64) = "vkDestroyPipeline"
+    fn create_pool(dev: u64, info: u64, alloc: u64, @ptr mut out: [u64]) -> i32 = "vkCreateDescriptorPool"
+    fn destroy_pool(dev: u64, pool: u64, alloc: u64) = "vkDestroyDescriptorPool"
+    fn reset_pool(dev: u64, pool: u64, flags: u32) -> i32 = "vkResetDescriptorPool"
+    fn allocate_sets(dev: u64, info: u64, @ptr mut out: [u64]) -> i32 = "vkAllocateDescriptorSets"
+    fn update_sets(dev: u64, nw: u32, writes: u64, nc: u32, copies: u64) = "vkUpdateDescriptorSets"
+    fn create_command_pool(dev: u64, info: u64, alloc: u64, @ptr mut out: [u64]) -> i32 = "vkCreateCommandPool"
+    fn destroy_command_pool(dev: u64, pool: u64, alloc: u64) = "vkDestroyCommandPool"
+    fn allocate_commands(dev: u64, info: u64, @ptr mut out: [u64]) -> i32 = "vkAllocateCommandBuffers"
+    fn reset_commands(cmd: u64, flags: u32) -> i32 = "vkResetCommandBuffer"
+    fn begin_commands(cmd: u64, info: u64) -> i32 = "vkBeginCommandBuffer"
+    fn end_commands(cmd: u64) -> i32 = "vkEndCommandBuffer"
+    fn bind_pipeline(cmd: u64, point: u32, pipe: u64) = "vkCmdBindPipeline"
+    fn bind_sets(cmd: u64, point: u32, layout: u64, first: u32, n: u32, sets: u64, nd: u32, dynamic: u64) = "vkCmdBindDescriptorSets"
+    fn push(cmd: u64, layout: u64, stages: u32, offset: u32, size: u32, @ptr values: [u32]) = "vkCmdPushConstants"
+    fn dispatch(cmd: u64, x: u32, y: u32, z: u32) = "vkCmdDispatch"
+    fn copy(cmd: u64, src: u64, dst: u64, n: u32, regions: u64) = "vkCmdCopyBuffer"
+    fn barrier(cmd: u64, src: u32, dst: u32, flags: u32, nm: u32, memory: u64, nb: u32, buffers: u64, ni: u32, images: u64) = "vkCmdPipelineBarrier"
+    fn reset_queries(cmd: u64, pool: u64, first: u32, n: u32) = "vkCmdResetQueryPool"
+    fn timestamp(cmd: u64, stage: u32, pool: u64, query: u32) = "vkCmdWriteTimestamp"
+    fn create_queries(dev: u64, info: u64, alloc: u64, @ptr mut out: [u64]) -> i32 = "vkCreateQueryPool"
+    fn destroy_queries(dev: u64, pool: u64, alloc: u64) = "vkDestroyQueryPool"
+    fn query_results(dev: u64, pool: u64, first: u32, n: u32, size: u64, @ptr mut data: [u64], stride: u64, flags: u32) -> i32 = "vkGetQueryPoolResults"
+    fn create_fence(dev: u64, info: u64, alloc: u64, @ptr mut out: [u64]) -> i32 = "vkCreateFence"
+    fn destroy_fence(dev: u64, fence: u64, alloc: u64) = "vkDestroyFence"
+    fn reset_fences(dev: u64, n: u32, @ptr fences: [u64]) -> i32 = "vkResetFences"
+    fn wait_fences(dev: u64, n: u32, @ptr fences: [u64], all: u32, timeout: u64) -> i32 = "vkWaitForFences"
+    fn submit(queue: u64, n: u32, info: u64, fence: u64) -> i32 = "vkQueueSubmit"
+    fn device_wait(dev: u64) -> i32 = "vkDeviceWaitIdle"
+}
+
+priv fn vk_cstr(text: str) -> Vec<u8> {
+    let b = std.bytes.of_str(text)
+    b.push(0)
+    b
+}
+
+priv fn vk_ok(code: i32, op: str) needs { std.sys.Stdio } fails { VkError } {
+    if code != 0 {
+        std.sys.Stdio.eprintln("Vulkan $op failed with result $code")
+        fail VkError.Call { code }
+    }
+}
+
+fn vk_zeroed(bytes: u64) -> u64 needs { VkMem } { VkMem.calloc(1,bytes) }
+fn vk_w32(base: u64, at: u64, v: u32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(base+at).write(v) }
+fn vk_w64(base: u64, at: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(base+at).write(v) }
+fn vk_r32(base: u64, at: u64) -> u32 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u32>(base+at).read() }
+fn vk_r64(base: u64, at: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(base+at).read() }
+
+// One device, one compute queue, a command buffer with its fence, and a descriptor pool
+// that is reset after every submission.
+struct VkContext {
+    instance: u64
+    physical: u64
+    device: u64
+    queue: u64
+    family: u32
+    memory: u64
+    name: str
+    vendor: u32
+    api: u32
+    timestamp_ns: f64
+    timestamp_bits: u32
+    shared_bytes: u32
+    commands: u64
+    cmd: u64
+    fence: u64
+    pool: u64
+}
+
+// A buffer with its memory. `mapped` is 0 unless the memory is host visible.
+struct VkBuffer { buf: u64, mem: u64, bytes: u64, mapped: u64 }
+
+// Whether this PC has a Vulkan 1.1+ loader. Calls no Vulkan function.
+fn vk_loader_present() -> bool needs { Win } {
+    let h = Win.load_library(vk_cstr("vulkan-1.dll"))
+    if h == 0 { return false }
+    Win.proc(h,vk_cstr("vkEnumerateInstanceVersion")) != 0
+}
+
+priv fn vk_memory_type(ctx: VkContext, bits: u32, want: u32) -> u32 needs { std.Unsafe } {
+    let n = vk_r32(ctx.memory,0)
+    for i in 0..n.to_u64() {
+        if (bits & (1u32 << i.to_u32())) != 0 && (vk_r32(ctx.memory,4+8*i) & want) == want { return i.to_u32() }
+    }
+    0xffffffff
+}
+
+// Opens the first device with a compute queue and Vulkan 1.2, or refuses.
+fn vk_open() -> VkContext needs { Win, Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    if !vk_loader_present() { fail VkError.Unavailable }
+    let ver = Vec.filled<u32>(1,0)
+    vk_ok(Vk.version(mut ver),"vkEnumerateInstanceVersion")?
+    if ver[0] < ((1u32 << 22) | (2u32 << 12)) { fail VkError.Unavailable }
+    let app = vk_zeroed(48)
+    vk_w32(app,44,(1u32 << 22) | (2u32 << 12))
+    let ici = vk_zeroed(64)
+    vk_w32(ici,0,1); vk_w64(ici,24,app)
+    let inst = Vec.filled<u64>(1,0)
+    let rc = Vk.create_instance(ici,0,mut inst)
+    VkMem.free(ici); VkMem.free(app)
+    if rc != 0 { fail VkError.NoDevice }
+    let n = Vec.filled<u32>(1,16)
+    let devs = Vec.filled<u64>(16,0)
+    let found = Vk.devices(inst[0],mut n,mut devs)
+    let pick: u64 = 0
+    let family: u32 = 0xffffffff
+    let props = vk_zeroed(824)
+    if found == 0 || found == 5 {
+        for d in 0..n[0].to_u64() {
+            if pick == 0 {
+                Vk.properties(devs[d],props)
+                let nq = Vec.filled<u32>(1,0)
+                Vk.queue_families(devs[d],mut nq,0)
+                let qf = vk_zeroed(24*nq[0].to_u64())
+                Vk.queue_families(devs[d],mut nq,qf)
+                for i in 0..nq[0].to_u64() {
+                    if family == 0xffffffff && (vk_r32(qf,24*i) & 2) != 0 && vk_r32(qf,24*i+8) != 0 { family = i.to_u32() }
+                }
+                if family != 0xffffffff && vk_r32(props,0) >= ((1u32 << 22) | (2u32 << 12)) { pick = devs[d] } else { family = 0xffffffff }
+                VkMem.free(qf)
+            }
+        }
+    }
+    if pick == 0 {
+        VkMem.free(props)
+        Vk.destroy_instance(inst[0],0)
+        fail VkError.NoDevice
+    }
+    Vk.properties(pick,props)
+    let name = Vec.new<u8>()
+    let at: u64 = 0
+    while at < 256 && std.ffi.Ptr.from_raw<u8>(props+20+at).read() != 0 { name.push(std.ffi.Ptr.from_raw<u8>(props+20+at).read()); at = at+1 }
+    let nq = Vec.filled<u32>(1,0)
+    Vk.queue_families(pick,mut nq,0)
+    let qf = vk_zeroed(24*nq[0].to_u64())
+    Vk.queue_families(pick,mut nq,qf)
+    let bits = vk_r32(qf,24*family.to_u64()+8)
+    VkMem.free(qf)
+    let prio = vk_zeroed(4)
+    vk_w32(prio,0,0x3f800000)
+    let qci = vk_zeroed(40)
+    vk_w32(qci,0,2); vk_w32(qci,20,family); vk_w32(qci,24,1); vk_w64(qci,32,prio)
+    let dci = vk_zeroed(72)
+    vk_w32(dci,0,3); vk_w32(dci,20,1); vk_w64(dci,24,qci)
+    let dev = Vec.filled<u64>(1,0)
+    let made = Vk.create_device(pick,dci,0,mut dev)
+    VkMem.free(dci); VkMem.free(qci); VkMem.free(prio)
+    if made != 0 { VkMem.free(props); Vk.destroy_instance(inst[0],0); vk_ok(made,"vkCreateDevice")? }
+    let q = Vec.filled<u64>(1,0)
+    Vk.queue(dev[0],family,0,mut q)
+    let mem = vk_zeroed(520)
+    Vk.memory_properties(pick,mem)
+    // Limits start at byte 296 of VkPhysicalDeviceProperties.
+    let ctx = VkContext {
+        instance: inst[0], physical: pick, device: dev[0], queue: q[0], family, memory: mem,
+        name: std.text.from_utf8_lossy(name), vendor: vk_r32(props,8), api: vk_r32(props,0),
+        timestamp_ns: std.f32.from_bits(vk_r32(props,296+424)).to_f64(), timestamp_bits: bits,
+        shared_bytes: vk_r32(props,296+216), commands: 0, cmd: 0, fence: 0, pool: 0
+    }
+    VkMem.free(props)
+    let cpi = vk_zeroed(24)
+    vk_w32(cpi,0,39); vk_w32(cpi,16,2); vk_w32(cpi,20,family)
+    let cp = Vec.filled<u64>(1,0)
+    vk_ok(Vk.create_command_pool(ctx.device,cpi,0,mut cp),"vkCreateCommandPool")?
+    VkMem.free(cpi)
+    ctx.commands = cp[0]
+    let cai = vk_zeroed(32)
+    vk_w32(cai,0,40); vk_w64(cai,16,cp[0]); vk_w32(cai,28,1)
+    let cmd = Vec.filled<u64>(1,0)
+    vk_ok(Vk.allocate_commands(ctx.device,cai,mut cmd),"vkAllocateCommandBuffers")?
+    VkMem.free(cai)
+    ctx.cmd = cmd[0]
+    let fci = vk_zeroed(24)
+    vk_w32(fci,0,8)
+    let fence = Vec.filled<u64>(1,0)
+    vk_ok(Vk.create_fence(ctx.device,fci,0,mut fence),"vkCreateFence")?
+    VkMem.free(fci)
+    ctx.fence = fence[0]
+    // Enough sets and buffer descriptors for one recorded batch of dispatches.
+    let sizes = vk_zeroed(8)
+    vk_w32(sizes,0,7); vk_w32(sizes,4,4096)
+    let dpi = vk_zeroed(40)
+    vk_w32(dpi,0,33); vk_w32(dpi,20,1024); vk_w32(dpi,24,1); vk_w64(dpi,32,sizes)
+    let dp = Vec.filled<u64>(1,0)
+    vk_ok(Vk.create_pool(ctx.device,dpi,0,mut dp),"vkCreateDescriptorPool")?
+    VkMem.free(dpi); VkMem.free(sizes)
+    ctx.pool = dp[0]
+    ctx
+}
+
+fn vk_close(move ctx: VkContext) needs { Vk, VkMem } {
+    let _ = Vk.device_wait(ctx.device)
+    Vk.destroy_pool(ctx.device,ctx.pool,0)
+    Vk.destroy_fence(ctx.device,ctx.fence,0)
+    Vk.destroy_command_pool(ctx.device,ctx.commands,0)
+    Vk.destroy_device(ctx.device,0)
+    Vk.destroy_instance(ctx.instance,0)
+    VkMem.free(ctx.memory)
+}
+
+// Usage: storage, transfer source and destination. Device-local, or host visible and coherent.
+fn vk_buffer(ctx: VkContext, bytes: u64, host: bool) -> VkBuffer needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    if bytes == 0 { fail VkError.Shape }
+    let bci = vk_zeroed(56)
+    vk_w32(bci,0,12); vk_w64(bci,24,bytes); vk_w32(bci,32,0x23)
+    let buf = Vec.filled<u64>(1,0)
+    let rc = Vk.create_buffer(ctx.device,bci,0,mut buf)
+    VkMem.free(bci)
+    vk_ok(rc,"vkCreateBuffer")?
+    let rq = vk_zeroed(24)
+    Vk.buffer_requirements(ctx.device,buf[0],rq)
+    let want: u32 = if host { 6 } else { 1 }
+    let kind = vk_memory_type(ctx,vk_r32(rq,16),want)
+    if kind == 0xffffffff { VkMem.free(rq); Vk.destroy_buffer(ctx.device,buf[0],0); fail VkError.NoDevice }
+    let mai = vk_zeroed(32)
+    vk_w32(mai,0,5); vk_w64(mai,16,vk_r64(rq,0)); vk_w32(mai,24,kind)
+    VkMem.free(rq)
+    let mem = Vec.filled<u64>(1,0)
+    let got = Vk.allocate(ctx.device,mai,0,mut mem)
+    VkMem.free(mai)
+    if got != 0 { Vk.destroy_buffer(ctx.device,buf[0],0); vk_ok(got,"vkAllocateMemory")? }
+    vk_ok(Vk.bind(ctx.device,buf[0],mem[0],0),"vkBindBufferMemory")?
+    let mapped = Vec.filled<u64>(1,0)
+    if host { vk_ok(Vk.map(ctx.device,mem[0],0,bytes,0,mut mapped),"vkMapMemory")? }
+    VkBuffer { buf: buf[0], mem: mem[0], bytes, mapped: mapped[0] }
+}
+
+fn vk_drop(ctx: VkContext, move b: VkBuffer) needs { Vk } {
+    Vk.destroy_buffer(ctx.device,b.buf,0)
+    Vk.release(ctx.device,b.mem,0)
+}
+
+fn vk_begin(ctx: VkContext) needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    vk_ok(Vk.reset_commands(ctx.cmd,0),"vkResetCommandBuffer")?
+    let bi = vk_zeroed(32)
+    vk_w32(bi,0,42); vk_w32(bi,16,1)
+    let rc = Vk.begin_commands(ctx.cmd,bi)
+    VkMem.free(bi)
+    vk_ok(rc,"vkBeginCommandBuffer")?
+}
+
+// Ends, submits and waits for the recorded commands, then frees their descriptor sets.
+fn vk_submit(ctx: VkContext) needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    vk_ok(Vk.end_commands(ctx.cmd),"vkEndCommandBuffer")?
+    let cmdh = vk_zeroed(8)
+    vk_w64(cmdh,0,ctx.cmd)
+    let si = vk_zeroed(72)
+    vk_w32(si,0,4); vk_w32(si,40,1); vk_w64(si,48,cmdh)
+    let fences = Vec.filled<u64>(1,ctx.fence)
+    vk_ok(Vk.reset_fences(ctx.device,1,fences),"vkResetFences")?
+    let rc = Vk.submit(ctx.queue,1,si,ctx.fence)
+    VkMem.free(si); VkMem.free(cmdh)
+    vk_ok(rc,"vkQueueSubmit")?
+    vk_ok(Vk.wait_fences(ctx.device,1,fences,1,60000000000),"vkWaitForFences")?
+    vk_ok(Vk.reset_pool(ctx.device,ctx.pool,0),"vkResetDescriptorPool")?
+}
+
+// Makes earlier transfers and dispatches visible to later dispatches, transfers and the host.
+fn vk_barrier(ctx: VkContext) needs { Vk, VkMem, std.Unsafe } {
+    let mb = vk_zeroed(24)
+    vk_w32(mb,0,46); vk_w32(mb,16,0x1040); vk_w32(mb,20,0x2860)
+    Vk.barrier(ctx.cmd,0x1800,0x5800,0,1,mb,0,0,0,0)
+    VkMem.free(mb)
+}
+
+// Copies host values into a device buffer at element `at`, through a temporary staging buffer.
+fn vk_upload(ctx: VkContext, dst: VkBuffer, at: u64, src: [f32]) needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let bytes = 4*src.len()
+    if bytes == 0 { return }
+    if 4*at+bytes > dst.bytes { fail VkError.Shape }
+    let st = vk_buffer(ctx,bytes,true)?
+    let _ = VkMem.write_f32(st.mapped,src,bytes)
+    vk_begin(ctx)?
+    let copy_at = vk_zeroed(24)
+    vk_w64(copy_at,8,4*at); vk_w64(copy_at,16,bytes)
+    Vk.copy(ctx.cmd,st.buf,dst.buf,1,copy_at)
+    vk_barrier(ctx)
+    let done = try vk_submit(ctx)
+    VkMem.free(copy_at)
+    vk_drop(ctx,move st)
+    match done { .Ok(_) => (), .Err(e) => fail e }
+}
+
+// Copies `n` elements from element `at` of a device buffer to the host.
+fn vk_download(ctx: VkContext, src: VkBuffer, at: u64, n: u64) -> Vec<f32> needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let out = Vec.filled<f32>(n,0.0)
+    if n == 0 { return out }
+    if 4*(at+n) > src.bytes { fail VkError.Shape }
+    let st = vk_buffer(ctx,4*n,true)?
+    vk_begin(ctx)?
+    vk_barrier(ctx)
+    let copy_at = vk_zeroed(24)
+    vk_w64(copy_at,0,4*at); vk_w64(copy_at,16,4*n)
+    Vk.copy(ctx.cmd,src.buf,st.buf,1,copy_at)
+    vk_barrier(ctx)
+    let done = try vk_submit(ctx)
+    VkMem.free(copy_at)
+    if done is .Ok(_) { let _ = VkMem.read_f32(mut out,st.mapped,4*n) }
+    vk_drop(ctx,move st)
+    match done { .Ok(_) => (), .Err(e) => fail e }
+    out
+}
+
+// A compute pipeline with `buffers` storage buffers at bindings 0.. and `push` bytes of push constants.
+struct VkKernel { module: u64, set_layout: u64, layout: u64, pipeline: u64, buffers: u32, push: u32 }
+
+fn vk_kernel(ctx: VkContext, code: [u32], buffers: u32, push: u32) -> VkKernel needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let words = vk_zeroed(4*code.len())
+    for i in 0..code.len() { vk_w32(words,4*i,code[i]) }
+    let smi = vk_zeroed(40)
+    vk_w32(smi,0,16); vk_w64(smi,24,4*code.len()); vk_w64(smi,32,words)
+    let sm = Vec.filled<u64>(1,0)
+    let made = Vk.create_shader(ctx.device,smi,0,mut sm)
+    VkMem.free(smi); VkMem.free(words)
+    vk_ok(made,"vkCreateShaderModule")?
+    let bind = vk_zeroed(24*buffers.to_u64())
+    for b in 0..buffers.to_u64() { vk_w32(bind,24*b,b.to_u32()); vk_w32(bind,24*b+4,7); vk_w32(bind,24*b+8,1); vk_w32(bind,24*b+12,0x20) }
+    let dli = vk_zeroed(32)
+    vk_w32(dli,0,32); vk_w32(dli,20,buffers); vk_w64(dli,24,bind)
+    let dsl = Vec.filled<u64>(1,0)
+    let rc = Vk.create_set_layout(ctx.device,dli,0,mut dsl)
+    VkMem.free(dli); VkMem.free(bind)
+    vk_ok(rc,"vkCreateDescriptorSetLayout")?
+    let dslh = vk_zeroed(8)
+    vk_w64(dslh,0,dsl[0])
+    let range = vk_zeroed(12)
+    vk_w32(range,0,0x20); vk_w32(range,8,push)
+    let pli = vk_zeroed(48)
+    vk_w32(pli,0,30); vk_w32(pli,20,1); vk_w64(pli,24,dslh)
+    if push > 0 { vk_w32(pli,32,1); vk_w64(pli,40,range) }
+    let pl = Vec.filled<u64>(1,0)
+    let lrc = Vk.create_layout(ctx.device,pli,0,mut pl)
+    VkMem.free(pli); VkMem.free(range); VkMem.free(dslh)
+    vk_ok(lrc,"vkCreatePipelineLayout")?
+    let entry = vk_zeroed(8)
+    vk_w32(entry,0,0x6e69616d)
+    let cpi = vk_zeroed(96)
+    vk_w32(cpi,0,29); vk_w32(cpi,24,18); vk_w32(cpi,44,0x20); vk_w64(cpi,48,sm[0]); vk_w64(cpi,56,entry); vk_w64(cpi,72,pl[0])
+    let pipe = Vec.filled<u64>(1,0)
+    let prc = Vk.create_pipelines(ctx.device,0,1,cpi,0,mut pipe)
+    VkMem.free(cpi); VkMem.free(entry)
+    vk_ok(prc,"vkCreateComputePipelines")?
+    VkKernel { module: sm[0], set_layout: dsl[0], layout: pl[0], pipeline: pipe[0], buffers, push }
+}
+
+fn vk_drop_kernel(ctx: VkContext, move k: VkKernel) needs { Vk } {
+    Vk.destroy_pipeline(ctx.device,k.pipeline,0)
+    Vk.destroy_layout(ctx.device,k.layout,0)
+    Vk.destroy_set_layout(ctx.device,k.set_layout,0)
+    Vk.destroy_shader(ctx.device,k.module,0)
+}
+
+// Records one dispatch of `k` over `buffers` (whole buffers, in binding order) between vk_begin and vk_submit.
+fn vk_dispatch(ctx: VkContext, k: VkKernel, buffers: [u64], push: [u32], x: u32, y: u32, z: u32) needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    if buffers.len() != k.buffers.to_u64() || 4*push.len() != k.push.to_u64() { fail VkError.Shape }
+    let dslh = vk_zeroed(8)
+    vk_w64(dslh,0,k.set_layout)
+    let dai = vk_zeroed(40)
+    vk_w32(dai,0,34); vk_w64(dai,16,ctx.pool); vk_w32(dai,24,1); vk_w64(dai,32,dslh)
+    let ds = Vec.filled<u64>(1,0)
+    let rc = Vk.allocate_sets(ctx.device,dai,mut ds)
+    VkMem.free(dai); VkMem.free(dslh)
+    vk_ok(rc,"vkAllocateDescriptorSets")?
+    let n = buffers.len()
+    let infos = vk_zeroed(24*n)
+    let writes = vk_zeroed(64*n)
+    for b in 0..n {
+        vk_w64(infos,24*b,buffers[b]); vk_w64(infos,24*b+16,0xffffffffffffffff)
+        let w = 64*b
+        vk_w32(writes,w,35); vk_w64(writes,w+16,ds[0]); vk_w32(writes,w+24,b.to_u32()); vk_w32(writes,w+32,1); vk_w32(writes,w+36,7); vk_w64(writes,w+48,infos+24*b)
+    }
+    Vk.update_sets(ctx.device,n.to_u32(),writes,0,0)
+    VkMem.free(writes); VkMem.free(infos)
+    let dsh = vk_zeroed(8)
+    vk_w64(dsh,0,ds[0])
+    Vk.bind_pipeline(ctx.cmd,1,k.pipeline)
+    Vk.bind_sets(ctx.cmd,1,k.layout,0,1,dsh,0,0)
+    VkMem.free(dsh)
+    if push.len() > 0 { Vk.push(ctx.cmd,k.layout,0x20,0,k.push,push) }
+    Vk.dispatch(ctx.cmd,x,y,z)
+}

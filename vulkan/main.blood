@@ -1,0 +1,196 @@
+namespace bloodtorch
+
+// Vulkan check program. Arguments:
+//   devices   the chosen device, or "vulkan unavailable" / "vulkan no-device" (exit code 0)
+//   check     every product of vk_check_cases against a float64 CPU result
+//   bench     time of each product of vk_bench_cases, from GPU timestamps
+// Inputs are 24-bit values in [-1, 1) from a fixed LCG, exact in f32.
+
+@overflow(wrap)
+priv fn vk_lcg(s: u32) -> u32 { s*1664525u32+1013904223u32 }
+
+priv fn vk_fill(n: u64, seed: u32) -> Vec<f32> {
+    let v = Vec.with_capacity<f32>(n)
+    let s = seed
+    for i in 0..n { s = vk_lcg(s); v.push((s >> 8).to_f32()/8388608.0-1.0) }
+    v
+}
+
+struct VkCase { name: str, g: VkGemm }
+
+priv fn vk_plain(name: str, m: u64, n: u64, k: u64) -> VkCase {
+    VkCase { name: name.clone(), g: VkGemm { m, n, k, a_rs: k, a_cs: 1, b_rs: n, b_cs: 1, c_rs: n, c_cs: 1 } }
+}
+
+// The products of one training update for `tokens` rows of width w and the head (vocabulary 257):
+// a dense layer stores its weight as [outputs][inputs].
+priv fn vk_model_cases(mut out: Vec<VkCase>, tokens: u64, w: u64) {
+    let ins: [u64; 4] = [w,w,w,4*w]
+    let outs: [u64; 4] = [3*w,w,4*w,w]
+    for l in 0..4 {
+        let i = ins[l]
+        let o = outs[l]
+        out.push(VkCase { name: "w${w} forward ${i}->${o}", g: VkGemm { m: tokens, n: o, k: i, a_rs: i, a_cs: 1, b_rs: 1, b_cs: i, c_rs: o, c_cs: 1 } })
+        out.push(VkCase { name: "w${w} input gradient ${o}->${i}", g: VkGemm { m: tokens, n: i, k: o, a_rs: o, a_cs: 1, b_rs: i, b_cs: 1, c_rs: i, c_cs: 1 } })
+        out.push(VkCase { name: "w${w} weight gradient ${i}x${o} accumulate", g: VkGemm { m: o, n: i, k: tokens, a_rs: 1, a_cs: o, b_rs: i, b_cs: 1, c_rs: i, c_cs: 1, beta: 1.0 } })
+    }
+    out.push(VkCase { name: "w${w} head ${w}->257", g: VkGemm { m: tokens, n: 257, k: w, a_rs: w, a_cs: 1, b_rs: 1, b_cs: w, c_rs: 257, c_cs: 1 } })
+    // Attention of one row of 128 tokens, every head of 32 channels in a batch, inside the qkv projection.
+    let heads = w/32
+    let q = 3*w
+    out.push(VkCase { name: "w${w} scores per head", g: VkGemm { m: 128, n: 128, k: 32, batch: heads, a_rs: q, a_cs: 1, a_bs: 32, b_off: w, b_rs: 1, b_cs: q, b_bs: 32, c_rs: 128, c_cs: 1, c_bs: 128*128, alpha: 0.1767767 } })
+    out.push(VkCase { name: "w${w} probabilities x values", g: VkGemm { m: 128, n: 32, k: 128, batch: heads, a_rs: 128, a_cs: 1, a_bs: 128*128, b_off: 2*w, b_rs: q, b_cs: 1, b_bs: 32, c_rs: w, c_cs: 1, c_bs: 32 } })
+}
+
+fn vk_check_cases() -> Vec<VkCase> {
+    let v = Vec.new<VkCase>()
+    v.push(vk_plain("1x1x1",1,1,1))
+    v.push(vk_plain("64x64x16 one tile",64,64,16))
+    v.push(VkCase { name: "17x33x65 alpha 0.5 beta 1", g: VkGemm { m: 17, n: 33, k: 65, a_rs: 65, a_cs: 1, b_rs: 33, b_cs: 1, c_rs: 33, c_cs: 1, alpha: 0.5, beta: 1.0 } })
+    v.push(vk_plain("100x1x300",100,1,300))
+    v.push(vk_plain("1x100x5",1,100,5))
+    v.push(vk_plain("257x257x257",257,257,257))
+    v.push(VkCase { name: "65x65x17 both transposed", g: VkGemm { m: 65, n: 65, k: 17, a_rs: 1, a_cs: 65, b_rs: 1, b_cs: 17, c_rs: 65, c_cs: 1 } })
+    v.push(VkCase { name: "40x30x20 C transposed, offsets", g: VkGemm { m: 40, n: 30, k: 20, a_off: 7, a_rs: 20, a_cs: 1, b_off: 3, b_rs: 30, b_cs: 1, c_off: 5, c_rs: 1, c_cs: 40 } })
+    v.push(vk_plain("k 0 with beta 0",8,8,0))
+    for w in [64u64,128,192,320] { vk_model_cases(mut v,1024,w) }
+    v
+}
+
+fn vk_bench_cases() -> Vec<VkCase> {
+    let v = Vec.new<VkCase>()
+    for w in [128u64,320] { vk_model_cases(mut v,1024,w) }
+    v.push(vk_plain("1024x1024x1024",1024,1024,1024))
+    v.push(vk_plain("4096x4096x4096",4096,4096,4096))
+    v
+}
+
+priv fn vk_size(g: VkGemm, off: u64, rs: u64, cs: u64, bs: u64, rows: u64, cols: u64) -> u64 {
+    if rows == 0 || cols == 0 { return off+1 }
+    off+(g.batch-1)*bs+(rows-1)*rs+(cols-1)*cs+1
+}
+
+// Largest ratio of |gpu - ref| to the bound 2*gamma_k*|alpha|*sum|a||b| + 2^-23*(|ref| + |beta*c|),
+// gamma_k = k*u/(1-k*u), u = 2^-24, the bound of the CUDA tensor check. Above 1 fails.
+fn vk_check_one(ctx: VkContext, mut ks: VkGemmKernels, c: VkCase) -> f64 needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let g = c.g
+    let na = vk_size(g,g.a_off,g.a_rs,g.a_cs,g.a_bs,g.m,g.k)
+    let nb = vk_size(g,g.b_off,g.b_rs,g.b_cs,g.b_bs,g.k,g.n)
+    let nc = vk_size(g,g.c_off,g.c_rs,g.c_cs,g.c_bs,g.m,g.n)
+    let ha = vk_fill(na,11)
+    let hb = vk_fill(nb,23)
+    let hc = vk_fill(nc,37)
+    let a = vk_buffer(ctx,4*na,false)?
+    let b = vk_buffer(ctx,4*nb,false)?
+    let cb = vk_buffer(ctx,4*nc,false)?
+    vk_upload(ctx,a,0,ha)?
+    vk_upload(ctx,b,0,hb)?
+    vk_upload(ctx,cb,0,hc)?
+    vk_begin(ctx)?
+    vk_gemm(ctx,mut ks,a,b,cb,g)?
+    vk_barrier(ctx)
+    vk_submit(ctx)?
+    let got = vk_download(ctx,cb,0,nc)?
+    vk_drop(ctx,move a); vk_drop(ctx,move b); vk_drop(ctx,move cb)
+    let u: f64 = 1.0/16777216.0
+    let kf = g.k.to_f64()
+    let gamma = kf*u/(1.0-kf*u)
+    let worst: f64 = 0.0
+    for z in 0..g.batch {
+        for r in 0..g.m {
+            for col in 0..g.n {
+                let sum: f64 = 0.0
+                let abs: f64 = 0.0
+                for i in 0..g.k {
+                    let x = ha[g.a_off+z*g.a_bs+r*g.a_rs+i*g.a_cs].to_f64()*hb[g.b_off+z*g.b_bs+i*g.b_rs+col*g.b_cs].to_f64()
+                    sum = sum+x
+                    abs = abs+std.f64.abs(x)
+                }
+                let at = g.c_off+z*g.c_bs+r*g.c_rs+col*g.c_cs
+                let old = g.beta.to_f64()*hc[at].to_f64()
+                let want = g.alpha.to_f64()*sum+old
+                let bound = 2.0*gamma*std.f64.abs(g.alpha.to_f64())*abs+(std.f64.abs(want)+std.f64.abs(old))/8388608.0
+                let err = std.f64.abs(got[at].to_f64()-want)
+                let ratio = if bound > 0.0 { err/bound } else if err == 0.0 { 0.0 } else { 1.0e300 }
+                if !(ratio <= worst) { worst = ratio }
+            }
+        }
+    }
+    worst
+}
+
+// Median of 5 timings of 20 back-to-back dispatches, from GPU timestamps, in ns per product.
+fn vk_bench_one(ctx: VkContext, mut ks: VkGemmKernels, c: VkCase) -> f64 needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let g = c.g
+    let a = vk_buffer(ctx,4*vk_size(g,g.a_off,g.a_rs,g.a_cs,g.a_bs,g.m,g.k),false)?
+    let b = vk_buffer(ctx,4*vk_size(g,g.b_off,g.b_rs,g.b_cs,g.b_bs,g.k,g.n),false)?
+    let cb = vk_buffer(ctx,4*vk_size(g,g.c_off,g.c_rs,g.c_cs,g.c_bs,g.m,g.n),false)?
+    let qi = vk_zeroed(32)
+    vk_w32(qi,0,11); vk_w32(qi,20,2); vk_w32(qi,24,2)
+    let qp = Vec.filled<u64>(1,0)
+    let made = Vk.create_queries(ctx.device,qi,0,mut qp)
+    VkMem.free(qi)
+    vk_ok(made,"vkCreateQueryPool")?
+    let times = Vec.new<f64>()
+    for round in 0..6 {
+        vk_begin(ctx)?
+        Vk.reset_queries(ctx.cmd,qp[0],0,2)
+        Vk.timestamp(ctx.cmd,1,qp[0],0)
+        for rep in 0..20 { vk_gemm(ctx,mut ks,a,b,cb,g)?; vk_barrier(ctx) }
+        Vk.timestamp(ctx.cmd,0x2000,qp[0],1)
+        vk_submit(ctx)?
+        let ts = Vec.filled<u64>(2,0)
+        vk_ok(Vk.query_results(ctx.device,qp[0],0,2,16,mut ts,8,3),"vkGetQueryPoolResults")?
+        if round > 0 { times.push((ts[1]-ts[0]).to_f64()*ctx.timestamp_ns/20.0) }
+    }
+    Vk.destroy_queries(ctx.device,qp[0],0)
+    vk_drop(ctx,move a); vk_drop(ctx,move b); vk_drop(ctx,move cb)
+    for i in 1..times.len() {
+        let j = i
+        while j > 0 && times[j-1] > times[j] { let t = times[j]; times[j] = times[j-1]; times[j-1] = t; j = j-1 }
+    }
+    times[2]
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, VkError } {
+    provide { std.sys.Host, Win, Vk, VkMem, std.Unsafe } {
+        let args = std.os.args()
+        let cmd = if args.len() >= 1 { args[0] } else { "devices" }
+        let opened = try vk_open()
+        let ctx = match move opened {
+            .Ok(c) => c,
+            .Err(e) => {
+                if e == VkError.Unavailable { std.sys.Stdio.write_out("vulkan unavailable\n")?; return }
+                if e == VkError.NoDevice { std.sys.Stdio.write_out("vulkan no-device\n")?; return }
+                fail e
+            },
+        }
+        std.sys.Stdio.write_out("device ${ctx.name} vendor ${ctx.vendor} api ${ctx.api >> 22}.${(ctx.api >> 12) & 1023}.${ctx.api & 4095} shared ${ctx.shared_bytes} timestamp_ns ${ctx.timestamp_ns}\n")?
+        if cmd == "check" || cmd == "bench" {
+            let ks = vk_gemm_kernels(ctx)?
+            let failed: u64 = 0
+            let cases = if cmd == "check" { vk_check_cases() } else { vk_bench_cases() }
+            for c in cases {
+                if cmd == "check" {
+                    let r = vk_check_one(ctx,mut ks,c)?
+                    let ok = r <= 1.0
+                    if !ok { failed = failed+1 }
+                    std.sys.Stdio.write_out("check,${c.name},${c.g.m}x${c.g.n}x${c.g.k}x${c.g.batch},$r,${if ok { "pass" } else { "fail" }}\n")?
+                } else {
+                    let ns = vk_bench_one(ctx,mut ks,c)?
+                    let flops = 2.0*(c.g.m*c.g.n*c.g.k*c.g.batch).to_f64()
+                    std.sys.Stdio.write_out("bench,${c.name},${c.g.m}x${c.g.n}x${c.g.k}x${c.g.batch},$ns,${flops/ns}\n")?
+                }
+            }
+            vk_drop_gemm(ctx,move ks)
+            if cmd == "check" {
+                std.sys.Stdio.write_out("checked ${cases.len()} products, $failed failed\n")?
+                if failed > 0 { vk_close(move ctx); fail std.Malformed { at: failed } }
+            }
+        } else if cmd != "devices" {
+            vk_close(move ctx)
+            fail std.Malformed { at: 0 }
+        }
+        vk_close(move ctx)
+    }
+}

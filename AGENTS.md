@@ -6,6 +6,7 @@ Work from the active checkout root. Before editing a directory, read its local g
 | Scope | Local rules |
 | --- | --- |
 | [GPU](gpu/AGENTS.md) | CUDA builds, CPU comparisons and hardware limits |
+| [Vulkan](vulkan/AGENTS.md) | Vulkan builds, the SPIR-V generator and CPU comparisons |
 | [Workers](runtime/AGENTS.md) | Session state, replay and snapshots |
 | [Verification](verify/AGENTS.md) | Which checks to run locally and in CI |
 | [Benchmarks](benchmarks/AGENTS.md) | Measurement protocols and immutable evidence |
