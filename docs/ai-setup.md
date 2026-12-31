@@ -26,16 +26,23 @@ Codex finds them there. Claude Code only lists project skills in `.claude/skills
 | [$bloodtorch-setup-review](../.agents/skills/bloodtorch-setup-review/SKILL.md) | Independent checks of instructions, layout and verification policy against the approved baseline |
 | [$bloodtorch-code-review](../.agents/skills/bloodtorch-code-review/SKILL.md) | Independent checks of code, builds and tests against expected behavior and a counterexample |
 | [$bloodtorch-docs](../.agents/skills/bloodtorch-docs/SKILL.md) | Every change, page by page from the main README and changelog to the guides, including the reason when a page remains accurate |
+| [$bloodtorch-work-branch](../.agents/skills/bloodtorch-work-branch/SKILL.md) | One change from its worktree through checks and CI to the merge and the cleanup |
+| [$bloodtorch-measurements](../.agents/skills/bloodtorch-measurements/SKILL.md) | A benchmark, PyTorch comparison or hardware check, its record and the claims it changes |
+| [$bloodtorch-release](../.agents/skills/bloodtorch-release/SKILL.md) | A version from the decision to the published release |
+| [$bloodtorch-handoff](../.agents/skills/bloodtorch-handoff/SKILL.md) | Progress, the next step and a text for the next session |
+
+The last four were added on 31 December 2026 at the owner's request. They come from the work of 28 to 31 December: more than 40 worktrees, the releases v0.5.0 to v0.6.2, the comparison and hardware records, and several handoffs. Rules stay in the `AGENTS.md` guides. These skills give the order of the steps and the mistakes made so far.
 
 Use both reviews for overlapping changes. Record the location, impact and evidence for each finding. The implementer fixes issues and reruns affected checks. No client-specific instruction file, hooks, agent evaluations, CI changes or new dependencies are part of the 29 December update.
 
 ## How to verify
 
-1. Follow the root links to the examples guide, its parent and the three skills. Follow the [translation example](test-coverage.md#library) to its tests and worker check.
+1. Follow the root links to the examples guide, its parent and the skills. Follow the [translation example](test-coverage.md#library) to its tests and worker check.
 2. In the [compiler environment](stack.md#commands), disable the verdict cache and run `.tools\bin\blood.exe test --list` and `.tools\bin\blood.exe test -k translation`. Check the names and the number executed. Run `build.ps1`, the matching [verification scripts](../verify/AGENTS.md) and `verify/candidate.ps1` on committed HEAD.
 3. On 29 December 2026, Codex CLI 0.180.0 listed the three skills and included the root guide once in `codex debug prompt-input` from the checkout root, `examples/gpt`, `runtime/cpu`, `gpu`, `verify` and `benchmarks`. Each nested check included its scoped guide. Check locally after client upgrades. Keep the full prompt private. Automatic selection and other clients remain unverified.
 4. On 30 December 2026, a new session of Claude Code 2.1.358 listed the three skills from the checkout root, `runtime`, `gpu` and `verify`. Each session loaded the root guide, and those started in a subdirectory also loaded its scoped guide. Started by name, `bloodtorch-docs` opened the shared file completely. Codex CLI 0.180.0 still listed each skill once from the root and `runtime`. To repeat the check, read `skills` in the first line of `claude -p "ok" --output-format stream-json --verbose`.
 5. On 31 December 2026 `bloodtorch-docs` got a new description and a page table, after a pull request reached review without a word about its new backend in the main README. In single trials with Claude Code 2.1.150 it was selected for three of four requests about the README, changelog or docs and for neither of two unrelated questions. A request to update documents after a changed limit was missed once and selected once. Codex CLI 0.180.0 listed all skills there by name only, without descriptions, so in Codex the line in the root guide has to lead to it.
+6. On 31 December 2026, Claude Code 2.1.358 listed all seven skills from the checkout root. In single trials in plan mode, requests for a merge with cleanup, a PyTorch comparison, a release, a handoff and the next step each selected the intended one of the four new skills, and an unrelated question selected none. The trials stopped after the first steps, so they show the selection and not that a skill leads to a correct result. The four skills were not tried in Codex.
 
 ## Setup checks, 29 December 2026
 
