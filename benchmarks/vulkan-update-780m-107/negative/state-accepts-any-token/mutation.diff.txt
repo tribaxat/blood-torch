@@ -1,0 +1,13 @@
+diff --git a/vulkan/train_vk.blood b/vulkan/train_vk.blood
+index fb4f0b2..2c025da 100644
+--- a/vulkan/train_vk.blood
++++ b/vulkan/train_vk.blood
+@@ -563,7 +563,7 @@ fn vk_train_state(ctx: VkContext, g: GPT, p: [f32], ids: [u64], targets: [u64],
+     let w = g.width
+     let heads = w/32
+     if rows == 0 || time == 0 || targets.len() != rows || rows%time != 0 || w%32 != 0 || g.vocab > 1024 || p.len() != g.count() || g.memory || g.absolute_head != 0 { fail VkError.Shape }
+-    for i in 0..rows { if ids[i] >= g.vocab || targets[i] >= g.vocab { fail VkError.Shape } }
++    
+     let st = VkTrainState { bufs: Vec.new<VkBuffer>(), tape: Vec.new<u64>() }
+     let sizes = [g.count(),g.count(),g.count(),g.count(),rows,rows,time*32,rows,rows*w,rows*w,rows*w,rows,rows*g.vocab,rows,
+         4*rows*w,rows*w,rows*w,rows*w,4*rows*w,rows*w,3*rows*w,rows*heads*time,256,1,1]

@@ -5,11 +5,12 @@ namespace bloodtorch
 // precedes its use. Function variables are collected apart and placed after the entry label,
 // as SPIR-V requires. Opcode and enum values are those of the SPIR-V 1.3 specification.
 
-enum SpvSec { Caps, Model, Entry, Modes, Annot, Globals, Vars, Body }
+enum SpvSec { Caps, Ext, Model, Entry, Modes, Annot, Globals, Vars, Body }
 
 struct Spv {
     next: u32 = 1
     caps: Vec<u32> = Vec.new<u32>()
+    ext: Vec<u32> = Vec.new<u32>()
     model: Vec<u32> = Vec.new<u32>()
     entry: Vec<u32> = Vec.new<u32>()
     modes: Vec<u32> = Vec.new<u32>()
@@ -24,6 +25,7 @@ struct Spv {
     t_f32: u32 = 0
     t_v3u: u32 = 0
     t_fn: u32 = 0
+    glsl: u32 = 0
     // (storage, element, id) triples and (value, id) pairs.
     ptrs: Vec<u32> = Vec.new<u32>()
     uconsts: Vec<u32> = Vec.new<u32>()
@@ -55,6 +57,7 @@ fn spv_string(text: str) -> Vec<u32> {
 fn Spv.put(mut s: Spv, sec: SpvSec, op: u32, args: [u32]) {
     match sec {
         .Caps => spv_put(mut s.caps,op,args),
+        .Ext => spv_put(mut s.ext,op,args),
         .Model => spv_put(mut s.model,op,args),
         .Entry => spv_put(mut s.entry,op,args),
         .Modes => spv_put(mut s.modes,op,args),
@@ -222,6 +225,29 @@ fn Spv.both(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(167,s.tbool(),a,b) }
 fn Spv.fadd(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(129,s.tf32(),a,b) }
 fn Spv.fmul(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(133,s.tf32(),a,b) }
 fn Spv.feq(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(180,s.tbool(),a,b) }
+fn Spv.flt(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(184,s.tbool(),a,b) }
+fn Spv.fsub(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(131,s.tf32(),a,b) }
+fn Spv.fdiv(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(136,s.tf32(),a,b) }
+fn Spv.ieq(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(170,s.tbool(),a,b) }
+fn Spv.utof(mut s: Spv, a: u32) -> u32 { let r = s.id(); s.put(.Body,112,[s.tf32(),r,a]); r }
+fn Spv.ftou(mut s: Spv, a: u32) -> u32 { let r = s.id(); s.put(.Body,109,[s.tu32(),r,a]); r }
+fn Spv.isub(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(130,s.tu32(),a,b) }
+fn Spv.udiv(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(134,s.tu32(),a,b) }
+fn Spv.umod(mut s: Spv, a: u32, b: u32) -> u32 { s.op2(137,s.tu32(),a,b) }
+
+// An instruction of the GLSL.std.450 set with one operand, such as 4 FAbs, 27 Exp, 28 Log, 31 Sqrt or 32 InverseSqrt. The set is imported once.
+fn Spv.ext1(mut s: Spv, ty: u32, inst: u32, a: u32) -> u32 {
+    if s.glsl == 0 {
+        s.glsl = s.id()
+        let args = Vec.new<u32>()
+        args.push(s.glsl)
+        for w in spv_string("GLSL.std.450") { args.push(w) }
+        s.put(.Ext,11,args)
+    }
+    let r = s.id()
+    s.put(.Body,12,[ty,r,s.glsl,inst,a])
+    r
+}
 
 fn Spv.select(mut s: Spv, ty: u32, c: u32, a: u32, b: u32) -> u32 { let r = s.id(); s.put(.Body,169,[ty,r,c,a,b]); r }
 fn Spv.extract(mut s: Spv, ty: u32, v: u32, at: u32) -> u32 { let r = s.id(); s.put(.Body,81,[ty,r,v,at]); r }
@@ -247,6 +273,7 @@ fn Spv.finish(mut s: Spv) -> Vec<u32> {
     let out = Vec.new<u32>()
     for w in [0x07230203u32,0x00010300,0,s.next,0] { out.push(w) }
     for w in s.caps { out.push(w) }
+    for w in s.ext { out.push(w) }
     for w in s.model { out.push(w) }
     for w in s.entry { out.push(w) }
     for w in s.modes { out.push(w) }

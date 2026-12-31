@@ -1,0 +1,13 @@
+diff --git a/vulkan/train_vk.blood b/vulkan/train_vk.blood
+index fb4f0b2..0cd1c91 100644
+--- a/vulkan/train_vk.blood
++++ b/vulkan/train_vk.blood
+@@ -710,7 +710,7 @@ priv fn vk_step_on(ctx: VkContext, mut ks: VkGemmKernels, tk: VkTrainKernels, b:
+     vk_begin(ctx)?
+     vk_run(ctx,tk.embed_back,[b[VK_IDS],dx,dp],[rows,rows*w,g.vocab*w],[rows.to_u32(),w.to_u32()],w)?
+     vk_barrier(ctx)
+-    vk_sum(ctx,tk.sum,dp,count,true,b[VK_PARTIAL],b[VK_SQ],0)?
++    vk_sum(ctx,tk.sum,dp,count,false,b[VK_PARTIAL],b[VK_SQ],0)?
+     vk_adamw(ctx,tk,p,dp,b[VK_M],b[VK_V],b[VK_SQ],count,step,rate)?
+     vk_barrier(ctx)
+     vk_submit(ctx)?

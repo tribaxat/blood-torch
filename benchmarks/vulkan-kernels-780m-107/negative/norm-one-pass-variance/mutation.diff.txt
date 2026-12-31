@@ -1,0 +1,15 @@
+diff --git a/vulkan/norm_vk.blood b/vulkan/norm_vk.blood
+index c37c23e..d8af1d5 100644
+--- a/vulkan/norm_vk.blood
++++ b/vulkan/norm_vk.blood
+@@ -106,8 +106,8 @@ fn vk_norm_spirv() -> Vec<u32> {
+     let mean = s.fdiv(vk_tree_sum(mut s,sh,tid),nf)
+     s.store(acc,fzero)
+     let b = vk_loop(mut s,tid,n)
+-    let d = s.fsub(s.load(f,s.chain(pf,buf_x,[zero,s.iadd(off,b.j)])),mean)
+-    s.store(acc,s.fadd(s.load(f,acc),s.fmul(d,d)))
++    let d = s.load(f,s.chain(pf,buf_x,[zero,s.iadd(off,b.j)]))
++    s.store(acc,s.fadd(s.load(f,acc),s.fsub(s.fmul(d,d),s.fdiv(s.fmul(mean,mean),nf))))
+     vk_loop_end(mut s,b,step)
+     s.store(s.chain(pw,sh,[tid]),s.load(f,acc))
+     let inv = s.ext1(f,32,s.fadd(s.fdiv(vk_tree_sum(mut s,sh,tid),nf),eps))

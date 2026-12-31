@@ -1,0 +1,13 @@
+diff --git a/vulkan/gelu_vk.blood b/vulkan/gelu_vk.blood
+index 39811f9..bbf8359 100644
+--- a/vulkan/gelu_vk.blood
++++ b/vulkan/gelu_vk.blood
+@@ -40,7 +40,7 @@ fn vk_gelu_spirv() -> Vec<u32> {
+     let low = s.fmul(s.fmul(s.fmul(q,t),e),s.cf(0.5))
+     let cdf = s.select(f,s.flt(x,s.cf(0.0)),low,s.fsub(one,low))
+     s.store(s.chain(pf,buf_y,[zero,i]),s.fmul(x,cdf))
+-    s.store(s.chain(pf,buf_s,[zero,i]),s.fadd(cdf,s.fmul(x,s.fmul(e,s.cf(0.3989422804)))))
++    s.store(s.chain(pf,buf_s,[zero,i]),cdf)
+     s.branch(out)
+     s.label(out)
+     s.finish()

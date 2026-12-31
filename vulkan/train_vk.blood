@@ -1,0 +1,720 @@
+namespace bloodtorch
+
+// The rest of one training update of the GPT on Vulkan, as GPT.forward, cross_entropy, GPT.backward and
+// AdamW.update in the root modules: embedding, rotary positions, causal attention, residual sums, softmax cross
+// entropy, the squared gradient norm and the clipped AdamW step. Products go to vk_gemm, a bias as a product with
+// a column of ones. Each output belongs to one thread, which adds its terms in a fixed order, or to a fixed tree, so
+// no result depends on scheduling and no atomics are needed. Sums run in the order of the CPU loop, except that an
+// inner product over the 32 channels of a head adds one channel at a time, where the CPU adds 8 lanes and then
+// those. Kernels run 256 threads per workgroup.
+
+struct VkStart { bufs: Vec<u32>, push: Vec<u32>, i: u32 }
+
+// Storage buffers 0..buffers-1 of f32, push constants of the given types, and i = workgroup*256 + local.
+fn vk_start(mut s: Spv, buffers: u64, push: [u32]) -> VkStart {
+    let u = s.tu32()
+    let f = s.tf32()
+    let v3 = s.tv3u()
+    let block = s.buffer_block(f)
+    let bufs = Vec.new<u32>()
+    for b in 0..buffers { bufs.push(s.binding(block,b.to_u32())) }
+    let pc = s.global(9,s.packed_block(push))
+    let wgid = s.builtin(26)
+    let lid = s.builtin(27)
+    s.begin([wgid,lid],256,1,1)
+    let vals = Vec.new<u32>()
+    for k in 0..push.len() {
+        let pt = s.ptr(9,push[k])
+        let at = s.cu(k.to_u32())
+        vals.push(s.load(push[k],s.chain(pt,pc,[at])))
+    }
+    let g = s.extract(u,s.load(v3,wgid),0)
+    let l = s.extract(u,s.load(v3,lid),0)
+    let i = s.iadd(s.imul(g,s.cu(256)),l)
+    VkStart { bufs, push: vals, i }
+}
+
+// The body of `if c`, closed by vk_end_if with the returned label.
+fn vk_if(mut s: Spv, c: u32) -> u32 {
+    let then = s.id()
+    let out = s.id()
+    s.selection(out)
+    s.branch_if(c,then,out)
+    s.label(then)
+    out
+}
+
+fn vk_end_if(mut s: Spv, out: u32) { s.branch(out); s.label(out) }
+
+fn vk_get(mut s: Spv, buf: u32, i: u32) -> u32 {
+    let pf = s.ptr(12,s.tf32())
+    let zero = s.cu(0)
+    let at = s.chain(pf,buf,[zero,i])
+    s.load(s.tf32(),at)
+}
+
+fn vk_put(mut s: Spv, buf: u32, i: u32, v: u32) {
+    let pf = s.ptr(12,s.tf32())
+    let zero = s.cu(0)
+    let at = s.chain(pf,buf,[zero,i])
+    s.store(at,v)
+}
+
+// A float variable of the function, set to v.
+fn vk_var(mut s: Spv, v: u32) -> u32 {
+    let r = s.local(s.tf32())
+    s.store(r,v)
+    r
+}
+
+// acc = acc + v
+fn vk_acc(mut s: Spv, acc: u32, v: u32) {
+    let f = s.tf32()
+    let old = s.load(f,acc)
+    s.store(acc,s.fadd(old,v))
+}
+
+// a[i] = a[i]*b[i] when mul is 1, else a[i]+b[i]. Buffers a, b. Push: n, mul.
+fn vk_ew_spirv() -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let f = s.tf32()
+    let k = vk_start(mut s,2,[u,u])
+    let live = s.ult(k.i,k.push[0])
+    let out = vk_if(mut s,live)
+    let x = vk_get(mut s,k.bufs[0],k.i)
+    let y = vk_get(mut s,k.bufs[1],k.i)
+    let mul = s.ieq(k.push[1],s.cu(1))
+    let v = s.select(f,mul,s.fmul(x,y),s.fadd(x,y))
+    vk_put(mut s,k.bufs[0],k.i,v)
+    vk_end_if(mut s,out)
+    s.finish()
+}
+
+// x[r*w+j] = p[ids[r]*w+j], the rows of the embedding. Buffers ids (as floats), p, x. Push: n = rows*w, w.
+fn vk_embed_spirv() -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let k = vk_start(mut s,3,[u,u])
+    let w = k.push[1]
+    let live = s.ult(k.i,k.push[0])
+    let out = vk_if(mut s,live)
+    let r = s.udiv(k.i,w)
+    let id = s.ftou(vk_get(mut s,k.bufs[0],r))
+    let at = s.iadd(s.imul(id,w),s.umod(k.i,w))
+    let v = vk_get(mut s,k.bufs[1],at)
+    vk_put(mut s,k.bufs[2],k.i,v)
+    vk_end_if(mut s,out)
+    s.finish()
+}
+
+// dp[ids[r]*w+j] += dx[r*w+j] for r in order, one thread per column j, as the end of GPT.backward.
+// Buffers ids, dx, dp. Push: rows, w.
+fn vk_embed_back_spirv() -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let k = vk_start(mut s,3,[u,u])
+    let w = k.push[1]
+    let live = s.ult(k.i,w)
+    let out = vk_if(mut s,live)
+    let a = vk_loop(mut s,s.cu(0),k.push[0])
+    let id = s.ftou(vk_get(mut s,k.bufs[0],a.j))
+    let at = s.iadd(s.imul(id,w),k.i)
+    let d = vk_get(mut s,k.bufs[1],s.iadd(s.imul(a.j,w),k.i))
+    let v = s.fadd(vk_get(mut s,k.bufs[2],at),d)
+    vk_put(mut s,k.bufs[2],at,v)
+    vk_loop_end(mut s,a,s.cu(1))
+    vk_end_if(mut s,out)
+    s.finish()
+}
+
+// Rotates the adjacent pairs of the queries and keys inside each 32-channel head, as rotate: pair j of row r by the
+// angle at table[(r%time)*32 + (2j)%32] (its cosine, then its sine), backwards when sign is -1.
+// Buffers qkv, table. Push: n = rows*w, w, time, sign.
+fn vk_rotary_spirv() -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let f = s.tf32()
+    let k = vk_start(mut s,2,[u,u,u,f])
+    let w = k.push[1]
+    let live = s.ult(k.i,k.push[0])
+    let out = vk_if(mut s,live)
+    let r = s.udiv(k.i,w)
+    let j2 = s.imul(s.umod(k.i,w),s.cu(2))
+    let pos = s.iadd(s.imul(s.umod(r,k.push[2]),s.cu(32)),s.umod(j2,s.cu(32)))
+    let c = vk_get(mut s,k.bufs[1],pos)
+    let sn = s.fmul(k.push[3],vk_get(mut s,k.bufs[1],s.iadd(pos,s.cu(1))))
+    let at = s.iadd(s.imul(r,s.imul(w,s.cu(3))),j2)
+    let next = s.iadd(at,s.cu(1))
+    let a = vk_get(mut s,k.bufs[0],at)
+    let b = vk_get(mut s,k.bufs[0],next)
+    let ra = s.fsub(s.fmul(a,c),s.fmul(b,sn))
+    let rb = s.fadd(s.fmul(a,sn),s.fmul(b,c))
+    vk_put(mut s,k.bufs[0],at,ra)
+    vk_put(mut s,k.bufs[0],next,rb)
+    vk_end_if(mut s,out)
+    s.finish()
+}
+
+// Causal attention of one row and 32-channel head per thread, as masked_heads: the scores q.k*scale of the t+1
+// keys of the sequence so far, their softmax kept in probs[(r*heads+h)*time..] for the backward pass, and
+// y = sum of p*v. Buffers qkv, probs, y. Push: n = rows*heads, w, time, heads, scale.
+// ponytail: one thread per row and head reads q, k and v alone; tile through workgroup memory if this shows up in a profile.
+fn vk_attend_spirv() -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let f = s.tf32()
+    let k = vk_start(mut s,3,[u,u,u,u,f])
+    let qkv = k.bufs[0]
+    let probs = k.bufs[1]
+    let w = k.push[1]
+    let heads = k.push[3]
+    let zero = s.cu(0)
+    let one = s.cu(1)
+    let live = s.ult(k.i,k.push[0])
+    let out = vk_if(mut s,live)
+    let r = s.udiv(k.i,heads)
+    let hc = s.imul(s.umod(k.i,heads),s.cu(32))
+    let t = s.umod(r,k.push[2])
+    let w3 = s.imul(w,s.cu(3))
+    let q = s.iadd(s.imul(r,w3),hc)
+    let first = s.isub(r,t)
+    let pb = s.imul(k.i,k.push[2])
+    let keys = s.iadd(t,one)
+    let kh = s.iadd(w,hc)
+    let peak = vk_var(mut s,s.cf(-3.4028235e38))
+    let a = vk_loop(mut s,zero,keys)
+    let key = s.iadd(s.imul(s.iadd(first,a.j),w3),kh)
+    let acc = vk_var(mut s,s.cf(0.0))
+    let c = vk_loop(mut s,zero,s.cu(32))
+    let qv = vk_get(mut s,qkv,s.iadd(q,c.j))
+    let kv = vk_get(mut s,qkv,s.iadd(key,c.j))
+    vk_acc(mut s,acc,s.fmul(qv,kv))
+    vk_loop_end(mut s,c,one)
+    let score = s.fmul(s.load(f,acc),k.push[4])
+    vk_put(mut s,probs,s.iadd(pb,a.j),score)
+    let pk = s.load(f,peak)
+    s.store(peak,s.select(f,s.flt(pk,score),score,pk))
+    vk_loop_end(mut s,a,one)
+    let top = s.load(f,peak)
+    let sum = vk_var(mut s,s.cf(0.0))
+    let b = vk_loop(mut s,zero,keys)
+    let at = s.iadd(pb,b.j)
+    let e = s.ext1(f,27,s.fsub(vk_get(mut s,probs,at),top))
+    vk_put(mut s,probs,at,e)
+    vk_acc(mut s,sum,e)
+    vk_loop_end(mut s,b,one)
+    let total = s.load(f,sum)
+    let d = vk_loop(mut s,zero,keys)
+    let at2 = s.iadd(pb,d.j)
+    vk_put(mut s,probs,at2,s.fdiv(vk_get(mut s,probs,at2),total))
+    vk_loop_end(mut s,d,one)
+    let vh = s.iadd(s.imul(w,s.cu(2)),hc)
+    let o = s.iadd(s.imul(r,w),hc)
+    let ch = vk_loop(mut s,zero,s.cu(32))
+    let ya = vk_var(mut s,s.cf(0.0))
+    let e2 = vk_loop(mut s,zero,keys)
+    let pv = vk_get(mut s,probs,s.iadd(pb,e2.j))
+    let vv = vk_get(mut s,qkv,s.iadd(s.iadd(s.imul(s.iadd(first,e2.j),w3),vh),ch.j))
+    vk_acc(mut s,ya,s.fmul(pv,vv))
+    vk_loop_end(mut s,e2,one)
+    vk_put(mut s,k.bufs[2],s.iadd(o,ch.j),s.load(f,ya))
+    vk_loop_end(mut s,ch,one)
+    vk_end_if(mut s,out)
+    s.finish()
+}
+
+// The query part of attention_back, one row and head per thread: mean = dy.y, ds_j = scale*p_j*(dy.v_j - mean)
+// kept in ds, and the gradient of the query, sum of ds_j*k_j. Buffers qkv, probs, y, dy, ds, dx.
+// Push: n = rows*heads, w, time, heads, scale.
+fn vk_attend_q_spirv() -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let f = s.tf32()
+    let k = vk_start(mut s,6,[u,u,u,u,f])
+    let qkv = k.bufs[0]
+    let dy = k.bufs[3]
+    let ds = k.bufs[4]
+    let w = k.push[1]
+    let heads = k.push[3]
+    let zero = s.cu(0)
+    let one = s.cu(1)
+    let live = s.ult(k.i,k.push[0])
+    let out = vk_if(mut s,live)
+    let r = s.udiv(k.i,heads)
+    let hc = s.imul(s.umod(k.i,heads),s.cu(32))
+    let t = s.umod(r,k.push[2])
+    let w3 = s.imul(w,s.cu(3))
+    let first = s.isub(r,t)
+    let pb = s.imul(k.i,k.push[2])
+    let keys = s.iadd(t,one)
+    let kh = s.iadd(w,hc)
+    let vh = s.iadd(s.imul(w,s.cu(2)),hc)
+    let o = s.iadd(s.imul(r,w),hc)
+    let mean = vk_var(mut s,s.cf(0.0))
+    let m = vk_loop(mut s,zero,s.cu(32))
+    let at = s.iadd(o,m.j)
+    vk_acc(mut s,mean,s.fmul(vk_get(mut s,dy,at),vk_get(mut s,k.bufs[2],at)))
+    vk_loop_end(mut s,m,one)
+    let mv = s.load(f,mean)
+    let a = vk_loop(mut s,zero,keys)
+    let vrow = s.iadd(s.imul(s.iadd(first,a.j),w3),vh)
+    let dot = vk_var(mut s,s.cf(0.0))
+    let c = vk_loop(mut s,zero,s.cu(32))
+    vk_acc(mut s,dot,s.fmul(vk_get(mut s,dy,s.iadd(o,c.j)),vk_get(mut s,qkv,s.iadd(vrow,c.j))))
+    vk_loop_end(mut s,c,one)
+    let pa = s.iadd(pb,a.j)
+    let sp = s.fmul(k.push[4],vk_get(mut s,k.bufs[1],pa))
+    vk_put(mut s,ds,pa,s.fmul(sp,s.fsub(s.load(f,dot),mv)))
+    vk_loop_end(mut s,a,one)
+    let q = s.iadd(s.imul(r,w3),hc)
+    let ch = vk_loop(mut s,zero,s.cu(32))
+    let acc = vk_var(mut s,s.cf(0.0))
+    let b = vk_loop(mut s,zero,keys)
+    let kv = vk_get(mut s,qkv,s.iadd(s.iadd(s.imul(s.iadd(first,b.j),w3),kh),ch.j))
+    vk_acc(mut s,acc,s.fmul(vk_get(mut s,ds,s.iadd(pb,b.j)),kv))
+    vk_loop_end(mut s,b,one)
+    vk_put(mut s,k.bufs[5],s.iadd(q,ch.j),s.load(f,acc))
+    vk_loop_end(mut s,ch,one)
+    vk_end_if(mut s,out)
+    s.finish()
+}
+
+// The key and value part of attention_back, one key row and head per thread: for the key at position j of its
+// sequence, dk = sum of ds*q_r and dv = sum of p*dy_r over the rows r of the sequence from position j on, in
+// row order. Buffers qkv, probs, dy, ds, dx. Push: n = rows*heads, w, time, heads.
+fn vk_attend_kv_spirv() -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let f = s.tf32()
+    let k = vk_start(mut s,5,[u,u,u,u])
+    let qkv = k.bufs[0]
+    let w = k.push[1]
+    let time = k.push[2]
+    let heads = k.push[3]
+    let zero = s.cu(0)
+    let one = s.cu(1)
+    let live = s.ult(k.i,k.push[0])
+    let out = vk_if(mut s,live)
+    let row = s.udiv(k.i,heads)
+    let h = s.umod(k.i,heads)
+    let hc = s.imul(h,s.cu(32))
+    let j = s.umod(row,time)
+    let w3 = s.imul(w,s.cu(3))
+    let first = s.isub(row,j)
+    let key = s.iadd(s.iadd(s.imul(row,w3),w),hc)
+    let value = s.iadd(key,w)
+    let ch = vk_loop(mut s,zero,s.cu(32))
+    let dk = vk_var(mut s,s.cf(0.0))
+    let dv = vk_var(mut s,s.cf(0.0))
+    let a = vk_loop(mut s,j,time)
+    let r = s.iadd(first,a.j)
+    let at = s.iadd(s.imul(s.iadd(s.imul(r,heads),h),time),j)
+    let qv = vk_get(mut s,qkv,s.iadd(s.iadd(s.imul(r,w3),hc),ch.j))
+    vk_acc(mut s,dk,s.fmul(vk_get(mut s,k.bufs[3],at),qv))
+    let g = vk_get(mut s,k.bufs[2],s.iadd(s.iadd(s.imul(r,w),hc),ch.j))
+    vk_acc(mut s,dv,s.fmul(vk_get(mut s,k.bufs[1],at),g))
+    vk_loop_end(mut s,a,one)
+    vk_put(mut s,k.bufs[4],s.iadd(key,ch.j),s.load(f,dk))
+    vk_put(mut s,k.bufs[4],s.iadd(value,ch.j),s.load(f,dv))
+    vk_loop_end(mut s,ch,one)
+    vk_end_if(mut s,out)
+    s.finish()
+}
+
+// Softmax cross entropy of one row per thread, as token_loss for a vocabulary of at most 1,024: nll = peak + log(sum)
+// - gold, and the logits become (softmax - onehot)/targets, the gradient of the mean. Buffers logits, targets,
+// nll. Push: rows, vocab, targets as a float.
+fn vk_xent_spirv() -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let f = s.tf32()
+    let k = vk_start(mut s,3,[u,u,f])
+    let x = k.bufs[0]
+    let vocab = k.push[1]
+    let zero = s.cu(0)
+    let one = s.cu(1)
+    let live = s.ult(k.i,k.push[0])
+    let out = vk_if(mut s,live)
+    let start = s.imul(k.i,vocab)
+    let target = s.ftou(vk_get(mut s,k.bufs[1],k.i))
+    let gold = vk_get(mut s,x,s.iadd(start,target))
+    let peak = vk_var(mut s,vk_get(mut s,x,start))
+    let a = vk_loop(mut s,zero,vocab)
+    let v = vk_get(mut s,x,s.iadd(start,a.j))
+    let pk = s.load(f,peak)
+    s.store(peak,s.select(f,s.flt(pk,v),v,pk))
+    vk_loop_end(mut s,a,one)
+    let top = s.load(f,peak)
+    let sum = vk_var(mut s,s.cf(0.0))
+    let b = vk_loop(mut s,zero,vocab)
+    let at = s.iadd(start,b.j)
+    let e = s.ext1(f,27,s.fsub(vk_get(mut s,x,at),top))
+    vk_put(mut s,x,at,e)
+    vk_acc(mut s,sum,e)
+    vk_loop_end(mut s,b,one)
+    let total = s.load(f,sum)
+    vk_put(mut s,k.bufs[2],k.i,s.fsub(s.fadd(top,s.ext1(f,28,total)),gold))
+    let c = vk_loop(mut s,zero,vocab)
+    let at2 = s.iadd(start,c.j)
+    let p = s.fdiv(vk_get(mut s,x,at2),total)
+    let hit = s.ieq(c.j,target)
+    let g = s.select(f,hit,s.fsub(p,s.cf(1.0)),p)
+    vk_put(mut s,x,at2,s.fdiv(g,k.push[2]))
+    vk_loop_end(mut s,c,one)
+    vk_end_if(mut s,out)
+    s.finish()
+}
+
+// Workgroup g of G adds x[k] (squared when square is 1) for k = g*256 + thread, below n, in steps of G*256, then a
+// tree adds the 256 partial sums into out[at+g]. Buffers x, out. Push: n, square, at.
+fn vk_sum_spirv() -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let f = s.tf32()
+    let v3 = s.tv3u()
+    let block = s.buffer_block(f)
+    let x = s.binding(block,0)
+    let out = s.binding(block,1)
+    let pc = s.global(9,s.packed_block([u,u,u]))
+    let pu = s.ptr(9,u)
+    let wgid = s.builtin(26)
+    let lid = s.builtin(27)
+    let ngroups = s.builtin(24)
+    let sh = s.global(4,s.array(f,256))
+    let pw = s.ptr(4,f)
+    s.begin([wgid,lid,ngroups],256,1,1)
+    let zero = s.cu(0)
+    let n = s.load(u,s.chain(pu,pc,[zero]))
+    let square = s.load(u,s.chain(pu,pc,[s.cu(1)]))
+    let at = s.load(u,s.chain(pu,pc,[s.cu(2)]))
+    let g = s.extract(u,s.load(v3,wgid),0)
+    let tid = s.extract(u,s.load(v3,lid),0)
+    let step = s.imul(s.extract(u,s.load(v3,ngroups),0),s.cu(256))
+    let sq = s.ieq(square,s.cu(1))
+    let acc = vk_var(mut s,s.cf(0.0))
+    let a = vk_loop(mut s,s.iadd(s.imul(g,s.cu(256)),tid),n)
+    let v = vk_get(mut s,x,a.j)
+    vk_acc(mut s,acc,s.select(f,sq,s.fmul(v,v),v))
+    vk_loop_end(mut s,a,step)
+    s.store(s.chain(pw,sh,[tid]),s.load(f,acc))
+    let total = vk_tree_sum(mut s,sh,tid,256)
+    let lead = s.ieq(tid,zero)
+    let done = vk_if(mut s,lead)
+    vk_put(mut s,out,s.iadd(at,g),total)
+    vk_end_if(mut s,done)
+    s.finish()
+}
+
+// AdamW.update with the Um defaults, one parameter per thread: the gradient clipped by min(1, 1/(norm+1e-6)), norm the
+// square root of sq[0], then both moments, then p = p*keep - rate*m'/(sqrt(v')+1e-8) with keep = 1 - rate*decay and
+// m', v' divided by mcor, vcor. Buffers p, g, m, v, sq. Push: n, rate, keep, mcor, vcor.
+fn vk_adamw_spirv() -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let f = s.tf32()
+    let k = vk_start(mut s,5,[u,f,f,f,f])
+    let i = k.i
+    let one = s.cf(1.0)
+    let live = s.ult(i,k.push[0])
+    let out = vk_if(mut s,live)
+    let norm = s.ext1(f,31,vk_get(mut s,k.bufs[4],s.cu(0)))
+    let inv = s.fdiv(one,s.fadd(norm,s.cf(0.000001)))
+    let clip = s.select(f,s.flt(inv,one),inv,one)
+    let g = s.fmul(vk_get(mut s,k.bufs[1],i),clip)
+    let m = s.fadd(s.fmul(s.cf(0.9),vk_get(mut s,k.bufs[2],i)),s.fmul(s.cf(0.1),g))
+    let v = s.fadd(s.fmul(s.cf(0.95),vk_get(mut s,k.bufs[3],i)),s.fmul(s.fmul(s.cf(0.05),g),g))
+    vk_put(mut s,k.bufs[2],i,m)
+    vk_put(mut s,k.bufs[3],i,v)
+    let delta = s.fdiv(s.fdiv(m,k.push[3]),s.fadd(s.ext1(f,31,s.fdiv(v,k.push[4])),s.cf(0.00000001)))
+    let p = s.fsub(s.fmul(vk_get(mut s,k.bufs[0],i),k.push[2]),s.fmul(k.push[1],delta))
+    vk_put(mut s,k.bufs[0],i,p)
+    vk_end_if(mut s,out)
+    s.finish()
+}
+
+struct VkTrainKernels {
+    ew: VkKernel, embed: VkKernel, embed_back: VkKernel, rotary: VkKernel, attend: VkKernel, attend_q: VkKernel,
+    attend_kv: VkKernel, xent: VkKernel, sum: VkKernel, adamw: VkKernel, gelu: VkKernel, norm: VkNormKernels
+}
+
+fn vk_train_kernels(ctx: VkContext) -> VkTrainKernels needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    VkTrainKernels {
+        ew: vk_kernel(ctx,vk_ew_spirv(),2,8)?, embed: vk_kernel(ctx,vk_embed_spirv(),3,8)?
+        embed_back: vk_kernel(ctx,vk_embed_back_spirv(),3,8)?, rotary: vk_kernel(ctx,vk_rotary_spirv(),2,16)?
+        attend: vk_kernel(ctx,vk_attend_spirv(),3,20)?, attend_q: vk_kernel(ctx,vk_attend_q_spirv(),6,20)?
+        attend_kv: vk_kernel(ctx,vk_attend_kv_spirv(),5,16)?, xent: vk_kernel(ctx,vk_xent_spirv(),3,12)?
+        sum: vk_kernel(ctx,vk_sum_spirv(),2,12)?, adamw: vk_kernel(ctx,vk_adamw_spirv(),5,20)?
+        gelu: vk_kernel(ctx,vk_gelu_spirv(),3,4)?, norm: vk_norm_kernels(ctx)?
+    }
+}
+
+fn vk_drop_train(ctx: VkContext, move k: VkTrainKernels) needs { Vk } {
+    vk_drop_kernel(ctx,move k.ew); vk_drop_kernel(ctx,move k.embed); vk_drop_kernel(ctx,move k.embed_back)
+    vk_drop_kernel(ctx,move k.rotary); vk_drop_kernel(ctx,move k.attend); vk_drop_kernel(ctx,move k.attend_q)
+    vk_drop_kernel(ctx,move k.attend_kv); vk_drop_kernel(ctx,move k.xent); vk_drop_kernel(ctx,move k.sum)
+    vk_drop_kernel(ctx,move k.adamw); vk_drop_kernel(ctx,move k.gelu)
+    vk_drop_norm(ctx,move k.norm)
+}
+
+// Dispatches ceil(threads/256) workgroups of k after checking that buffer b holds need[b] floats, each index of
+// which fits in 32 bits.
+fn vk_run(ctx: VkContext, k: VkKernel, bufs: [VkBuffer], need: [u64], push: [u32], threads: u64)
+    needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    if threads == 0 { return }
+    if (threads+255)/256 > 65535 { fail VkError.Shape }
+    let ids = Vec.new<u64>()
+    for b in 0..bufs.len() {
+        if need[b] >= 4294967295 || 4*need[b] > bufs[b].bytes { fail VkError.Shape }
+        ids.push(bufs[b].buf)
+    }
+    vk_dispatch(ctx,k,ids,push,((threads+255)/256).to_u32(),1,1)?
+}
+
+// y = bias + x*W^T for `rows` rows, as project, or y += that with add, a residual sum. d.offset is into p.
+fn vk_project(ctx: VkContext, mut ks: VkGemmKernels, ones: VkBuffer, x: VkBuffer, p: VkBuffer, y: VkBuffer, d: Dense, rows: u64, add: bool)
+    needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let n = d.inputs
+    let m = d.outputs
+    if d.bias {
+        vk_gemm(ctx,mut ks,ones,p,y,VkGemm { m: rows, n: m, k: 1, a_rs: 1, a_cs: 1, b_off: d.offset+m*n, b_rs: m, b_cs: 1, c_rs: m, c_cs: 1, beta: if add { 1.0 } else { 0.0 } })?
+        vk_barrier(ctx)
+    }
+    vk_gemm(ctx,mut ks,x,p,y,VkGemm { m: rows, n: m, k: n, a_rs: n, a_cs: 1, b_off: d.offset, b_rs: 1, b_cs: n, c_rs: m, c_cs: 1, beta: if d.bias || add { 1.0 } else { 0.0 } })?
+    vk_barrier(ctx)
+}
+
+// As project_back: dx = dy*W, and dy^T*x and the column sums of dy added to the weight and bias in dp.
+fn vk_project_back(ctx: VkContext, mut ks: VkGemmKernels, ones: VkBuffer, x: VkBuffer, p: VkBuffer, dy: VkBuffer, dx: VkBuffer, dp: VkBuffer, d: Dense, rows: u64)
+    needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let n = d.inputs
+    let m = d.outputs
+    vk_gemm(ctx,mut ks,dy,p,dx,VkGemm { m: rows, n, k: m, a_rs: m, a_cs: 1, b_off: d.offset, b_rs: n, b_cs: 1, c_rs: n, c_cs: 1 })?
+    vk_barrier(ctx)
+    vk_gemm(ctx,mut ks,dy,x,dp,VkGemm { m, n, k: rows, a_rs: 1, a_cs: m, b_rs: n, b_cs: 1, c_off: d.offset, c_rs: n, c_cs: 1, beta: 1.0 })?
+    vk_barrier(ctx)
+    if d.bias {
+        vk_gemm(ctx,mut ks,ones,dy,dp,VkGemm { m: 1, n: m, k: rows, a_rs: rows, a_cs: 1, b_rs: m, b_cs: 1, c_off: d.offset+m*n, c_rs: m, c_cs: 1, beta: 1.0 })?
+        vk_barrier(ctx)
+    }
+}
+
+// Two passes of vk_sum_spirv: at most 256 workgroups into partial, then one into out[at].
+fn vk_sum(ctx: VkContext, k: VkKernel, x: VkBuffer, n: u64, square: bool, partial: VkBuffer, out: VkBuffer, at: u64)
+    needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    if n == 0 || n >= 4294967295 || 4*n > x.bytes || 4*256 > partial.bytes || 4*(at+1) > out.bytes { fail VkError.Shape }
+    let groups = std.num.min((n+255)/256,256)
+    vk_dispatch(ctx,k,[x.buf,partial.buf],[n.to_u32(),if square { 1u32 } else { 0 },0],groups.to_u32(),1,1)?
+    vk_barrier(ctx)
+    vk_dispatch(ctx,k,[partial.buf,out.buf],[groups.to_u32(),0,at.to_u32()],1,1,1)?
+    vk_barrier(ctx)
+}
+
+// AdamW.update of n parameters at step `step` with the given rate and the squared gradient norm in sq[0].
+fn vk_adamw(ctx: VkContext, tk: VkTrainKernels, p: VkBuffer, g: VkBuffer, m: VkBuffer, v: VkBuffer, sq: VkBuffer, n: u64, step: u64, rate: f32)
+    needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let mcor: f32 = 1.0-std.f32.pow(0.9,step.to_f32())
+    let vcor: f32 = 1.0-std.f32.pow(0.95,step.to_f32())
+    let keep: f32 = 1.0-rate*0.05
+    vk_run(ctx,tk.adamw,[p,g,m,v,sq],[n,n,n,n,1],[n.to_u32(),rate.to_bits(),keep.to_bits(),mcor.to_bits(),vcor.to_bits()],n)?
+}
+
+// The device buffers of one update. Layer i keeps n1 (y, unit, inv), qkv, probs, att, n2 (y, unit, inv), hidden and slope
+// at tape[11*i..11*i+11] of bufs.
+struct VkTrainState { bufs: Vec<VkBuffer>, tape: Vec<u64> }
+
+priv fn vk_new(ctx: VkContext, mut st: VkTrainState, floats: u64) -> u64 needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    st.bufs.push(vk_buffer(ctx,4*std.num.max(floats,1),false)?)
+    st.bufs.len()-1
+}
+
+// Named indices into VkTrainState.bufs, other than the tape.
+const VK_P: u64 = 0
+const VK_DP: u64 = 1
+const VK_M: u64 = 2
+const VK_V: u64 = 3
+const VK_IDS: u64 = 4
+const VK_TARGETS: u64 = 5
+const VK_TABLE: u64 = 6
+const VK_ONES: u64 = 7
+const VK_X: u64 = 8
+const VK_LAST_Y: u64 = 9
+const VK_LAST_U: u64 = 10
+const VK_LAST_I: u64 = 11
+const VK_LOGITS: u64 = 12
+const VK_NLL: u64 = 13
+const VK_PRE: u64 = 14
+const VK_D: u64 = 15
+const VK_DX: u64 = 16
+const VK_TMP: u64 = 17
+const VK_DH: u64 = 18
+const VK_DA: u64 = 19
+const VK_DQKV: u64 = 20
+const VK_DS: u64 = 21
+const VK_PARTIAL: u64 = 22
+const VK_LOSS: u64 = 23
+const VK_SQ: u64 = 24
+
+// Buffers for one update of g on `rows` targets in sequences of `time`, with p uploaded and the gradient and both
+// moments zero. ids and targets must be below the vocabulary.
+fn vk_train_state(ctx: VkContext, g: GPT, p: [f32], ids: [u64], targets: [u64], time: u64) -> VkTrainState
+    needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let rows = ids.len()
+    let w = g.width
+    let heads = w/32
+    if rows == 0 || time == 0 || targets.len() != rows || rows%time != 0 || w%32 != 0 || g.vocab > 1024 || p.len() != g.count() || g.memory || g.absolute_head != 0 { fail VkError.Shape }
+    for i in 0..rows { if ids[i] >= g.vocab || targets[i] >= g.vocab { fail VkError.Shape } }
+    let st = VkTrainState { bufs: Vec.new<VkBuffer>(), tape: Vec.new<u64>() }
+    let sizes = [g.count(),g.count(),g.count(),g.count(),rows,rows,time*32,rows,rows*w,rows*w,rows*w,rows,rows*g.vocab,rows,
+        4*rows*w,rows*w,rows*w,rows*w,4*rows*w,rows*w,3*rows*w,rows*heads*time,256,1,1]
+    for n in sizes { let _ = vk_new(ctx,mut st,n)? }
+    for i in 0..g.layers {
+        for n in [rows*w,rows*w,rows,3*rows*w,rows*heads*time,rows*w,rows*w,rows*w,rows,4*rows*w,4*rows*w] { st.tape.push(vk_new(ctx,mut st,n)?) }
+    }
+    vk_upload(ctx,st.bufs[VK_P],0,p)?
+    let zero = zeros(g.count())
+    for b in [VK_DP,VK_M,VK_V] { vk_upload(ctx,st.bufs[b],0,zero)? }
+    let fi = zeros(rows)
+    let ft = zeros(rows)
+    for i in 0..rows { fi[i] = ids[i].to_f32(); ft[i] = targets[i].to_f32() }
+    vk_upload(ctx,st.bufs[VK_IDS],0,fi)?
+    vk_upload(ctx,st.bufs[VK_TARGETS],0,ft)?
+    vk_upload(ctx,st.bufs[VK_ONES],0,Vec.filled<f32>(rows,1.0))?
+    // The table of rotate, made by the same f32 operations.
+    let table = zeros(time*32)
+    for t in 0..time {
+        for j in 0..16 {
+            let angle = t.to_f32()/std.f32.pow(10000.0,j.to_f32()/16.0)
+            table[t*32+2*j] = std.f32.cos(angle)
+            table[t*32+2*j+1] = std.f32.sin(angle)
+        }
+    }
+    vk_upload(ctx,st.bufs[VK_TABLE],0,table)?
+    st
+}
+
+fn vk_drop_state(ctx: VkContext, move st: VkTrainState) needs { Vk } {
+    for b in move st.bufs { vk_drop(ctx,move b) }
+}
+
+// One update at step `step` with the given rate: forward, loss, backward, the squared gradient norm and AdamW. Each
+// layer of the forward pass, the loss with the head, each layer of the backward pass and the optimizer are a
+// submission of their own, so none holds more than about 30 dispatches, whatever the depth. Returns the mean loss
+// and the gradient norm; p, dp and the moments stay on the device.
+fn vk_train_step(ctx: VkContext, mut ks: VkGemmKernels, tk: VkTrainKernels, st: VkTrainState, g: GPT, time: u64, step: u64, rate: f32) -> (f32, f32)
+    needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    vk_upload(ctx,st.bufs[VK_DP],0,zeros(g.count()))?
+    vk_step_on(ctx,mut ks,tk,st.bufs,st.tape,g,time,step,rate)?
+}
+
+priv fn vk_step_on(ctx: VkContext, mut ks: VkGemmKernels, tk: VkTrainKernels, b: [VkBuffer], tape: [u64], g: GPT, time: u64, step: u64, rate: f32) -> (f32, f32)
+    needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    let rows = b[VK_IDS].bytes/4
+    let w = g.width
+    let heads = w/32
+    let count = g.count()
+    let scale: f32 = 1.0/std.f32.sqrt(32.0)
+    let attn: [u32; 5] = [(rows*heads).to_u32(),w.to_u32(),time.to_u32(),heads.to_u32(),scale.to_bits()]
+    let attn4: [u32; 4] = [(rows*heads).to_u32(),w.to_u32(),time.to_u32(),heads.to_u32()]
+    let rot = [(rows*w).to_u32(),w.to_u32(),time.to_u32(),(1.0f32).to_bits()]
+    let unrot = [(rows*w).to_u32(),w.to_u32(),time.to_u32(),(-1.0f32).to_bits()]
+    let add: [u32; 2] = [(rows*w).to_u32(),0]
+    let p = b[VK_P]
+    let dp = b[VK_DP]
+    let ones = b[VK_ONES]
+    let x = b[VK_X]
+    vk_begin(ctx)?
+    vk_run(ctx,tk.embed,[b[VK_IDS],p,x],[rows,g.vocab*w,rows*w],[(rows*w).to_u32(),w.to_u32()],rows*w)?
+    vk_barrier(ctx)
+    for i in 0..g.layers {
+        let bl = g.block(i)
+        let n1y = b[tape[11*i]]
+        let n1u = b[tape[11*i+1]]
+        let n1i = b[tape[11*i+2]]
+        let qkv = b[tape[11*i+3]]
+        let probs = b[tape[11*i+4]]
+        let att = b[tape[11*i+5]]
+        let n2y = b[tape[11*i+6]]
+        let n2u = b[tape[11*i+7]]
+        let n2i = b[tape[11*i+8]]
+        let hidden = b[tape[11*i+9]]
+        let slope = b[tape[11*i+10]]
+        vk_norm(ctx,tk.norm,x,p,bl.n1,g.epsilon,n1y,n1u,n1i,rows,w)?
+        vk_barrier(ctx)
+        vk_project(ctx,mut ks,ones,n1y,p,qkv,bl.qkv,rows,false)?
+        vk_run(ctx,tk.rotary,[qkv,b[VK_TABLE]],[3*rows*w,time*32],rot,rows*w)?
+        vk_barrier(ctx)
+        vk_run(ctx,tk.attend,[qkv,probs,att],[3*rows*w,rows*heads*time,rows*w],attn,rows*heads)?
+        vk_barrier(ctx)
+        vk_project(ctx,mut ks,ones,att,p,x,bl.out,rows,true)?
+        vk_norm(ctx,tk.norm,x,p,bl.n2,g.epsilon,n2y,n2u,n2i,rows,w)?
+        vk_barrier(ctx)
+        vk_project(ctx,mut ks,ones,n2y,p,b[VK_PRE],bl.up,rows,false)?
+        vk_gelu(ctx,tk.gelu,b[VK_PRE],hidden,slope,4*rows*w)?
+        vk_barrier(ctx)
+        vk_project(ctx,mut ks,ones,hidden,p,x,bl.down,rows,true)?
+        vk_submit(ctx)?
+        vk_begin(ctx)?
+    }
+    let fin = g.start(g.layers)
+    vk_norm(ctx,tk.norm,x,p,fin,g.epsilon,b[VK_LAST_Y],b[VK_LAST_U],b[VK_LAST_I],rows,w)?
+    vk_barrier(ctx)
+    vk_project(ctx,mut ks,ones,b[VK_LAST_Y],p,b[VK_LOGITS],g.head(),rows,false)?
+    vk_run(ctx,tk.xent,[b[VK_LOGITS],b[VK_TARGETS],b[VK_NLL]],[rows*g.vocab,rows,rows],[rows.to_u32(),g.vocab.to_u32(),rows.to_f32().to_bits()],rows)?
+    vk_barrier(ctx)
+    vk_sum(ctx,tk.sum,b[VK_NLL],rows,false,b[VK_PARTIAL],b[VK_LOSS],0)?
+    vk_project_back(ctx,mut ks,ones,b[VK_LAST_Y],p,b[VK_LOGITS],b[VK_D],dp,g.head(),rows)?
+    vk_norm_back(ctx,tk.norm,b[VK_D],p,fin,b[VK_LAST_U],b[VK_LAST_I],b[VK_DX],dp,rows,w)?
+    vk_barrier(ctx)
+    vk_submit(ctx)?
+    let dx = b[VK_DX]
+    let tmp = b[VK_TMP]
+    let d = b[VK_D]
+    for r in 0..g.layers {
+        let i = g.layers-1-r
+        let bl = g.block(i)
+        let n1y = b[tape[11*i]]
+        let n1u = b[tape[11*i+1]]
+        let n1i = b[tape[11*i+2]]
+        let qkv = b[tape[11*i+3]]
+        let probs = b[tape[11*i+4]]
+        let att = b[tape[11*i+5]]
+        let n2y = b[tape[11*i+6]]
+        let n2u = b[tape[11*i+7]]
+        let n2i = b[tape[11*i+8]]
+        let hidden = b[tape[11*i+9]]
+        let slope = b[tape[11*i+10]]
+        vk_begin(ctx)?
+        vk_project_back(ctx,mut ks,ones,hidden,p,dx,b[VK_DH],dp,bl.down,rows)?
+        vk_run(ctx,tk.ew,[b[VK_DH],slope],[4*rows*w,4*rows*w],[(4*rows*w).to_u32(),1],4*rows*w)?
+        vk_barrier(ctx)
+        vk_project_back(ctx,mut ks,ones,n2y,p,b[VK_DH],d,dp,bl.up,rows)?
+        vk_norm_back(ctx,tk.norm,d,p,bl.n2,n2u,n2i,tmp,dp,rows,w)?
+        vk_barrier(ctx)
+        vk_run(ctx,tk.ew,[dx,tmp],[rows*w,rows*w],add,rows*w)?
+        vk_barrier(ctx)
+        vk_project_back(ctx,mut ks,ones,att,p,dx,b[VK_DA],dp,bl.out,rows)?
+        vk_run(ctx,tk.attend_q,[qkv,probs,att,b[VK_DA],b[VK_DS],b[VK_DQKV]],[3*rows*w,rows*heads*time,rows*w,rows*w,rows*heads*time,3*rows*w],attn,rows*heads)?
+        vk_barrier(ctx)
+        vk_run(ctx,tk.attend_kv,[qkv,probs,b[VK_DA],b[VK_DS],b[VK_DQKV]],[3*rows*w,rows*heads*time,rows*w,rows*heads*time,3*rows*w],attn4,rows*heads)?
+        vk_barrier(ctx)
+        vk_run(ctx,tk.rotary,[b[VK_DQKV],b[VK_TABLE]],[3*rows*w,time*32],unrot,rows*w)?
+        vk_barrier(ctx)
+        vk_project_back(ctx,mut ks,ones,n1y,p,b[VK_DQKV],d,dp,bl.qkv,rows)?
+        vk_norm_back(ctx,tk.norm,d,p,bl.n1,n1u,n1i,tmp,dp,rows,w)?
+        vk_barrier(ctx)
+        vk_run(ctx,tk.ew,[dx,tmp],[rows*w,rows*w],add,rows*w)?
+        vk_barrier(ctx)
+        vk_submit(ctx)?
+    }
+    vk_begin(ctx)?
+    vk_run(ctx,tk.embed_back,[b[VK_IDS],dx,dp],[rows,rows*w,g.vocab*w],[rows.to_u32(),w.to_u32()],w)?
+    vk_barrier(ctx)
+    vk_sum(ctx,tk.sum,dp,count,true,b[VK_PARTIAL],b[VK_SQ],0)?
+    vk_adamw(ctx,tk,p,dp,b[VK_M],b[VK_V],b[VK_SQ],count,step,rate)?
+    vk_barrier(ctx)
+    vk_submit(ctx)?
+    let loss = vk_download(ctx,b[VK_LOSS],0,1)?
+    let sq = vk_download(ctx,b[VK_SQ],0,1)?
+    ((loss[0].to_f64()/rows.to_f64()).to_f32(),std.f32.sqrt(sq[0]))
+}

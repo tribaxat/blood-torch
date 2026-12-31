@@ -1,0 +1,13 @@
+diff --git a/vulkan/norm_vk.blood b/vulkan/norm_vk.blood
+index c37c23e..da607e4 100644
+--- a/vulkan/norm_vk.blood
++++ b/vulkan/norm_vk.blood
+@@ -249,7 +249,7 @@ fn vk_drop_norm(ctx: VkContext, move k: VkNormKernels) needs { Vk } {
+ priv fn vk_norm_shape(rows: u64, n: u64, base: u64, p: VkBuffer, rowed: [u64], inv: VkBuffer) -> bool {
+     let limit: u64 = 4294967295
+     if rows == 0 || n == 0 || rows > 65535 || rows*n >= limit || base+2*n >= limit || 4*(base+2*n) > p.bytes || 4*rows > inv.bytes { return false }
+-    for b in rowed { if 4*rows*n > b { return false } }
++    for b in rowed { if 4*rows*n >= b { return false } }
+     true
+ }
+ 

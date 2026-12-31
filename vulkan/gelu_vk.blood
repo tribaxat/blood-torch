@@ -1,0 +1,54 @@
+namespace bloodtorch
+
+// GELU of the GPT, as gelu in kernels.blood: y = x*Phi(x) and the slope Phi(x) + x*phi(x), one thread
+// per element. Phi(x) = (1+erf(x/sqrt 2))/2, with erfc(z) ~ t*(a1+t*(a2+t*(a3+t*(a4+t*a5))))*exp(-z*z),
+// t = 1/(1+p*z), z = |x|/sqrt 2, from Abramowitz and Stegun 7.1.26: within 1.5e-7 of erfc. The same
+// exp(-z*z) divided by sqrt(2*pi) is phi(x), so one exp serves both. From z = 10 on it is 0, below 4e-44, so a
+// huge z*z or its infinity never reaches exp. Buffers x, y, slope. Push: n.
+fn vk_gelu_spirv() -> Vec<u32> {
+    let s = Spv.compute()
+    let u = s.tu32()
+    let f = s.tf32()
+    let v3 = s.tv3u()
+    let block = s.buffer_block(f)
+    let buf_x = s.binding(block,0)
+    let buf_y = s.binding(block,1)
+    let buf_s = s.binding(block,2)
+    let pf = s.ptr(12,f)
+    let pc = s.global(9,s.packed_block([u]))
+    let pu = s.ptr(9,u)
+    let wgid = s.builtin(26)
+    let lid = s.builtin(27)
+    s.begin([wgid,lid],256,1,1)
+    let zero = s.cu(0)
+    let one = s.cf(1.0)
+    let n = s.load(u,s.chain(pu,pc,[zero]))
+    let i = s.iadd(s.imul(s.extract(u,s.load(v3,wgid),0),s.cu(256)),s.extract(u,s.load(v3,lid),0))
+    let inside = s.id()
+    let out = s.id()
+    let live = s.ult(i,n)
+    s.selection(out)
+    s.branch_if(live,inside,out)
+    s.label(inside)
+    let x = s.load(f,s.chain(pf,buf_x,[zero,i]))
+    let z = s.fmul(s.ext1(f,4,x),s.cf(0.70710678118))
+    let t = s.fdiv(one,s.fadd(one,s.fmul(s.cf(0.3275911),z)))
+    let q = s.cf(1.061405429)
+    for a in [-1.453152027f32,1.421413741,-0.284496736,0.254829592] { q = s.fadd(s.fmul(q,t),s.cf(a)) }
+    let e = s.select(f,s.flt(z,s.cf(10.0)),s.ext1(f,27,s.fsub(s.cf(0.0),s.fmul(z,z))),s.cf(0.0))
+    // Phi(-|x|) = erfc(z)/2.
+    let low = s.fmul(s.fmul(s.fmul(q,t),e),s.cf(0.5))
+    let cdf = s.select(f,s.flt(x,s.cf(0.0)),low,s.fsub(one,low))
+    s.store(s.chain(pf,buf_y,[zero,i]),s.fmul(x,cdf))
+    s.store(s.chain(pf,buf_s,[zero,i]),s.fadd(cdf,s.fmul(x,s.fmul(e,s.cf(0.3989422804)))))
+    s.branch(out)
+    s.label(out)
+    s.finish()
+}
+
+// Records y = GELU(x) and its slope for the first n elements of each buffer, between vk_begin and vk_submit.
+fn vk_gelu(ctx: VkContext, k: VkKernel, x: VkBuffer, y: VkBuffer, slope: VkBuffer, n: u64) needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+    if n == 0 { return }
+    if (n+255)/256 > 65535 || 4*n > x.bytes || 4*n > y.bytes || 4*n > slope.bytes { fail VkError.Shape }
+    vk_dispatch(ctx,k,[x.buf,y.buf,slope.buf],[n.to_u32()],((n+255)/256).to_u32(),1,1)?
+}

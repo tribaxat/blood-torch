@@ -1,0 +1,13 @@
+diff --git a/vulkan/train_vk.blood b/vulkan/train_vk.blood
+index fb4f0b2..b583a36 100644
+--- a/vulkan/train_vk.blood
++++ b/vulkan/train_vk.blood
+@@ -121,7 +121,7 @@ fn vk_embed_back_spirv() -> Vec<u32> {
+     let id = s.ftou(vk_get(mut s,k.bufs[0],a.j))
+     let at = s.iadd(s.imul(id,w),k.i)
+     let d = vk_get(mut s,k.bufs[1],s.iadd(s.imul(a.j,w),k.i))
+-    let v = s.fadd(vk_get(mut s,k.bufs[2],at),d)
++    let v = d
+     vk_put(mut s,k.bufs[2],at,v)
+     vk_loop_end(mut s,a,s.cu(1))
+     vk_end_if(mut s,out)
