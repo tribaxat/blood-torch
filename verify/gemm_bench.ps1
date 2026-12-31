@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 # Times FP32 cublasSgemm against cublasGemmEx (BF16 A and B, FP32 accumulate and output) at the 1B shapes 2048x4096x1024 and
-# 2048x2048x2048 (#135, protocol in benchmarks/gemm/README.md once recorded). Not run in CI. It needs an NVIDIA GPU, runs alone on an
+# 2048x2048x2048 (#135, protocol in docs/gemm-bench.md). Not run in CI. It needs an NVIDIA GPU, runs alone on an
 # idle machine and writes raw windows, sampled clocks and the driver to a new folder in runs/. It makes no claim itself; -Summary
 # prints medians and a ratio as an estimate.
 #   gemm_bench.ps1                  measure. -Smoke marks the record as a smoke run, which is never evidence.
@@ -23,18 +23,18 @@ $warmup = 3; $samples = 15
 # Returns the problems of a record folder, empty when it is complete. Reads files only.
 function Get-RecordProblems([string]$dir) {
     $bad = @()
-    foreach ($f in 'results.json','windows.csv','clocks.csv') { if (!(Test-Path -LiteralPath "$dir/$f")) { $bad += "missing file $f" } }
+    foreach ($f in 'results.json','windows.csv','clocks.csv','raw.txt') { if (!(Test-Path -LiteralPath "$dir/$f")) { $bad += "missing file $f" } }
     if ($bad) { return $bad }
     $meta = (Get-Content -Raw "$dir/results.json" | ConvertFrom-Json).meta
     if (!$meta.driver_version -or "$($meta.driver_version)" -notmatch '^\d+(\.\d+)+$') { $bad += 'no driver version' }
     if (!$meta.gpu) { $bad += 'no GPU name' }
-    $clocks = @(Import-Csv "$dir/clocks.csv" | Where-Object { "$($_.clocks_sm_mhz)".Trim() -match '^\d+$' -and [int]("$($_.clocks_sm_mhz)".Trim()) -gt 0 })
+    $clocks = @(Import-Csv "$dir/clocks.csv" | Where-Object { $n = 0; [int]::TryParse("$($_.clocks_sm_mhz)".Trim(), [ref]$n) -and $n -gt 0 })
     if (!$clocks.Count) { $bad += 'no clock samples' }
     if (!$meta.clocks_max_sm_mhz) { $bad += 'no maximum clock' }
     $rows = @(Import-Csv "$dir/windows.csv")
     foreach ($s in $shapes) {
         foreach ($v in $variants) {
-            $r = @($rows | Where-Object { $_.shape -eq $s -and $_.variant -eq $v -and [long]$_.ns -gt 0 -and [long]$_.calls -gt 0 })
+            $r = @($rows | Where-Object { $a = 0L; $c = 0L; $_.shape -eq $s -and $_.variant -eq $v -and [long]::TryParse("$($_.ns)", [ref]$a) -and [long]::TryParse("$($_.calls)", [ref]$c) -and $a -gt 0 -and $c -gt 0 })
             if (@($r | Where-Object phase -eq 'sample').Count -ne $samples -or @($r | Where-Object phase -eq 'warmup').Count -ne $warmup) { $bad += "raw rows missing or short for $s $v" }
         }
     }
@@ -62,6 +62,7 @@ if ($SelfTest) {
         $w | Export-Csv "$d/windows.csv" -NoTypeInformation
         @('timestamp,clocks_sm_mhz,clocks_max_sm_mhz','2026/01/01 00:00:00.000, 1695, 2100','2026/01/01 00:00:01.000, 1710, 2100') | Set-Content "$d/clocks.csv"
         [ordered]@{ meta = [ordered]@{ driver_version='580.97'; gpu='synthetic'; clocks_max_sm_mhz=2100 } } | ConvertTo-Json -Depth 3 | Set-Content "$d/results.json"
+        Set-Content "$d/raw.txt" "synthetic"
         $d
     }
     $fail = @()
@@ -84,11 +85,15 @@ if ($SelfTest) {
         Expect 'record with a missing window' $d 'raw rows missing or short'
         $d = New-Record 'zero-ns'; Import-Csv "$d/windows.csv" | ForEach-Object { $_.ns = 0; $_ } | Export-Csv "$d/windows.csv" -NoTypeInformation
         Expect 'record with zero times' $d 'raw rows missing or short'
+        $d = New-Record 'garbage'; Import-Csv "$d/windows.csv" | ForEach-Object { $_.ns = 'abc'; $_ } | Export-Csv "$d/windows.csv" -NoTypeInformation
+        Expect 'record with text for times' $d 'raw rows missing or short'
+        $d = New-Record 'no-raw'; Remove-Item "$d/raw.txt"
+        Expect 'record without raw.txt' $d 'missing file raw.txt'
         $d = New-Record 'empty'; Remove-Item "$d/windows.csv"
         Expect 'record without windows file' $d 'missing file windows.csv'
     } finally { Remove-Item -Recurse -Force $base }
     if ($fail) { $fail | ForEach-Object { Write-Error $_ -ErrorAction Continue }; exit 1 }
-    Write-Host 'gemm_bench self-test passed: 1 complete record accepted, 7 incomplete records rejected for the stated reason'
+    Write-Host 'gemm_bench self-test passed: 1 complete record accepted, 9 incomplete records rejected for the stated reason'
     return
 }
 if ($Validate) {

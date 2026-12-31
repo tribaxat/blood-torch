@@ -36,7 +36,7 @@ The script validates its own record, and `-Validate <folder>` checks one later. 
 - the maximum SM clock or any sampled SM clock,
 - 3 warm-up and 15 sample windows with positive times for each variant and shape.
 
-`-SelfTest` needs no GPU. It accepts one complete synthetic record and rejects seven others, each for the stated reason: no driver, no clock samples, no maximum clock, no BF16 rows, one window short, zero times and no windows file.
+`-SelfTest` needs no GPU. It accepts one complete synthetic record and rejects nine others, each for the stated reason: no driver, no clock samples, no maximum clock, no BF16 rows, one window short, zero times, text instead of times, no windows file and no raw file.
 
 ## What the record must say
 
