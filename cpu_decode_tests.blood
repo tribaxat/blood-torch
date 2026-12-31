@@ -1,0 +1,124 @@
+namespace bloodtorch
+
+// Last-row logits of the uncached forward pass over the newest cap tokens.
+priv fn cd_uncached(g: GPT, p: [f32], ids: [u64], cap: u64) -> Vec<f32> {
+    let n = std.num.min(cap,ids.len())
+    let pred = g.forward(p,ids[(ids.len()-n)..ids.len()],n)
+    pred.logits.slice((n-1)*g.vocab,n*g.vocab)
+}
+
+priv fn cd_same_bits(a: [f32], b: [f32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].to_bits() != b[i].to_bits() { return false } }
+    true
+}
+
+priv fn cd_prompt(count: u64) -> Vec<u64> {
+    let ids = Vec.new<u64>()
+    ids.push(256)
+    for i in 1..count { ids.push((i*37+11)%256) }
+    ids
+}
+
+// Greedy generation with and without the cache. True when every logits row is bit equal and
+// every chosen token matches, also after the window has started to slide.
+priv fn cd_greedy_equal(g: GPT, cap: u64, prompt: u64, steps: u64) -> bool {
+    let p = g.init(2718)
+    let d = CachedDecoder.new(g,cap)
+    let a = cd_prompt(prompt)
+    let b = a.clone()
+    for _ in 0..steps {
+        let n = std.num.min(cap,a.len())
+        let cached = d.logits(p,1,a[(a.len()-n)..a.len()])
+        let plain = cd_uncached(g,p,b,cap)
+        if !cd_same_bits(cached,plain) { return false }
+        let x = draw_token(mut cached,0,g.vocab,0.0,mut Random { state: 1 })
+        let y = draw_token(mut plain,0,g.vocab,0.0,mut Random { state: 1 })
+        if x != y { return false }
+        a.push(x)
+        b.push(y)
+    }
+    a.len() == prompt+steps
+}
+
+test "cached greedy decoding equals uncached decoding on 4x128 and 12x768 models past the cache size" {
+    assert cd_greedy_equal(GPT { layers: 4, width: 128 },16,5,40)
+    assert cd_greedy_equal(GPT { layers: 12, width: 768 },6,3,5)
+}
+
+test "a cache of exactly the window length and a longer cache give the same logits" {
+    let g = GPT { layers: 2, width: 64 }
+    let p = g.init(5)
+    let ids = cd_prompt(20)
+    let small = CachedDecoder.new(g,20)
+    let large = CachedDecoder.new(g,64)
+    assert cd_same_bits(small.logits(p,1,ids),large.logits(p,1,ids))
+    assert small.cache_bytes() == 2*2*64*20*4
+}
+
+priv fn cd_sample(g: GPT, p: [f32], seed: u64, cached: bool) -> Vec<u64> {
+    let cap: u64 = 24
+    let d = CachedDecoder.new(g,cap)
+    let rng = Random { state: seed }
+    let ids = cd_prompt(4)
+    for _ in 0..40 {
+        let n = std.num.min(cap,ids.len())
+        let row = if cached { d.logits(p,1,ids[(ids.len()-n)..ids.len()]) } else { cd_uncached(g,p,ids,cap) }
+        ids.push(draw_token(mut row,0,g.vocab,0.8,mut rng))
+    }
+    ids
+}
+
+test "seeded sampling picks the same tokens with the cache and differs with another seed" {
+    let g = GPT { layers: 2, width: 64 }
+    let p = g.init(99)
+    let a = cd_sample(g,p,91,true)
+    let b = cd_sample(g,p,91,false)
+    let c = cd_sample(g,p,92,false)
+    assert a.len() == b.len() && a.len() == c.len()
+    for i in 0..a.len() { assert a[i] == b[i] }
+    let differs = false
+    for i in 0..a.len() { if a[i] != c[i] { differs = true } }
+    assert differs
+}
+
+test "a new stamp after a weight change or a restore rebuilds the cache and an old stamp is the stale counterexample" {
+    let g = GPT { layers: 2, width: 64 }
+    let old = g.init(1)
+    let changed = g.init(2)
+    let ids = cd_prompt(10)
+    let more = ids.clone()
+    more.push(7)
+    let d = CachedDecoder.new(g,32)
+    let before = d.logits(old,1,ids)
+    assert cd_same_bits(before,cd_uncached(g,old,ids,32))
+    // Same stamp with other weights keeps the cached prefix: this is why callers must change the stamp.
+    let stale = d.logits(changed,1,more)
+    assert !cd_same_bits(stale,cd_uncached(g,changed,more,32))
+    // A weight change with a new stamp recomputes everything.
+    assert cd_same_bits(d.logits(changed,2,more),cd_uncached(g,changed,more,32))
+    assert d.cached_tokens() == more.len()
+    // A restore of the earlier weights rebuilds again, and so does a different prefix.
+    assert cd_same_bits(d.logits(old,3,more),cd_uncached(g,old,more,32))
+    let other = cd_prompt(10)
+    other[3] = 200
+    assert cd_same_bits(d.logits(old,3,other),cd_uncached(g,old,other,32))
+    d.invalidate()
+    assert d.cached_tokens() == 0
+    assert cd_same_bits(d.logits(old,3,ids),cd_uncached(g,old,ids,32))
+}
+
+test "a context that grows past the cache size is rebuilt on the retained suffix and never overflows" {
+    let g = GPT { layers: 2, width: 64 }
+    let p = g.init(3)
+    let cap: u64 = 8
+    let d = CachedDecoder.new(g,cap)
+    let ids = cd_prompt(cap)
+    for i in 0..6 {
+        let n = std.num.min(cap,ids.len())
+        let window = ids[(ids.len()-n)..ids.len()]
+        assert cd_same_bits(d.logits(p,1,window),cd_uncached(g,p,ids,cap))
+        assert d.cached_tokens() == n
+        ids.push((i*5+1)%256)
+    }
+}
