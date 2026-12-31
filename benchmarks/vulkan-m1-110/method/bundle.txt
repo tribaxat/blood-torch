@@ -1,0 +1,7 @@
+1395024 Trial.app/Contents/Frameworks/libvulkan.1.dylib
+9528464 Trial.app/Contents/Frameworks/libvulkan_kosmickrisp.dylib
+302 Trial.app/Contents/Info.plist
+371760 Trial.app/Contents/MacOS/bloodtorch-vulkan
+164 Trial.app/Contents/Resources/vulkan/icd.d/libkosmickrisp_icd.json
+$ env -i Trial.app/Contents/MacOS/bloodtorch-vulkan devices
+device Apple M1 vendor 4203 api 1.4.370 shared 32768 timestamp_ns 41.66666793823242 driver KosmicKrisp vulkan-sdk-1.4.370

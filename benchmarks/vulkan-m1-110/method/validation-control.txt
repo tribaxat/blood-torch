@@ -1,0 +1,3 @@
+Validation Error: [ VUID-VkComputePipelineCreateInfo-layout-10069 ] | MessageID = 0xd1868b05
+vkCreateComputePipelines(): pCreateInfos[0].stage shader [VK_SHADER_STAGE_COMPUTE_BIT] has a push constant buffer Block with range [0, 76] which is outside the VkPushConstantRange of [0, 72].
+The Vulkan spec states: If a push constant block is declared in a shader and layout is not VK_NULL_HANDLE, the block must be contained inside the push constant range in layout that matches the stage (https://vulkan.lunarg.com/doc/view/1.4.370.0/mac/antora/spec/latest/chapters/pipelines.html#VUID-VkC

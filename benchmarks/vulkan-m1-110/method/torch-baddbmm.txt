@@ -1,0 +1,14 @@
+w128 probabilities x values in-place strided beta 0.0: error/bound 3.697e+04
+w128 probabilities x values in-place strided beta 0.5: error/bound 0.01188
+w128 probabilities x values in-place strided beta 1.0: error/bound 0.01326
+w128 probabilities x values baddbmm + copy: 38.9 us error/bound 0.01251
+w128 probabilities x values bmm + copy: 31.5 us error/bound 0.01251
+w128 probabilities x values baddbmm + copy: 38.7 us error/bound 0.01251
+w128 probabilities x values bmm + copy: 31.6 us error/bound 0.01251
+w320 probabilities x values in-place strided beta 0.0: error/bound 4.125e+04
+w320 probabilities x values in-place strided beta 0.5: error/bound 0.01303
+w320 probabilities x values in-place strided beta 1.0: error/bound 0.0129
+w320 probabilities x values baddbmm + copy: 39.1 us error/bound 0.0134
+w320 probabilities x values bmm + copy: 32.6 us error/bound 0.0134
+w320 probabilities x values baddbmm + copy: 39.2 us error/bound 0.0134
+w320 probabilities x values bmm + copy: 32.8 us error/bound 0.0134

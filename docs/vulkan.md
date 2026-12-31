@@ -14,7 +14,7 @@ On macOS the loader is `libvulkan.1.dylib`. Blood cannot link a library weakly, 
 
 ## SPIR-V
 
-[`spirv.blood`](../vulkan/spirv.blood) writes SPIR-V 1.3 compute modules: types, constants, storage buffers, push constants, workgroup memory, structured loops and selections. No SPIR-V validator exists on the build machine. The generator asserts that a merge instruction is followed by its branch, because the NVIDIA driver crashed on a module that broke this rule instead of refusing it. The NVIDIA and AMD drivers [listed below](#limits) accept all five modules of the matrix product.
+[`spirv.blood`](../vulkan/spirv.blood) writes SPIR-V 1.3 compute modules: types, constants, storage buffers, push constants, workgroup memory, structured loops and selections. No SPIR-V validator exists on the Windows build machine. The generator asserts that a merge instruction is followed by its branch, because the NVIDIA driver crashed on a module that broke this rule instead of refusing it. The drivers [listed below](#limits) accept all five modules of the matrix product. On the Mac the modules also gave no message under the [Khronos validation layer](../benchmarks/vulkan-m1-110/README.md#check).
 
 ## Matrix product
 
@@ -28,13 +28,15 @@ When a product has fewer than 128 tiles and `k` is 384 or more, as the weight gr
 
 `|gpu - ref| <= 2*gamma_k*|alpha|*sum|a*b| + 2^-23*(|ref| + |beta*c|)`, with `gamma_k = k*u/(1-k*u)` and `u = 2^-24`,
 
-the bound of the CUDA tensor check. The first 69 passed on one RTX 3090 and on [one Radeon 780M](../benchmarks/vulkan-gemm-780m-108/README.md#check), with the largest error at 0.2 of its bound on both. With one value of each `k` step left out, 66 of the 69 failed on both. The 1024 cube was added later and [passed on the 780M](../benchmarks/vulkan-torch-780m-108/check-cubes.txt).
+the bound of the CUDA tensor check. The first 69 passed on one RTX 3090 and on [one Radeon 780M](../benchmarks/vulkan-gemm-780m-108/README.md#check), with the largest error at 0.2 of its bound on both. With one value of each `k` step left out, 66 of the 69 failed on both. The 1024 cube was added later and [passed on the 780M](../benchmarks/vulkan-torch-780m-108/check-cubes.txt). All 70 passed on [one Apple M1](../benchmarks/vulkan-m1-110/README.md#check), also with the largest error at 0.2 of its bound, and 67 of them failed without that value.
 
 ## Speed
 
 In [one run against cuBLAS](../benchmarks/vulkan-gemm-107/README.md) on the RTX 3090, the Vulkan product took 1.49 to 2.91 times as long on the dense products of training and 0.79 to 0.90 times on the batched attention products. Summed over the products of one layer, the head and one row's attention, it took 1.69 times as long at width 128 and 2.11 times at width 320. A larger tile per thread is the next step for the dense products.
 
 In [three runs against PyTorch](../benchmarks/vulkan-torch-780m-108/README.md) with ROCm on the integrated Radeon 780M of a laptop, the Vulkan product took 0.54 to 0.97 times as long on the dense products of width 128, 0.37 to 0.71 times on those of width 320 and 0.99 to 1.65 times on the attention products. Summed as above, it took 0.74 times as long at width 128 and 0.51 times at width 320, or 0.82 and 0.52 times in a run with PyTorch first. These are single products by the wall clock, not training. The two comparisons use different protocols, so do not compare their ratios. Nothing was timed against the CPU.
+
+In [three runs against PyTorch](../benchmarks/vulkan-m1-110/README.md) with MPS on an Apple M1, the Vulkan product was much slower. It took 5.85 to 13.52 times as long on the dense products and 1.94 to 6.27 times on the attention products. Summed as above, it took 10.2 times as long at width 128 and 11.0 times at width 320. On three products, the Metal code that KosmicKrisp generates took 2.2 to 2.5 times as long as another translation of the same shader, and that one still took 4.1 to 5.3 times as long as Apple's product. So most of the gap comes from a tile design that does not suit this GPU. Whether Apple gets a Metal matrix product is open in [#107](https://github.com/tribaxat/blood-torch/issues/107).
 
 ## macOS
 
@@ -88,6 +90,7 @@ py -3.12 -m venv .tools/torch-rocm
 
 ## Limits
 
-- Tested on two devices, both on Windows 11: an NVIDIA RTX 3090 with driver 621.14 and an AMD Radeon 780M (integrated, Ryzen 7 7840S) with Adrenalin 26.12.1. Other AMD GPUs, Intel and Apple are not tested, and no support is claimed for them.
+- Tested on three devices: an NVIDIA RTX 3090 with driver 621.14 and an AMD Radeon 780M (integrated, Ryzen 7 7840S) with Adrenalin 26.12.1, both on Windows 11, and an Apple M1 (MacBook Air, 7 GPU cores) with KosmicKrisp from the Vulkan SDK 1.4.370.0 on macOS 26.2. Other AMD and Apple GPUs and Intel are not tested, and no support is claimed for them.
+- `check` has not been repeated on Windows since the port to macOS ([#110](https://github.com/tribaxat/blood-torch/issues/110)).
 - FP32 only. No other operation of training exists on Vulkan yet.
 - Each call allocates its descriptor set from one pool that `vk_submit` resets, so a recorded batch holds at most 1,024 dispatches.

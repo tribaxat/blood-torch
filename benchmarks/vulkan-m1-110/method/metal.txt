@@ -1,0 +1,27 @@
+same shader, relaxed math max threads per group 384 threadgroup bytes 8320
+same shader, safe math max threads per group 384 threadgroup bytes 8320
+coherent.metal max threads per group 384 threadgroup bytes 8320
+driver's Metal code max threads per group 384 threadgroup bytes 8320
+  without coherent max threads per group 384 threadgroup bytes 8320
+  addresses read once max threads per group 384 threadgroup bytes 8320
+1024x384x128  same shader, relaxed math     361.8 us     278 GFLOPS
+1024x384x128  same shader, safe math     367.8 us     274 GFLOPS
+1024x384x128  coherent.metal     361.4 us     279 GFLOPS
+1024x384x128  driver's Metal code     893.7 us     113 GFLOPS  max abs error 3.0e-06
+1024x384x128    without coherent     882.2 us     114 GFLOPS  max abs error 3.0e-06
+1024x384x128    addresses read once     879.3 us     114 GFLOPS  max abs error 3.0e-06
+1024x384x128  Apple MPSMatrixMultiplication      88.2 us    1141 GFLOPS
+1024x960x320  same shader, relaxed math    2050.3 us     307 GFLOPS
+1024x960x320  same shader, safe math    2091.6 us     301 GFLOPS
+1024x960x320  coherent.metal    2074.5 us     303 GFLOPS
+1024x960x320  driver's Metal code    4807.0 us     131 GFLOPS  max abs error 7.3e-06
+1024x960x320    without coherent    4811.5 us     131 GFLOPS  max abs error 7.3e-06
+1024x960x320    addresses read once    4823.5 us     130 GFLOPS  max abs error 7.3e-06
+1024x960x320  Apple MPSMatrixMultiplication     398.9 us    1577 GFLOPS
+1024x1024x1024  same shader, relaxed math    7249.1 us     296 GFLOPS
+1024x1024x1024  same shader, safe math    7352.3 us     292 GFLOPS
+1024x1024x1024  coherent.metal    7343.0 us     292 GFLOPS
+1024x1024x1024  driver's Metal code   15730.4 us     137 GFLOPS  max abs error 7.0e-05
+1024x1024x1024    without coherent   15753.5 us     136 GFLOPS  max abs error 7.0e-05
+1024x1024x1024    addresses read once   15718.6 us     137 GFLOPS  max abs error 7.0e-05
+1024x1024x1024  Apple MPSMatrixMultiplication    1374.0 us    1563 GFLOPS
