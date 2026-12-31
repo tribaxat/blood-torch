@@ -323,6 +323,7 @@ fn generate_text(s: TrainingState, index: [u64], ctx: u64, prompt: str, length: 
     let first = ids.len()
     // Plain models decode incrementally. Readouts and auxiliary memory need the whole forward pass.
     // The decoder lives for this call only, so it never sees other weights.
+    // Other models never use `dec`; capacity 1 only satisfies the constructor.
     let plain = !s.g.memory && s.g.absolute_head == 0 && (index.len() == 0 || index[2] == 0) && s.adapter is .None && s.translation is .None
     let dec = CachedDecoder.new(s.g,if plain { ctx } else { 1 })
     for _ in 0..length {

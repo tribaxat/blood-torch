@@ -4,7 +4,8 @@
 # generated tokens pass the context, so the window slides and the cache is rebuilt. The check
 # repeats after weight changes and after a restore. -Reference names a worker built before the
 # cache existed. Both then answer the same seeded sampling requests and must reply identically.
-# CI runs this on the small model. It needs only runs/bloodtorch-cpu.exe (runtime/build.ps1).
+# Local check, not in CI (the library tests in cpu_decode_tests run there). It needs only
+# runs/bloodtorch-cpu.exe (runtime/build.ps1).
 param([string]$Worker = "$PSScriptRoot/../runs/bloodtorch-cpu.exe", [string]$Reference = '')
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -55,12 +56,14 @@ $length = 200
 $greedy = @{op='generate';prompt=$prompt;length=$length;temperature=0}
 $file = "$root/runs/decode-cpu-$([guid]::NewGuid()).btr"
 $seen = @()
+$script:matched = 0
 
 function Test-Cached($p, [string]$Label) {
     $cached = (Send $p $greedy).text
     $plain = Read-Uncached $p $prompt $length $context
     if ($cached -cne $plain) { throw "Cached generation differs from uncached at $Label" }
     if ($cached.Length -lt 20) { throw "Too little output at $Label to check a sliding window" }
+    $script:matched++
     $cached
 }
 
@@ -98,4 +101,4 @@ if ($Reference) {
     for ($i = 0; $i -lt 3; $i++) { if ($a[$i] -cne $b[$i]) { throw "Seeded sampling $i differs from the reference worker" } }
 }
 [pscustomobject]@{context=$context;generated_tokens=$length;prompt_tokens=$prompt.Length+1
-    greedy_matches=5;sampling_replays=3;reference=[bool]$Reference}
+    greedy_matches=$script:matched;sampling_replays=$a.Count;reference=[bool]$Reference}
