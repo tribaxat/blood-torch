@@ -1,0 +1,1 @@
+device Apple M1 vendor 4203 api 1.4.370 shared 32768 timestamp_ns 41.66666793823242 driver KosmicKrisp vulkan-sdk-1.4.370

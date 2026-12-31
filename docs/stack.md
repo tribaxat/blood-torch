@@ -32,7 +32,7 @@ validates the committed bytes and names a file with invalid encoding.
 ## Toolchain
 
 - Windows x64, PowerShell 7.4 or later for most of `verify/`, Visual Studio 2022 C++ tools and a Windows SDK.
-- Blood 0.0.25 and LLVM-MinGW 20261215, pinned by SHA-256 in [bootstrap.ps1](../bootstrap.ps1) and installed into the ignored `.tools/`.
+- Blood 0.0.25 and LLVM-MinGW 20261215, pinned by SHA-256 in [bootstrap.ps1](../bootstrap.ps1) and installed into the ignored `.tools/`. The [Vulkan check on macOS](vulkan.md#macos) has its own setup.
 - CUDA 13 with cuBLAS for GPU work, found through `BLOODTORCH_CUDA` or `.tools/cu13`. See the [GPU setup](../GPU.md#gpu-setup).
 - The package version is 0.6.2 in `package.blood` and `gpu/package.blood`, checked by `verify/candidate.ps1`. See the [v0.6.2 release notes](release-0.6.2.md).
 
@@ -90,4 +90,4 @@ GitHub, with one workflow on Windows for every push and pull request. Tags start
 ## Unknown
 
 - Guide and skill discovery in clients outside the [tested Codex and Claude Code setups](ai-setup.md#how-to-verify).
-- Whether any platform other than Windows x64 works. None has been tested.
+- Whether any platform other than Windows x64 works. Only the [Vulkan check program](vulkan.md#macos) has been built and run elsewhere, on macOS arm64.

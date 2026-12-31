@@ -127,7 +127,8 @@ priv fn vk_reps(g: VkGemm) -> u64 {
 
 // 5 rounds of vk_reps back-to-back products as (GPU, wall) pairs in ns per product: GPU timestamps, and the wall
 // time to record, submit and wait. Rounds of the first 0.5 s are discarded: after idle time a Radeon 780M needed
-// about 0.2 s of work to reach full speed. One submission holds at most 256 products. The buffers hold
+// about 0.2 s of work to reach full speed. One submission holds at most 256 products. KosmicKrisp on macOS takes
+// both timestamps at the end of a submission, so the GPU time is 0 there and only the wall time counts. The buffers hold
 // the values of the check: on a Radeon 780M, products of unfilled buffers were up to 14 percent faster.
 fn vk_bench_one(ctx: VkContext, mut ks: VkGemmKernels, c: VkCase) -> Vec<(f64, f64)> needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
     let g = c.g
@@ -182,7 +183,7 @@ priv fn vk_median(v: [f64]) -> f64 {
 }
 
 pub fn main() fails { std.sys.IoError, std.Malformed, VkError } {
-    provide { std.sys.Host, Win, Vk, VkMem, std.Unsafe } {
+    provide { std.sys.Host, Win, Mac, Vk, VkMem, std.Unsafe } {
         let args = std.os.args()
         let cmd = if args.len() >= 1 { args[0] } else { "devices" }
         let opened = try vk_open()
@@ -215,7 +216,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, VkError } {
                     }
                     let ns = vk_median(gpu)
                     let flops = 2.0*(c.g.m*c.g.n*c.g.k*c.g.batch).to_f64()
-                    std.sys.Stdio.write_out("bench,${c.name},$shape,$ns,${flops/ns},${vk_median(wall)}\n")?
+                    std.sys.Stdio.write_out("bench,${c.name},$shape,$ns,${if ns > 0.0 { flops/ns } else { 0.0 }},${vk_median(wall)}\n")?
                 }
             }
             vk_drop_gemm(ctx,move ks)

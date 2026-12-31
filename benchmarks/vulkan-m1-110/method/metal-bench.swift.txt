@@ -1,0 +1,57 @@
+import Metal
+import MetalPerformanceShaders
+import Foundation
+let dev = MTLCreateSystemDefaultDevice()!, q = dev.makeCommandQueue()!
+struct Case { let m: Int, n: Int, k: Int }
+let cases = [Case(m:1024,n:384,k:128), Case(m:1024,n:960,k:320), Case(m:1024,n:1024,k:1024)]
+func buf(_ n: Int) -> MTLBuffer { let b = dev.makeBuffer(length: 4*n, options: .storageModeShared)!; let p = b.contents().bindMemory(to: Float.self, capacity: n); var s: UInt32 = 11; for i in 0..<n { s = s &* 1664525 &+ 1013904223; p[i] = Float(s >> 8)/8388608 - 1 }; return b }
+func time(_ reps: Int, _ enc: (MTLCommandBuffer) -> Void) -> Double {
+    var ts: [Double] = []; let start = DispatchTime.now().uptimeNanoseconds
+    while ts.count < 5 {
+        let t0 = DispatchTime.now().uptimeNanoseconds; var left = reps
+        while left > 0 { let n = min(left,64); let cb = q.makeCommandBuffer()!; for _ in 0..<n { enc(cb) }; cb.commit(); cb.waitUntilCompleted(); left -= n }
+        let t1 = DispatchTime.now().uptimeNanoseconds
+        if t0 - start > 300_000_000 { ts.append(Double(t1-t0)/Double(reps)) }
+    }
+    return ts.sorted()[2]
+}
+let src = try! String(contentsOfFile: "cross.metal", encoding: .utf8)
+func pipe(_ s: String, _ mode: MTLMathMode) -> MTLComputePipelineState {
+    let o = MTLCompileOptions(); o.mathMode = mode; o.languageVersion = .version3_2
+    let l = try! dev.makeLibrary(source: s, options: o); return try! dev.makeComputePipelineState(function: l.makeFunction(name: l.functionNames[0])!)
+}
+var variants: [(String, MTLComputePipelineState)] = [("same shader, relaxed math", pipe(src,.relaxed)), ("same shader, safe math", pipe(src,.safe))]
+if CommandLine.arguments.count > 1 { for f in CommandLine.arguments[1...] { variants.append((f, pipe(try! String(contentsOfFile: f, encoding: .utf8), .relaxed))) } }
+let kk = [("driver's Metal code", pipe(try! String(contentsOfFile: "kk.metal", encoding: .utf8),.relaxed)), ("  without coherent", pipe(try! String(contentsOfFile: "kk-noncoherent.metal", encoding: .utf8),.relaxed)), ("  addresses read once", pipe(try! String(contentsOfFile: "kk-hoisted.metal", encoding: .utf8),.relaxed))]
+for (n,p) in variants+kk { print(n, "max threads per group", p.maxTotalThreadsPerThreadgroup, "threadgroup bytes", p.staticThreadgroupMemoryLength) }
+for c in cases {
+    let a = buf(c.m*c.k), b = buf(c.n*c.k), o = buf(c.m*c.n), flops = 2.0*Double(c.m*c.n*c.k), reps = max(3, Int(2e10/flops))
+    for (name,p) in variants {
+        // m n k a_off a_rs a_cs b_off b_rs b_cs c_off c_rs c_cs a_bs b_bs c_bs split chunk alpha beta; B transposed as in "forward"
+        var pc: [UInt32] = [c.m,c.n,c.k,0,c.k,1,0,1,c.k,0,c.n,1,0,0,0,1,c.k].map { UInt32($0) }; pc += [Float(1).bitPattern, Float(0).bitPattern]
+        let ns = time(reps) { cb in let e = cb.makeComputeCommandEncoder()!; e.setComputePipelineState(p)
+            bind(e,a,b,o,&pc)
+            e.dispatchThreadgroups(MTLSize(width:(c.n+63)/64,height:(c.m+63)/64,depth:1), threadsPerThreadgroup: MTLSize(width:16,height:16,depth:1)); e.endEncoding() }
+        print(String(format: "%dx%dx%d  %-28@ %9.1f us %7.0f GFLOPS", c.m,c.n,c.k,name as NSString,ns/1e3,flops/ns))
+    }
+    // The driver's own Metal code: root table with push constants at 672 and the descriptor address at 928.
+    for (name,p) in kk {
+        let root = dev.makeBuffer(length: 4096, options: .storageModeShared)!, desc = dev.makeBuffer(length: 256, options: .storageModeShared)!, samp = dev.makeBuffer(length: 65536, options: .storageModeShared)!
+        for (i,x) in [a,b,o].enumerated() { desc.contents().storeBytes(of: x.gpuAddress, toByteOffset: 16*i, as: UInt64.self); desc.contents().storeBytes(of: UInt32(x.length), toByteOffset: 16*i+8, as: UInt32.self) }
+        root.contents().storeBytes(of: desc.gpuAddress, toByteOffset: 928, as: UInt64.self)
+        let pc: [UInt32] = [c.m,c.n,c.k,0,c.k,1,0,1,c.k,0,c.n,1,0,0,0,1,c.k].map { UInt32($0) } + [Float(1).bitPattern, Float(0).bitPattern]
+        for (i,v) in pc.enumerated() { root.contents().storeBytes(of: v, toByteOffset: 672+4*i, as: UInt32.self) }
+        let ns = time(reps) { cb in let e = cb.makeComputeCommandEncoder()!; e.setComputePipelineState(p)
+            e.setBuffer(root, offset: 0, index: 0); e.setBuffer(samp, offset: 0, index: 1); e.useResources([a,b,desc], usage: .read); e.useResources([o], usage: [.read,.write])
+            e.dispatchThreadgroups(MTLSize(width:(c.n+63)/64,height:(c.m+63)/64,depth:1), threadsPerThreadgroup: MTLSize(width:16,height:16,depth:1)); e.endEncoding() }
+        // One product against the clean shader's result, to show that this setup computes the same thing.
+        let got = o.contents().bindMemory(to: Float.self, capacity: c.m*c.n), x = a.contents().bindMemory(to: Float.self, capacity: c.m*c.k), y = b.contents().bindMemory(to: Float.self, capacity: c.n*c.k)
+        var worst = 0.0; for r in stride(from: 0, to: c.m, by: 97) { for q in stride(from: 0, to: c.n, by: 31) { var s = 0.0; for i in 0..<c.k { s += Double(x[r*c.k+i])*Double(y[q*c.k+i]) }; worst = max(worst, abs(s-Double(got[r*c.n+q]))) } }
+        print(String(format: "%dx%dx%d  %-28@ %9.1f us %7.0f GFLOPS  max abs error %.1e", c.m,c.n,c.k,name as NSString,ns/1e3,flops/ns,worst))
+    }
+    let d = { (r: Int, k: Int) in MPSMatrixDescriptor(rows:r,columns:k,rowBytes:4*k,dataType:.float32) }
+    let mm = MPSMatrixMultiplication(device: dev, transposeLeft:false, transposeRight:true, resultRows:c.m, resultColumns:c.n, interiorColumns:c.k, alpha:1, beta:0)
+    let A = MPSMatrix(buffer:a,descriptor:d(c.m,c.k)), B = MPSMatrix(buffer:b,descriptor:d(c.n,c.k)), C = MPSMatrix(buffer:o,descriptor:d(c.m,c.n))
+    let ns = time(reps) { cb in mm.encode(commandBuffer: cb, leftMatrix: A, rightMatrix: B, resultMatrix: C) }
+    print(String(format: "%dx%dx%d  %-28@ %9.1f us %7.0f GFLOPS", c.m,c.n,c.k,"Apple MPSMatrixMultiplication" as NSString,ns/1e3,flops/ns))
+}

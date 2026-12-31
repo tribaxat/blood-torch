@@ -1,7 +1,7 @@
 # Run by verify/vulkan-benchmark.ps1. PyTorch FP32 time of the products of vk_bench_cases in vulkan/main.blood,
-# on the GPU PyTorch sees (ROCm or CUDA). Every operand is a strided view with the offsets and strides of the
-# Vulkan case, so both sides multiply the same layouts. First every product is compared with a float64 CPU
-# result under the bound of vk_check_one. Then each is timed as in vk_bench_one: the median of 5 rounds of the
+# on the GPU PyTorch sees (ROCm, CUDA or Apple's MPS). Every operand is a strided view with the offsets and
+# strides of the Vulkan case, so both sides multiply the same layouts. First every product is compared with a
+# float64 CPU result under the bound of vk_check_one. Then each is timed as in vk_bench_one: the median of 5 rounds of the
 # same number of back-to-back products, by the wall clock from an idle GPU until it is idle again, after 0.5 s of
 # discarded rounds. GPU events are not used: with ROCm 10.2 on Windows they gave 0.2 us for products that took
 # 15 us by the wall clock.
@@ -60,6 +60,10 @@ def operands(p, dev):
 
 
 def product(p, a, b, c):
+    # On MPS, PyTorch 2.16.0 writes wrong values when baddbmm_ with beta 0 goes straight into a strided view, so
+    # the attention values are computed into a new tensor and copied: the fastest correct way that was found.
+    if c.device.type == "mps" and p["batch"] > 1 and p["alpha"] == 1 and p["beta"] == 0 and not c.is_contiguous():
+        return c.copy_(torch.bmm(a, b))
     f = c.addmm_ if p["batch"] == 1 else c.baddbmm_
     return f(a, b, beta=p["beta"], alpha=p["alpha"])
 
@@ -79,16 +83,30 @@ def worst(p, a, b, c, got):
     return ratio if ratio == ratio else float("inf")
 
 
+def gpu_device():
+    # The GPU and the call that waits until it is idle.
+    if torch.cuda.is_available():
+        return torch.device("cuda", 0), torch.cuda.synchronize
+    if torch.backends.mps.is_available():
+        return torch.device("mps", 0), torch.mps.synchronize
+    sys.exit("PyTorch sees no GPU")
+
+
 def main():
-    if not torch.cuda.is_available():
-        sys.exit("PyTorch sees no GPU")
+    dev, synchronize = gpu_device()
     torch.set_float32_matmul_precision("highest")
-    dev = torch.device("cuda", 0)
-    info = {
-        "python": platform.python_version(), "torch": torch.__version__, "hip": torch.version.hip, "cuda": torch.version.cuda,
-        "device": torch.cuda.get_device_name(0), "device_memory_bytes": torch.cuda.get_device_properties(0).total_memory,
-        "blas_backend": torch.backends.cuda.preferred_blas_library(),
-    }
+    info = {"python": platform.python_version(), "torch": torch.__version__}
+    if dev.type == "mps":
+        info |= {
+            "device": f"{torch.backends.mps.get_name()} MPS, {torch.backends.mps.get_core_count()} GPU cores",
+            "device_memory_bytes": torch.mps.recommended_max_memory(),
+        }
+    else:
+        info |= {
+            "hip": torch.version.hip, "cuda": torch.version.cuda,
+            "device": torch.cuda.get_device_name(0), "device_memory_bytes": torch.cuda.get_device_properties(0).total_memory,
+            "blas_backend": torch.backends.cuda.preferred_blas_library(),
+        }
     for key, value in info.items():
         print(f"env,{key},{value}", flush=True)
     ratios = []
@@ -111,7 +129,7 @@ def main():
             begin = time.perf_counter_ns()
             for _ in range(reps):
                 product(p, a, b, c)
-            torch.cuda.synchronize()
+            synchronize()
             ns = (time.perf_counter_ns() - begin) / reps
             if begin - start >= 500_000_000:
                 print(f"round,{p['name']},{shape},{len(times)},{reps},{ns:.1f}", flush=True)

@@ -3,6 +3,7 @@ runs/
 *.bt
 *.bin
 *.exe
+/bloodtorch-vulkan
 *.obj
 *.exp
 *.lib

@@ -39,7 +39,7 @@ The CPU scorer reads either backend's checkpoint. CUDA reductions can round diff
 <details>
 <summary>AMD and Apple GPUs: no training yet</summary>
 
-A [Vulkan backend](docs/vulkan.md) is in progress. So far it has only the matrix product, which passes its comparison with the CPU on one RTX 3090 and one Radeon 780M. On the Radeon it was faster than PyTorch with ROCm on most of the large products of training and slower on most of the small attention products ([three runs and their limits](benchmarks/vulkan-torch-780m-108/README.md)). It has not run on an Apple GPU. The [first check on an M1](https://github.com/tribaxat/blood-torch/issues/110) is planned.
+A [Vulkan backend](docs/vulkan.md) is in progress. So far it has only the matrix product, which passes its comparison with the CPU on one RTX 3090, one Radeon 780M and one Apple M1. On the Radeon it was faster than PyTorch with ROCm on most of the large products of training and slower on most of the small attention products ([three runs and their limits](benchmarks/vulkan-torch-780m-108/README.md)). On the M1 it is correct but took about ten times as long as PyTorch with Apple's MPS, so [Apple may need its own matrix product](benchmarks/vulkan-m1-110/README.md). The rest of BloodTorch is not tested on macOS.
 
 </details>
 

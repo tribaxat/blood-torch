@@ -1,0 +1,4 @@
+import Metal
+func bind(_ e: MTLComputeCommandEncoder, _ a: MTLBuffer, _ b: MTLBuffer, _ c: MTLBuffer, _ pc: inout [UInt32]) {
+    e.setBuffer(a, offset: 0, index: 0); e.setBuffer(b, offset: 0, index: 1); e.setBuffer(c, offset: 0, index: 2); e.setBytes(&pc, length: 76, index: 3)
+}

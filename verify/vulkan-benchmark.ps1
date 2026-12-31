@@ -6,40 +6,57 @@
 # docs/vulkan.md#timing-protocol. Vulkan and PyTorch are compared by the wall clock. cuBLAS keeps its own
 # protocol: CUDA events over 20 products, one discarded round, plain row-major layouts and buffers that are not
 # filled, which can make it faster, so no ratio to Vulkan is computed. Vulkan runs first and PyTorch last.
+# On macOS, source setup-env.sh of the Vulkan SDK first. There is no cuBLAS there.
 param(
     [string]$Cuda = $(if ($env:BLOODTORCH_CUDA) { $env:BLOODTORCH_CUDA } else { "$PSScriptRoot\..\.tools\cu13" }),
-    [string]$TorchPython = "$PSScriptRoot\..\.tools\torch-rocm\Scripts\python.exe"
+    [string]$TorchPython = $(if ($IsMacOS) { "$PSScriptRoot/../.tools/torch-mps/bin/python" } else { "$PSScriptRoot\..\.tools\torch-rocm\Scripts\python.exe" })
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path -Parent $PSScriptRoot
-. "$root/scripts/windows.ps1"
+if (!$IsMacOS) { . "$root/scripts/windows.ps1" }
 $dir = (New-Item -ItemType Directory -Path "$root/runs/vulkan-bench-$([guid]::NewGuid().ToString('n'))").FullName
 Write-Host "Results in runs/$(Split-Path $dir -Leaf)"
-$battery = Get-CimInstance -Namespace root/WMI -ClassName BatteryStatus -ErrorAction SilentlyContinue | Select-Object -First 1
-$mains = !$battery -or $battery.PowerOnline
-$overlay = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes')."ActiveOverlay$($mains ? 'Ac' : 'Dc')PowerScheme"
-$modes = @{ 'ded574b5-45a0-4f42-8737-46345c09c238' = 'Best performance'; '00000000-0000-0000-0000-000000000000' = 'Balanced'; '961cc777-2547-4f9d-8174-7d86181b8a7a' = 'Best power efficiency' }
+if ($IsMacOS) {
+    $gpu = (system_profiler SPDisplaysDataType -json | ConvertFrom-Json).SPDisplaysDataType[0]
+    $machine = [ordered]@{
+        blood = ((& "$root/.tools/blood/blood" --version) -join ' ')
+        os = "macOS $(sw_vers -productVersion) $(sw_vers -buildVersion)"
+        cpu = "$(sysctl -n machdep.cpu.brand_string), $(sysctl -n hw.model)"
+        gpus = @("$($gpu.sppci_model), $($gpu.sppci_cores) cores")
+        memory_bytes = [long](sysctl -n hw.memsize)
+        power_source = (pmset -g batt) -match 'AC Power' ? 'mains' : 'battery'
+        power_mode = (pmset -g) -match 'lowpowermode\s+1' ? 'Low Power Mode' : 'Automatic'
+    }
+} else {
+    $battery = Get-CimInstance -Namespace root/WMI -ClassName BatteryStatus -ErrorAction SilentlyContinue | Select-Object -First 1
+    $mains = !$battery -or $battery.PowerOnline
+    $overlay = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes')."ActiveOverlay$($mains ? 'Ac' : 'Dc')PowerScheme"
+    $modes = @{ 'ded574b5-45a0-4f42-8737-46345c09c238' = 'Best performance'; '00000000-0000-0000-0000-000000000000' = 'Balanced'; '961cc777-2547-4f9d-8174-7d86181b8a7a' = 'Best power efficiency' }
+    $machine = [ordered]@{
+        blood = ((& "$root/.tools/bin/blood.exe" --version) -join ' ')
+        os = [Environment]::OSVersion.VersionString
+        cpu = (Get-CimInstance Win32_Processor).Name.Trim()
+        gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) driver $($_.DriverVersion)" })
+        memory_bytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
+        power_source = $mains ? 'mains' : 'battery'
+        power_plan = (powercfg /getactivescheme) -replace '^.*\((.*)\).*$','$1'
+        power_mode = $overlay ? ($modes[$overlay] ?? $overlay) : 'unknown'
+    }
+}
 $meta = [ordered]@{
     revision = git -C $root rev-parse HEAD
     dirty = [bool](git -C $root status --porcelain)
     started_utc = [datetime]::UtcNow.ToString('o')
-    blood = ((& "$root/.tools/bin/blood.exe" --version) -join ' ')
-    os = [Environment]::OSVersion.VersionString
-    cpu = (Get-CimInstance Win32_Processor).Name.Trim()
-    gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) driver $($_.DriverVersion)" })
-    memory_bytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
-    power_source = $mains ? 'mains' : 'battery'
-    power_plan = (powercfg /getactivescheme) -replace '^.*\((.*)\).*$','$1'
-    power_mode = $overlay ? ($modes[$overlay] ?? $overlay) : 'unknown'
-    program_sha256 = [ordered]@{}
 }
+$meta += $machine
+$meta.program_sha256 = [ordered]@{}
 foreach ($f in 'vulkan/vulkan.blood','vulkan/spirv.blood','vulkan/gemm_vk.blood','vulkan/main.blood','verify/vulkan-cublas.blood.txt','verify/vulkan-torch.py','gpu/cuda.blood') {
     $meta.program_sha256[$f] = (Get-FileHash "$root/$f").Hash
 }
 & pwsh -NoProfile -File "$root/vulkan/build.ps1"
 if ($LASTEXITCODE) { throw 'Vulkan build failed' }
-$vk = @(& "$root/bloodtorch-vulkan.exe" bench)
+$vk = @(& "$root/bloodtorch-vulkan$($IsMacOS ? '' : '.exe')" bench)
 if ($LASTEXITCODE) { throw "Vulkan bench exited with $LASTEXITCODE" }
 $vk | Set-Content "$dir/raw-vulkan.txt"
 $meta.vulkan_device = ($vk | Where-Object { $_ -like 'device *' } | Select-Object -First 1)

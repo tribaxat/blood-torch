@@ -2,17 +2,19 @@
 
 GPU training on AMD, Intel and Apple hardware, through one Vulkan compute backend ([#107](https://github.com/tribaxat/blood-torch/issues/107)). CUDA stays the path for NVIDIA. This page describes the first three steps of the plan: the binding, the SPIR-V generator and the matrix product. Nothing here is used by the worker or the trainer yet.
 
-The code is in [`vulkan/`](../vulkan/AGENTS.md). It needs only a graphics driver with Vulkan 1.2, not the Vulkan SDK.
+The code is in [`vulkan/`](../vulkan/AGENTS.md). On Windows it needs only a graphics driver with Vulkan 1.2, not the Vulkan SDK. macOS has [no driver of its own](#macos).
 
 ## Loading and fallback
 
 `vulkan-1.dll` is delay-loaded, so a program starts on a PC without it. `vk_open` checks with `LoadLibraryA` and `GetProcAddress` before the first Vulkan call. It refuses with `VkError.Unavailable` when the loader is missing or older than Vulkan 1.2, and with `VkError.NoDevice` when no device offers Vulkan 1.2 and a compute queue. A caller then trains on the CPU. A program built against a missing, delay-loaded DLL started and took this path in a local test.
 
+On macOS the loader is `libvulkan.1.dylib`. Blood cannot link a library weakly, so [`vulkan/build.ps1`](../vulkan/build.ps1) writes a small C file with one jump per Vulkan function. `vk_open` opens the loader with `dlopen` and sets the jumps before the first Vulkan call, and refuses in the same way. A Mac without the loader and one with the loader but no driver both took their path in a local test.
+
 `vk_open` picks the first such device and creates one compute queue, a command buffer with a fence and a descriptor pool. Buffers are device-local. `vk_upload` and `vk_download` copy through a temporary host-visible buffer. Recorded work runs with `vk_submit`, which waits for the fence. `bloodtorch-vulkan.exe devices` prints the chosen device with its Vulkan version and the name and version the driver reports for itself.
 
 ## SPIR-V
 
-[`spirv.blood`](../vulkan/spirv.blood) writes SPIR-V 1.3 compute modules: types, constants, storage buffers, push constants, workgroup memory, structured loops and selections. No SPIR-V validator exists on the build machine. The generator asserts that a merge instruction is followed by its branch, because the NVIDIA driver crashed on a module that broke this rule instead of refusing it. The NVIDIA and AMD drivers [listed below](#limits) accept all five modules of the matrix product.
+[`spirv.blood`](../vulkan/spirv.blood) writes SPIR-V 1.3 compute modules: types, constants, storage buffers, push constants, workgroup memory, structured loops and selections. No SPIR-V validator exists on the Windows build machine. The generator asserts that a merge instruction is followed by its branch, because the NVIDIA driver crashed on a module that broke this rule instead of refusing it. The drivers [listed below](#limits) accept all five modules of the matrix product. On the Mac the modules also gave no message under the [Khronos validation layer](../benchmarks/vulkan-m1-110/README.md#check).
 
 ## Matrix product
 
@@ -26,13 +28,35 @@ When a product has fewer than 128 tiles and `k` is 384 or more, as the weight gr
 
 `|gpu - ref| <= 2*gamma_k*|alpha|*sum|a*b| + 2^-23*(|ref| + |beta*c|)`, with `gamma_k = k*u/(1-k*u)` and `u = 2^-24`,
 
-the bound of the CUDA tensor check. The first 69 passed on one RTX 3090 and on [one Radeon 780M](../benchmarks/vulkan-gemm-780m-108/README.md#check), with the largest error at 0.2 of its bound on both. With one value of each `k` step left out, 66 of the 69 failed on both. The 1024 cube was added later and [passed on the 780M](../benchmarks/vulkan-torch-780m-108/check-cubes.txt).
+the bound of the CUDA tensor check. The first 69 passed on one RTX 3090 and on [one Radeon 780M](../benchmarks/vulkan-gemm-780m-108/README.md#check), with the largest error at 0.2 of its bound on both. With one value of each `k` step left out, 66 of the 69 failed on both. The 1024 cube was added later and [passed on the 780M](../benchmarks/vulkan-torch-780m-108/check-cubes.txt). All 70 passed on [one Apple M1](../benchmarks/vulkan-m1-110/README.md#check), also with the largest error at 0.2 of its bound, and 67 of them failed without that value.
 
 ## Speed
 
 In [one run against cuBLAS](../benchmarks/vulkan-gemm-107/README.md) on the RTX 3090, the Vulkan product took 1.49 to 2.91 times as long on the dense products of training and 0.79 to 0.90 times on the batched attention products. Summed over the products of one layer, the head and one row's attention, it took 1.69 times as long at width 128 and 2.11 times at width 320. A larger tile per thread is the next step for the dense products.
 
 In [three runs against PyTorch](../benchmarks/vulkan-torch-780m-108/README.md) with ROCm on the integrated Radeon 780M of a laptop, the Vulkan product took 0.54 to 0.97 times as long on the dense products of width 128, 0.37 to 0.71 times on those of width 320 and 0.99 to 1.65 times on the attention products. Summed as above, it took 0.74 times as long at width 128 and 0.51 times at width 320, or 0.82 and 0.52 times in a run with PyTorch first. These are single products by the wall clock, not training. The two comparisons use different protocols, so do not compare their ratios. Nothing was timed against the CPU.
+
+In [three runs against PyTorch](../benchmarks/vulkan-m1-110/README.md) with MPS on an Apple M1, the Vulkan product was much slower. It took 5.85 to 13.52 times as long on the dense products and 1.94 to 6.27 times on the attention products. Summed as above, it took 10.2 times as long at width 128 and 11.0 times at width 320. On three products, the Metal code that KosmicKrisp generates took 2.2 to 2.5 times as long as another translation of the same shader, and that one still took 4.1 to 5.3 times as long as Apple's product. So most of the gap comes from a tile design that does not suit this GPU. Whether Apple gets a Metal matrix product is open in [#107](https://github.com/tribaxat/blood-torch/issues/107).
+
+## macOS
+
+macOS has no Vulkan driver of its own. The backend was tried with [KosmicKrisp](https://docs.mesa3d.org/drivers/kosmickrisp.html), a Vulkan 1.4 driver on top of Metal 4 that needs Apple silicon and macOS 26. The trial needs the Xcode Command Line Tools and three downloads in the ignored `.tools/`: [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) for macOS arm64 unpacked to `.tools/blood`, checked against its `SHA256SUMS.txt`, PowerShell 7 unpacked to `.tools/pwsh`, and the [macOS Vulkan SDK](https://vulkan.lunarg.com/sdk/home) with the loader and the driver. The SDK is for this trial only and not a requirement for users. Its installer copies nothing to system folders with `copy_only=1`:
+
+```sh
+./vulkansdk-macOS-1.4.370.0.app/Contents/MacOS/vulkansdk-macOS-1.4.370.0 --root "$PWD/.tools/vulkan-sdk" --accept-licenses --default-answer --confirm-command install copy_only=1
+```
+
+Then build and check from the repository root:
+
+```sh
+. .tools/vulkan-sdk/setup-env.sh
+export PATH="$PWD/.tools/pwsh:$PATH"
+pwsh -NoProfile -File vulkan/build.ps1
+./bloodtorch-vulkan devices
+./bloodtorch-vulkan check
+```
+
+`setup-env.sh` names the driver and the folder of the loader. Without it the program prints `vulkan unavailable`, unless `dlopen` finds a loader in the current directory or `/usr/local/lib`. The line of `devices` must name KosmicKrisp. `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` in front of a command adds the Khronos validation layer of the SDK.
 
 ## Timing protocol
 
@@ -45,6 +69,16 @@ In [three runs against PyTorch](../benchmarks/vulkan-torch-780m-108/README.md) w
 - **Order.** Vulkan runs first and PyTorch last. Run [vulkan-torch.py](../verify/vulkan-torch.py) before `bloodtorch-vulkan.exe bench` once as well, because the order changes ratios near 1.
 - **Correctness.** `check` covers Vulkan, except the 4096 cube, whose CPU result takes more than ten minutes. PyTorch's products pass the same bound against a float64 CPU result before it is timed, on at most 128 rows each.
 
+On macOS the same script runs after `setup-env.sh`, with PyTorch's MPS device. Run it on mains with Low Power Mode off, and once in reversed order as above, because a MacBook Air has no fan and heat can change the later side. Two things differ:
+
+- KosmicKrisp takes both timestamps of a submission at its end, so the GPU time of Vulkan is 0. The comparison uses the wall clock anyway.
+- PyTorch 2.16.0 writes wrong values on MPS when `baddbmm_` with `beta = 0` goes straight into a strided view, as for the attention values. That product is computed with `bmm` into a new tensor and copied, the fastest correct way that was found. [vulkan-torch-variants.py](../verify/vulkan-torch-variants.py) with `contiguous` times plain operands without the copy.
+
+```sh
+python3 -m venv .tools/torch-mps
+.tools/torch-mps/bin/python -m pip install torch==2.16.0
+```
+
 PyTorch is a comparison tool and never a dependency. For a Radeon 780M, install AMD's build into the ignored `.tools/`, about 1.5 GB to download and 4.3 GB on disk:
 
 ```powershell
@@ -56,6 +90,7 @@ py -3.12 -m venv .tools/torch-rocm
 
 ## Limits
 
-- Tested on two devices, both on Windows 11: an NVIDIA RTX 3090 with driver 621.14 and an AMD Radeon 780M (integrated, Ryzen 7 7840S) with Adrenalin 26.12.1. Other AMD GPUs, Intel and Apple are not tested, and no support is claimed for them.
+- Tested on three devices: an NVIDIA RTX 3090 with driver 621.14 and an AMD Radeon 780M (integrated, Ryzen 7 7840S) with Adrenalin 26.12.1, both on Windows 11, and an Apple M1 (MacBook Air, 7 GPU cores) with KosmicKrisp from the Vulkan SDK 1.4.370.0 on macOS 26.2. Other AMD and Apple GPUs and Intel are not tested, and no support is claimed for them.
+- Since the port to macOS ([#110](https://github.com/tribaxat/blood-torch/issues/110)), `check` has been repeated on Windows only on the Radeon 780M above, with Adrenalin 26.12.1 at revision `39827de`. All 70 products passed. It has not been repeated on the RTX 3090.
 - FP32 only. No other operation of training exists on Vulkan yet.
 - Each call allocates its descriptor set from one pool that `vk_submit` resets, so a recorded batch holds at most 1,024 dispatches.

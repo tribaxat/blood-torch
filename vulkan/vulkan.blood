@@ -2,12 +2,13 @@ namespace bloodtorch
 
 // Vulkan compute through the loader of the graphics driver (vulkan-1.dll), without the SDK.
 // The DLL is delay-loaded, so a program starts on a PC without it: vk_open checks with
-// LoadLibraryA first and refuses with VkError.Unavailable before any Vulkan call. Structures
-// are written into zeroed C memory at the offsets of the Vulkan 1.2 headers for 64-bit Windows.
+// LoadLibraryA first and refuses with VkError.Unavailable before any Vulkan call. On macOS the
+// loader is libvulkan.1.dylib, opened with dlopen for the same refusal. Structures are written
+// into zeroed C memory at the offsets of the Vulkan 1.2 headers for 64-bit Windows and macOS.
 
 @derive(Copy, Eq, Show)
 enum VkError {
-    // No vulkan-1.dll, or a loader older than Vulkan 1.2.
+    // No vulkan-1.dll or libvulkan.1.dylib, or a loader older than Vulkan 1.2.
     Unavailable,
     // The loader works but reports no device with a compute queue and Vulkan 1.2.
     NoDevice,
@@ -20,6 +21,11 @@ enum VkError {
 extern service Win {
     fn load_library(@ptr name: [u8]) -> u64 = "LoadLibraryA"
     fn proc(module: u64, @ptr name: [u8]) -> u64 = "GetProcAddress"
+}
+
+// Written by vulkan/build.ps1: opens libvulkan.1.dylib and resolves every function of `Vk`. 1 if all were found.
+extern service Mac {
+    fn load() -> i32 = "bloodtorch_vulkan_load"
 }
 
 extern service VkMem {
@@ -138,8 +144,9 @@ struct VkContext {
 // A buffer with its memory. `mapped` is 0 unless the memory is host visible.
 struct VkBuffer { buf: u64, mem: u64, bytes: u64, mapped: u64 }
 
-// Whether this PC has a Vulkan 1.1+ loader. Calls no Vulkan function.
-fn vk_loader_present() -> bool needs { Win } {
+// Whether this computer has a Vulkan 1.1+ loader. Calls no Vulkan function.
+fn vk_loader_present() -> bool needs { Win, Mac } {
+    if std.os.target() is .MacOs { return Mac.load() == 1 }
     let h = Win.load_library(vk_cstr("vulkan-1.dll"))
     if h == 0 { return false }
     Win.proc(h,vk_cstr("vkEnumerateInstanceVersion")) != 0
@@ -154,7 +161,7 @@ priv fn vk_memory_type(ctx: VkContext, bits: u32, want: u32) -> u32 needs { std.
 }
 
 // Opens the first device with a compute queue and Vulkan 1.2, or refuses.
-fn vk_open() -> VkContext needs { Win, Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
+fn vk_open() -> VkContext needs { Win, Mac, Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
     if !vk_loader_present() { fail VkError.Unavailable }
     let ver = Vec.filled<u32>(1,0)
     vk_ok(Vk.version(mut ver),"vkEnumerateInstanceVersion")?
