@@ -40,6 +40,7 @@ See the [coverage map](../docs/test-coverage.md) for inputs, expectations and re
 | CPU profiling refusal and exact sampler replay | `profile-replay.ps1` |
 | Library and streamed [snapshot writers](../docs/snapshots.md#verification) | `snapshot-writers.ps1` |
 | Root scratch exclusion and invalid UTF-8 in an archive | `build-inputs.ps1` with Git and the pinned compiler, then `candidate.ps1` after commit |
+| Paired image and text inputs: pinned fixture hashes and refusals from an outside package | `vision_inputs.ps1`, which needs no worker |
 
 After changing `worker-fixture.ps1`, run all five worker checks above and
 `resume.ps1`. Check `resume.ps1 -PassThru` as well because the baseline

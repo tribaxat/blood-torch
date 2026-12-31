@@ -76,6 +76,7 @@ No single local command matches CI. `build.ps1` covers its library step. Select 
 | Worker requests and replies | [Worker guide](../runtime/README.md#session-protocol) and [worker.blood](../runtime/worker.blood) |
 | Correctness thresholds against the CPU reference | [Baseline](baseline.md#what-must-match) |
 | Library API | [Library guide](library.md) |
+| Paired image and text inputs, preprocessing version 1 | [Paired inputs](paired-inputs.md) |
 
 ## Boundaries
 

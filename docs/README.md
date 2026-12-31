@@ -11,6 +11,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Operators](operators.md) | Add, multiply, reduce or matrix-multiply CPU tensors (0.5.0) |
 | [Autograd](autograd.md) | Record operations and compute gradients (0.5.0) |
 | [Parameters](parameters.md) | Name, find and share trainable tensors (0.5.0) |
+| [Paired inputs](paired-inputs.md) | Give a host normalized pixels with text, a target mask and a stable example identity, or split such examples by scene |
 | [Layers](layers.md) | Build a model from layers and compute its loss (0.5.0) |
 | [CUDA tensors](cuda-tensors.md) | Keep tensors on the GPU and run backward there (0.5.0) |
 | [Vulkan backend](vulkan.md) | Check the Vulkan kernels and training update that are to bring GPU training to AMD, Intel and Apple, or time the matrix product ([#107](https://github.com/tribaxat/blood-torch/issues/107)) |

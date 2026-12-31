@@ -17,13 +17,13 @@ if ($LASTEXITCODE) { throw 'Workspace check failed' }
 .tools/bin/blood.exe test -k translation
 pwsh -NoProfile -File build.ps1
 pwsh -NoProfile -File runtime/build.ps1
-foreach ($test in 'cli','adapters','inspection','worker-boundaries','profile-replay','snapshot-writers') {
+foreach ($test in 'cli','adapters','inspection','worker-boundaries','profile-replay','snapshot-writers','vision_inputs') {
     pwsh -NoProfile -File "verify/$test.ps1"
     if ($LASTEXITCODE) { throw "$test failed" }
 }
 ```
 
-The six scripts above are local checks. Run the additional checks from the
+The seven scripts above are local checks. Run the additional checks from the
 [CPU workflow](../.github/workflows/cpu.yml) and [verification guide](../verify/AGENTS.md)
 for the areas touched. A zero-match Blood filter exits with code 2.
 Use a fresh folder under `runs/` for generated models and fixtures.
@@ -48,6 +48,7 @@ it already owns the behavior. The last column names extra scripts under `verify/
 | checkpoint, model_io | BT01–BT03, BTR1–BTR3, BTP1, invalid headers, writer agreement and exact CPU resume | checks, training_tests | resume.ps1, snapshots.ps1, snapshot-writers.ps1, v040-checkpoints.ps1, worker-boundaries.ps1 |
 | adapter, translation | Rank-four and recall gradients, target-only writes, history reset, BTA1 round trip and malformed data | training_tests, translation_tests | adapters.ps1 |
 | concordance, inspect | Suffix backoff, local repetition, row isolation, index checksum and context truncation | concordance_tests, training_tests | inspection.ps1 |
+| paired, paired_scenes | Channel order, 0 to 1 normalization, UTF-8 ids and target masks, identity and digest, refusals of nonfinite, out-of-range, mismatched and oversized input before allocation, the deterministic scene fixture, whole-composition splits and shared-scene refusals | paired_tests | vision_inputs.ps1 |
 
 For example, when editing [Translation.apply](../translation.blood), extend
 [translation_tests.blood](../translation_tests.blood) using the [root conventions](../AGENTS.md#files-and-tests).
