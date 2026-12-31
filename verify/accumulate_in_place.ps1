@@ -36,6 +36,7 @@ function Align([long]$n) { [long][math]::Floor(($n+63)/64)*256 }
 
 # Planner part, no GPU. The CUDA plan is computed by the CPU worker too.
 $cpu = "$root/runs/bloodtorch-cpu.exe"
+if (!(Test-Path $cpu)) { throw "Missing $cpu. Run runtime/build.ps1 first." }
 $rows = 4
 $n = $rows*128
 $plain = Run-Worker $cpu @(@{size='1x32';docs=@();rows=$rows;workers=1},@{op='plan'})

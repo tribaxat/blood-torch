@@ -168,10 +168,11 @@ priv fn precision_trial(size: str, dtype: str, path: str)
     std.sys.Stdio.write_out("free_before=$before free_prepared=$prepared free_first=$first free_last=$last\n")?
 }
 
-// Plan only, no device. With a path it also writes the PTX of the plain FP32 graph. Accumulation must add exactly the wider packet to the
-// plain graph (the builder also asserts that the plan equals the allocation)
-// and every backward product must add to the gradient. The overwriting
-// mutation has to be refused with its reason, a correct graph must not be.
+// Plan only, no device. With a path it also writes the PTX of the plain FP32 graph.
+// Accumulation must add exactly the wider packet to the plain graph (the builder
+// also asserts that the plan equals the allocation) and every backward product
+// must add to the gradient. The overwriting mutation has to be refused with its
+// reason, a correct graph must not be.
 priv fn accumulate_plan(size: str, ptx: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let g = model(size)?
     for dtype in ["fp32","bf16","fp16"] {
