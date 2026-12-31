@@ -32,7 +32,7 @@ pwsh -NoProfile -File gpu/run.ps1 train small 1000 stories.bt 42
 .\bloodtorch.exe score stories.bt
 ```
 
-The CPU scorer reads either backend's checkpoint. CUDA reductions can round differently across runs. See [precision](docs/precision.md) and [memory planning](docs/memory.md).
+The CPU scorer reads either backend's checkpoint. CUDA reductions can round differently across runs. See [precision](docs/precision.md) and [memory planning](docs/memory.md). A single 20 GiB device workspace loads, is captured and replays on the RTX 3090, but no model that large trains yet ([record](benchmarks/large-workspace/README.md)).
 
 </details>
 

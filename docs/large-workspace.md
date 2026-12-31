@@ -1,6 +1,6 @@
 # Large CUDA workspace
 
-Issue [#130](https://github.com/tribaxat/blood-torch/issues/130) checks the hard stops of one device workspace of 20 GiB before larger models are built. All device state of a module lives in one static `.global` array named `workspace` ([plan.blood](../gpu/plan.blood)). This page is the protocol, written before the first run. Results are recorded after it under `benchmarks/large-workspace/`.
+Issue [#130](https://github.com/tribaxat/blood-torch/issues/130) checks the hard stops of one device workspace of 20 GiB before larger models are built. All device state of a module lives in one static `.global` array named `workspace` ([plan.blood](../gpu/plan.blood)). This page is the protocol, written before the first run. The [record](../benchmarks/large-workspace/README.md) holds the run.
 
 ## Rules the planner enforces
 

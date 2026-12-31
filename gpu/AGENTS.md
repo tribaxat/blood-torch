@@ -15,7 +15,7 @@ pwsh -NoProfile -File gpu/run.ps1 check small 768 256
 pwsh -NoProfile -File gpu/run.ps1 check small 1024 512
 ```
 
-The last two cover learned memory. Use `check-batch 8x320 4 128` for a custom shape, row count and context. `gpu/build.ps1 -CheckOnly` type-checks without linking.
+The last two cover learned memory. `workspace 20 1280000000` loads one 20 GiB module, replays it once and compares the gradient norm with FP64, see [large workspace](../docs/large-workspace.md). Run it through [verify/large_workspace.ps1](../verify/large_workspace.ps1). Use `check-batch 8x320 4 128` for a custom shape, row count and context. `gpu/build.ps1 -CheckOnly` type-checks without linking.
 
 ## Rules
 
