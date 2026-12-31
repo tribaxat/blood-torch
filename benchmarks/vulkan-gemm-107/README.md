@@ -25,6 +25,7 @@ All 32 rows are in [results.csv](results.csv), with the raw output of [Vulkan](r
 - The weight gradients split the sum over k into chunks with a second pass. cuBLAS chooses its own method.
 - Layouts differ between the two sides for transposed products, so a row compares shapes. The products are checked for correctness by `bloodtorch-vulkan.exe check`, not here.
 - FP32 only. cuBLAS can use other paths on this GPU that this protocol does not enable.
+- Neither side filled its buffers, and each discarded only one round of 20 products. On a Radeon 780M both [changed the times](../vulkan-torch-780m-108/README.md#method). The effect on the RTX 3090 and on these ratios was not measured.
 
 ## Repeat
 
