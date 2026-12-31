@@ -2,6 +2,8 @@
 
 Start with the [project README](../README.md) for installation and the [project profile](stack.md) for the layout and commands.
 
+The [roadmap to v1.0](road-to-v1.md) separates the planned image-and-text work from current capabilities and records the evidence required at each scale.
+
 ## Using BloodTorch
 
 | Read | When you |
