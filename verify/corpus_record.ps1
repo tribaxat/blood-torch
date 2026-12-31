@@ -11,7 +11,8 @@ $manifest=Get-Content -Raw "$root/corpus/manifest.json" | ConvertFrom-Json
 
 function Test-Record($record,$manifest) {
     $e=@()
-    if ($record.corpus.chosen_by -ne 'owner') { $e+='corpus not chosen by the owner' }
+    if ($record.corpus.chosen_by -ne 'owner' -or !$record.corpus.choice_evidence.source) { $e+='corpus choice has no stated evidence' }
+    if ($record.risk_acceptance.status -notin 'pending','accepted') { $e+='risk_acceptance missing' }
     if ($record.corpus.revision -notmatch '^[0-9a-f]{40}$') { $e+='revision is not a commit' }
     if ($manifest.revision -ne $record.corpus.revision) { $e+='manifest revision differs from record' }
     if ($manifest.config -ne $record.corpus.config) { $e+='manifest config differs from record' }
@@ -51,6 +52,7 @@ function Test-Record($record,$manifest) {
     $e
 }
 
+# Shards are matched by file name. A missing shard outside the run subset is skipped on purpose.
 function Test-Shards($manifest,$dir) {
     $e=@()
     foreach ($s in $manifest.shards) {
@@ -106,6 +108,8 @@ function Assert-Fails($e,$pattern,$msg) { Assert (@($e | Where-Object { $_ -matc
 $errors=Test-Record $record $manifest
 if ($errors) { throw "Record invalid: $($errors -join '; ')" }
 "record ok: $(@($manifest.shards).Count) shards, steps pending: $(@($record.steps | Where-Object { $_.before -is [string] }).Count) of $(@($record.steps).Count)"
+if ($record.corpus.choice_evidence.link -eq 'pending') { 'WARNING: link to the owner approval of the corpus is pending' }
+if ($record.risk_acceptance.status -eq 'pending') { 'WARNING: owner risk acceptance for per-page rights is pending' }
 if ($Shards) {
     $errors=Test-Shards $manifest $Shards
     if ($errors) { throw "Shards invalid: $($errors -join '; ')" }
@@ -128,6 +132,8 @@ $r=Copy-Deep $record; $r.steps[1].after=5; $r.steps[2].before=6
 Assert-Fails (Test-Record $r $manifest) 'does not start' 'a broken count chain passed'
 $r=Copy-Deep $record; $r.parts[0].status='unclear'
 Assert-Fails (Test-Record $r $manifest) 'status unclear' 'an unclear part passed'
+$r=Copy-Deep $record; $r.corpus.choice_evidence.source=''
+Assert-Fails (Test-Record $r $manifest) 'no stated evidence' 'a choice without evidence passed'
 'record counterexamples ok'
 
 # 3. A changed byte in a shard fails the hash check; the unchanged shard passes.
@@ -160,6 +166,9 @@ try {
     $train+=[pscustomobject]@{id='plant_bench';text=$bench[0].text.ToUpper()}
     $train+=[pscustomobject]@{id='dup_a';text=New-Doc 60}
     $train+=[pscustomobject]@{id='dup_b';text=$train[-1].text + ' extra'}
+    # Partial overlap below 0.5 of both documents must survive: 20 of 60 words are shared.
+    $train+=[pscustomobject]@{id='partial_keep';text=($held[2].text -split ' ' | Select-Object -First 20) -join ' '}
+    $train[-1].text+=' '+(New-Doc 40)
     $train+=[pscustomobject]@{id='short_same';text='Hello world'}
     $train+=[pscustomobject]@{id='short_other';text='Goodbye world'}
     $held+=[pscustomobject]@{id='h_short';text='hello, WORLD!'}
@@ -169,7 +178,7 @@ try {
     Assert ((@($bd) -join ',') -eq 'plant_bench') "benchmark copies found: $($bd -join ',')"
     Assert ((@($nd) -join ',') -eq 'dup_b') "near-duplicates found: $($nd -join ',')"
     Assert (@($res.kept | Where-Object { $_ -like 'plant*' -or $_ -eq 'short_same' -or $_ -eq 'dup_b' }).Count -eq 0) 'a planted copy survived'
-    Assert (@($res.kept | Where-Object { $_ -like 't*' -or $_ -eq 'dup_a' -or $_ -eq 'short_other' }).Count -eq 12) 'a clean document was removed'
+    Assert (@($res.kept | Where-Object { $_ -like 't*' -or $_ -eq 'dup_a' -or $_ -eq 'short_other' -or $_ -eq 'partial_keep' }).Count -eq 13) 'a clean document was removed'
     # The counterexample: without the held-out set nothing planted is found.
     $none=Select-Clean $train @() @()
     Assert (!$none.steps.heldout_overlap.Count -and $none.kept -contains 'plant_exact') 'the control removed a planted copy'

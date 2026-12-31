@@ -4,6 +4,7 @@
   "corpus": {
     "name": "FineWeb-Edu, config sample-10BT",
     "chosen_by": "owner",
+    "choice_evidence": {"source": "Owner instruction for the delivery of issue 137, 2026-12-31. The issue thread has no comment with the choice.", "link": "pending"},
     "repository": "HuggingFaceFW/fineweb-edu",
     "source": "https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu",
     "config": "sample-10BT",
@@ -41,6 +42,7 @@
     {"what": "Rights of the individual web pages", "reason": "Neither ODC-By nor the card grants or clears them, and the corpus carries no licence per document. Exact terms of each page are unknown. The owner must accept this residual risk before a model is published; see the record text."},
     {"what": "Any other corpus, config or Common Crawl dump", "reason": "Not read. Not part of this choice."}
   ],
+  "risk_acceptance": {"what": "Unclear rights of individual web pages; no part is excluded for them", "status": "pending", "needed_before": "publishing trained weights"},
   "split": {
     "unit": "document, identified by the id column",
     "heldout_rule": "SHA-256 of the UTF-8 id; the first 8 bytes as a big-endian unsigned integer, modulo 1000, equal to 0",
