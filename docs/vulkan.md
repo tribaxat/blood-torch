@@ -91,6 +91,6 @@ py -3.12 -m venv .tools/torch-rocm
 ## Limits
 
 - Tested on three devices: an NVIDIA RTX 3090 with driver 621.14 and an AMD Radeon 780M (integrated, Ryzen 7 7840S) with Adrenalin 26.12.1, both on Windows 11, and an Apple M1 (MacBook Air, 7 GPU cores) with KosmicKrisp from the Vulkan SDK 1.4.370.0 on macOS 26.2. Other AMD and Apple GPUs and Intel are not tested, and no support is claimed for them.
-- `check` has not been repeated on Windows since the port to macOS ([#110](https://github.com/tribaxat/blood-torch/issues/110)).
+- Since the port to macOS ([#110](https://github.com/tribaxat/blood-torch/issues/110)), `check` has been repeated on Windows only on the Radeon 780M above, with Adrenalin 26.12.1 at revision `39827de`. All 70 products passed. It has not been repeated on the RTX 3090.
 - FP32 only. No other operation of training exists on Vulkan yet.
 - Each call allocates its descriptor set from one pool that `vk_submit` resets, so a recorded batch holds at most 1,024 dispatches.
