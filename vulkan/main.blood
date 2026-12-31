@@ -18,6 +18,13 @@ priv fn vk_fill(n: u64, seed: u32) -> Vec<f32> {
 
 struct VkCase { name: str, g: VkGemm }
 
+// err/bound, 0 for an exact zero bound, and 1e300 for an error past a zero bound or a NaN or infinite ratio,
+// so that the largest ratio of a case can be taken with max and a NaN result still fails.
+priv fn vk_ratio(err: f64, bound: f64) -> f64 {
+    let r = if bound > 0.0 { err/bound } else if err == 0.0 { 0.0 } else { 1.0e300 }
+    if r <= 1.0e300 { r } else { 1.0e300 }
+}
+
 priv fn vk_plain(name: str, m: u64, n: u64, k: u64) -> VkCase {
     VkCase { name: name.clone(), g: VkGemm { m, n, k, a_rs: k, a_cs: 1, b_rs: n, b_cs: 1, c_rs: n, c_cs: 1 } }
 }
@@ -111,9 +118,7 @@ fn vk_check_one(ctx: VkContext, mut ks: VkGemmKernels, c: VkCase) -> f64 needs {
                 let old = g.beta.to_f64()*hc[at].to_f64()
                 let want = g.alpha.to_f64()*sum+old
                 let bound = 2.0*gamma*std.f64.abs(g.alpha.to_f64())*abs+(std.f64.abs(want)+std.f64.abs(old))/8388608.0
-                let err = std.f64.abs(got[at].to_f64()-want)
-                let ratio = if bound > 0.0 { err/bound } else if err == 0.0 { 0.0 } else { 1.0e300 }
-                if !(ratio <= worst) { worst = ratio }
+                worst = std.f64.max(worst,vk_ratio(std.f64.abs(got[at].to_f64()-want),bound))
             }
         }
     }
@@ -214,10 +219,8 @@ fn vk_gelu_check_one(ctx: VkContext, k: VkKernel, hx: [f32]) -> f64 needs { Vk, 
         let want_s = cdf+v*density
         let by = std.f64.abs(v)*e+2.0*u*std.f64.abs(want_y)+1.1754943508222875e-38
         let bs = e+std.f64.abs(v)*density*(9.0+4.0*v*v)*u+2.0*u*std.f64.abs(want_s)
-        for p in [(std.f64.abs(gy[i].to_f64()-want_y),by),(std.f64.abs(gs[i].to_f64()-want_s),bs)] {
-            let ratio = if p.1 > 0.0 { p.0/p.1 } else if p.0 == 0.0 { 0.0 } else { 1.0e300 }
-            if !(ratio <= worst) { worst = ratio }
-        }
+        worst = std.f64.max(worst,vk_ratio(std.f64.abs(gy[i].to_f64()-want_y),by))
+        worst = std.f64.max(worst,vk_ratio(std.f64.abs(gs[i].to_f64()-want_s),bs))
     }
     worst
 }
@@ -272,14 +275,15 @@ fn vk_norm_cases() -> Vec<VkNormCase> {
     v
 }
 
-priv fn vk_ratio(err: f64, bound: f64) -> f64 { if bound > 0.0 { err/bound } else if err == 0.0 { 0.0 } else { 1.0e300 } }
+
 
 // Largest ratios of |gpu - ref| to twice the first-order error bound, (forward, backward). With u = 2^-24, M the
-// mean of |x|, var the variance, s = var + eps and Emean = (n+5)*u*M, the error of the mean:
-//   inv:  inv*dinv, dinv = ((n+8)*u*var + Emean^2 + u*s)/(2*s) + 4u (inversesqrt within 2 ulp)
+// mean of |x|, var the variance, s = var + eps, k = min(n, ceil(n/64) + 6), more than the additions any element
+// of a row sum passes through, and Emean = (k+5)*u*M, the error of the mean:
+//   inv:  inv*dinv, dinv = ((k+8)*u*var + Emean^2 + u*s)/(2*s) + 4u (inversesqrt within 2 ulp)
 //   unit: Emean*inv + |unit|*(2u + dinv), y: |w|*Eunit + u*|unit*w| + u*|y|
 //   dx:   inv*(u*|d| + Eq + u*|r|) + u*|dx|, d = dy*w, t = sum(d) + unit*sum(d*unit), q = t/n, r = d - q,
-//         Eq = (n*u*sum|d| + |unit|*(n+1)*u*sum|d*unit| + u*|unit*sum(d*unit)| + 6u*|t|)/n
+//         Eq = (k*u*sum|d| + |unit|*(k+1)*u*sum|d*unit| + u*|unit*sum(d*unit)| + 6u*|t|)/n
 //   dp:   rows*u*sum|dy*unit| + u*|dp| for the weight, rows*u*sum|dy| + u*|dp| for the bias; others unchanged.
 // Division is within 2.5 ulp. The backward pass takes the unit and inv of the GPU as its inputs. The buffers of rows
 // hold 300 more elements than the kernels are given, inv 3 more, and those must stay unchanged.
@@ -328,6 +332,7 @@ fn vk_norm_check_one(ctx: VkContext, k: VkNormKernels, c: VkNormCase) -> (f64, f
     vk_drop(ctx,move iv); vk_drop(ctx,move dy); vk_drop(ctx,move dx); vk_drop(ctx,move dp)
     let u: f64 = 1.0/16777216.0
     let nn = n.to_f64()
+    let kk = std.num.min(n,(n+63)/64+6).to_f64()
     let fwd: f64 = 0.0
     let back: f64 = 0.0
     for i in (rows*n)..total { if gy[i] != 7.0 || gu[i] != 7.0 { fwd = 1.0e300 }; if gx[i] != 7.0 { back = 1.0e300 } }
@@ -342,8 +347,8 @@ fn vk_norm_check_one(ctx: VkContext, k: VkNormKernels, c: VkNormCase) -> (f64, f
         var = var/nn
         let s = var+eps.to_f64()
         let inv = 1.0/std.f64.sqrt(s)
-        let emean = (nn+5.0)*u*(abs/nn)
-        let dinv = ((nn+8.0)*u*var+emean*emean+u*s)/(2.0*s)+4.0*u
+        let emean = (kk+5.0)*u*(abs/nn)
+        let dinv = ((kk+8.0)*u*var+emean*emean+u*s)/(2.0*s)+4.0*u
         fwd = std.f64.max(fwd,vk_ratio(std.f64.abs(gi[r].to_f64()-inv),2.0*inv*dinv))
         for j in 0..n {
             let unit = (hx[r*n+j].to_f64()-mean)*inv
@@ -370,7 +375,7 @@ fn vk_norm_check_one(ctx: VkContext, k: VkNormKernels, c: VkNormCase) -> (f64, f
             let t = ds+unit*dc
             let rr = d-t/nn
             let want = gi64*rr
-            let eq = (nn*u*da+std.f64.abs(unit)*(nn+1.0)*u*db+u*std.f64.abs(unit*dc)+6.0*u*std.f64.abs(t))/nn
+            let eq = (kk*u*da+std.f64.abs(unit)*(kk+1.0)*u*db+u*std.f64.abs(unit*dc)+6.0*u*std.f64.abs(t))/nn
             let ex = gi64*(u*std.f64.abs(d)+eq+u*std.f64.abs(rr))+u*std.f64.abs(want)
             back = std.f64.max(back,vk_ratio(std.f64.abs(gx[r*n+j].to_f64()-want),2.0*ex))
         }
@@ -394,7 +399,8 @@ fn vk_norm_check_one(ctx: VkContext, k: VkNormKernels, c: VkNormCase) -> (f64, f
 }
 
 // As vk_gelu_refusals for vk_norm and vk_norm_back: 65,535 rows and buffers of exactly 2 rows of 65,536 are
-// accepted, 65,536 rows and a row of 65,537 in them refused.
+// accepted, 65,536 rows and a row of 65,537 in them refused. vk_norm_back also accepts one row of 4,194,240, the
+// widest its weight gradient covers in one dispatch, and refuses one more in buffers that would hold it.
 fn vk_norm_refusals(ctx: VkContext, k: VkNormKernels) -> f64 needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
     let bytes: u64 = 4*2*65536
     let bs = Vec.new<VkBuffer>()
@@ -417,8 +423,13 @@ fn vk_norm_refusals(ctx: VkContext, k: VkNormKernels) -> f64 needs { Vk, VkMem, 
     bad.push(try vk_norm(ctx,k,x,p,0,0.00001,y,un,iv,2,65537))
     bad.push(try vk_norm_back(ctx,k,x,p,0,un,iv,dx,dp,65536,1))
     bad.push(try vk_norm_back(ctx,k,x,p,0,un,iv,dx,dp,2,65537))
+    let widest: u64 = 65535*64
+    let wide = vk_buffer(ctx,4*2*(widest+1),false)?
+    good.push(try vk_norm_back(ctx,k,wide,wide,0,wide,iv,wide,wide,1,widest))
+    bad.push(try vk_norm_back(ctx,k,wide,wide,0,wide,iv,wide,wide,1,widest+1))
     vk_submit(ctx)?
     for b in move bs { vk_drop(ctx,move b) }
+    vk_drop(ctx,move wide)
     vk_refused(good,bad)
 }
 // Products per round of the timing: about 4e10 floating-point operations, at least 5 and at most 2,560.
@@ -546,7 +557,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, VkError } {
                 }
                 let nrefused = vk_norm_refusals(ctx,nk)?
                 if nrefused > 1.0 { failed = failed+1 }
-                std.sys.Stdio.write_out("check,norm refusals,8,$nrefused,${if nrefused <= 1.0 { "pass" } else { "fail" }}\n")?
+                std.sys.Stdio.write_out("check,norm refusals,10,$nrefused,${if nrefused <= 1.0 { "pass" } else { "fail" }}\n")?
                 vk_drop_norm(ctx,move nk)
                 std.sys.Stdio.write_out("checked ${cases.len()} products, ${more.len()+1} GELU cases and ${2*norms.len()+1} layer norm cases, $failed failed\n")?
                 if failed > 0 { vk_close(move ctx); fail std.Malformed { at: failed } }

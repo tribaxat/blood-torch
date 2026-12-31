@@ -40,12 +40,14 @@ fn vk_loop_end(mut s: Spv, l: VkLoop, step: u32) {
     s.label(l.done)
 }
 
-// Adds the 64 values of `sh` into sh[0] and returns it to every thread. Ends with a barrier, so sh can be reused.
+// Adds the VK_NORM_THREADS values of `sh`, a power of two, into sh[0] and returns it to every thread. Ends with a
+// barrier, so sh can be reused.
 fn vk_tree_sum(mut s: Spv, sh: u32, tid: u32) -> u32 {
     let f = s.tf32()
     let pw = s.ptr(4,f)
     s.barrier()
-    for h in [32u32,16,8,4,2,1] {
+    let h = VK_NORM_THREADS/2
+    while h > 0 {
         let live = s.ult(tid,s.cu(h))
         let then = s.id()
         let next = s.id()
@@ -57,6 +59,7 @@ fn vk_tree_sum(mut s: Spv, sh: u32, tid: u32) -> u32 {
         s.branch(next)
         s.label(next)
         s.barrier()
+        h = h/2
     }
     let total = s.load(f,s.chain(pw,sh,[s.cu(0)]))
     s.barrier()
@@ -261,7 +264,7 @@ fn vk_norm(ctx: VkContext, k: VkNormKernels, x: VkBuffer, p: VkBuffer, base: u64
 // The two dispatches read the same inputs and write different buffers, so they need no barrier between them.
 fn vk_norm_back(ctx: VkContext, k: VkNormKernels, dy: VkBuffer, p: VkBuffer, base: u64, unit: VkBuffer, inv: VkBuffer, dx: VkBuffer, dp: VkBuffer, rows: u64, n: u64)
     needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
-    if !vk_norm_shape(rows,n,base,p,[dy.bytes,unit.bytes,dx.bytes],inv) || 4*(base+2*n) > dp.bytes { fail VkError.Shape }
+    if !vk_norm_shape(rows,n,base,p,[dy.bytes,unit.bytes,dx.bytes],inv) || 4*(base+2*n) > dp.bytes || (n+63)/64 > 65535 { fail VkError.Shape }
     vk_dispatch(ctx,k.back,[dy.buf,p.buf,unit.buf,inv.buf,dx.buf],[n.to_u32(),base.to_u32()],rows.to_u32(),1,1)?
     vk_dispatch(ctx,k.params,[dy.buf,unit.buf,dp.buf],[rows.to_u32(),n.to_u32(),base.to_u32()],((n+63)/64).to_u32(),1,1)?
 }
