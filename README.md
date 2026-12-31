@@ -2,7 +2,9 @@
 
 Train a GPT on your CPU or an NVIDIA GPU in [Blood](https://github.com/anomalyco/blood). Start with the command-line trainer, send batches to a persistent worker, or build your own model with tensors, automatic differentiation and optimizers. **Training runs without Python or PyTorch.**
 
-[Quick start](#quick-start) · [Examples](#examples) · [Benchmarks](#benchmarks) · [Documentation](docs/README.md) · [Changelog](CHANGELOG.md)
+[Quick start](#quick-start) · [Examples](#examples) · [Benchmarks](#benchmarks) · [Documentation](docs/README.md) · [Roadmap](docs/road-to-v1.md) · [Changelog](CHANGELOG.md)
+
+The [roadmap to v1.0](docs/road-to-v1.md) proposes image-and-text training and a 125M-class multimodal demonstration. The [existing scale measurements](benchmarks/ladder/README.md) cover text models only.
 
 ## Quick start
 

@@ -4,6 +4,8 @@ BloodTorch owns the public tensor and autograd APIs, neural network modules, opt
 
 ## Where to work
 
+For the [multimodal roadmap](road-to-v1.md), BloodTorch owns paired tensor semantics, differentiable vision layers, training, versioned snapshots and a native reference consumer. Application code owns media import, consent and resource policy. The planned native export must work independently of optional format converters.
+
 | Project | Scope | Roadmap |
 | --- | --- | --- |
 | [GlyphRaft](https://github.com/tribaxat/glyphraft) | Import outside models such as GPT-2 into BloodTorch, and export BloodTorch's own models to Hugging Face and GGUF files. | [Work queue](https://github.com/tribaxat/glyphraft/blob/main/ROADMAP.md) |
