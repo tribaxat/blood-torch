@@ -175,7 +175,7 @@ priv fn vk_phi_error(x: f64) -> f64 {
     let pf: f64 = 0.0
     for i in 0..5 { pe = pe*te+a[i]; pf = pf*tf+a[i].to_f32().to_f64() }
     let coeff = 0.5*std.f64.abs(pe*te-pf*tf)*std.f64.exp(-ze*ze)
-    0.5*dlow+0.75e-7+coeff+(if x > 0.0 { 0.5*u } else { 0.0 })
+    0.5*dlow+0.75e-7+coeff+(if x >= 0.0 { 0.5*u } else { 0.0 })
 }
 
 // Largest ratio of |gpu - ref| to its bound over y and the slope, with E = 2*vk_phi_error(x), twice the first-order
@@ -222,16 +222,34 @@ fn vk_gelu_check_one(ctx: VkContext, k: VkKernel, hx: [f32]) -> f64 needs { Vk, 
     worst
 }
 
-// 0 if vk_gelu refuses a buffer shorter than n and more elements than one dispatch covers, else 1e300.
+// 0 if vk_gelu accepts n elements in buffers of exactly n and the most elements one dispatch covers, and refuses
+// one element more than a buffer holds and one more than a dispatch covers, each alone; else 1e300.
 fn vk_gelu_refusals(ctx: VkContext, k: VkKernel) -> f64 needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
-    let b = vk_buffer(ctx,16,false)?
+    let most: u64 = 65535*256
+    let small = vk_buffer(ctx,16,false)?
+    let big = vk_buffer(ctx,4*(most+1),false)?
     vk_begin(ctx)?
-    let short = try vk_gelu(ctx,k,b,b,b,5)
-    let many = try vk_gelu(ctx,k,b,b,b,65535*256+1)
+    let good = Vec.new<Result<(), VkError>>()
+    let bad = Vec.new<Result<(), VkError>>()
+    good.push(try vk_gelu(ctx,k,small,small,small,4))
+    good.push(try vk_gelu(ctx,k,big,big,big,most))
+    bad.push(try vk_gelu(ctx,k,small,small,small,5))
+    bad.push(try vk_gelu(ctx,k,big,big,big,most+1))
     vk_submit(ctx)?
-    vk_drop(ctx,move b)
+    vk_drop(ctx,move small); vk_drop(ctx,move big)
+    vk_refused(good,bad)
+}
+
+// 0 if every call of good was accepted and every call of bad refused with VkError.Shape, else 1e300.
+priv fn vk_refused(good: [Result<(), VkError>], bad: [Result<(), VkError>]) -> f64 {
     let ok = true
-    for r in [short,many] {
+    for r in good {
+        match r {
+            .Ok(v) => {},
+            .Err(e) => { ok = false },
+        }
+    }
+    for r in bad {
         match r {
             .Ok(v) => { ok = false },
             .Err(e) => { if e != VkError.Shape { ok = false } },
@@ -375,25 +393,33 @@ fn vk_norm_check_one(ctx: VkContext, k: VkNormKernels, c: VkNormCase) -> (f64, f
     (fwd, back)
 }
 
-// 0 if vk_norm and vk_norm_back refuse more rows than one dispatch covers and a short buffer, else 1e300.
+// As vk_gelu_refusals for vk_norm and vk_norm_back: 65,535 rows and buffers of exactly 2 rows of 65,536 are
+// accepted, 65,536 rows and a row of 65,537 in them refused.
 fn vk_norm_refusals(ctx: VkContext, k: VkNormKernels) -> f64 needs { Vk, VkMem, std.Unsafe, std.sys.Stdio } fails { VkError } {
-    let b = vk_buffer(ctx,4*65536*2,false)?
+    let bytes: u64 = 4*2*65536
+    let bs = Vec.new<VkBuffer>()
+    for i in 0..7 { bs.push(vk_buffer(ctx,bytes,false)?) }
+    let x = bs[0]
+    let p = bs[1]
+    let y = bs[2]
+    let un = bs[3]
+    let iv = bs[4]
+    let dx = bs[5]
+    let dp = bs[6]
     vk_begin(ctx)?
-    let rs = Vec.new<Result<(), VkError>>()
-    rs.push(try vk_norm(ctx,k,b,b,0,0.00001,b,b,b,65536,1))
-    rs.push(try vk_norm(ctx,k,b,b,0,0.00001,b,b,b,2,65537))
-    rs.push(try vk_norm_back(ctx,k,b,b,0,b,b,b,b,65536,1))
-    rs.push(try vk_norm_back(ctx,k,b,b,0,b,b,b,b,2,65537))
+    let good = Vec.new<Result<(), VkError>>()
+    let bad = Vec.new<Result<(), VkError>>()
+    good.push(try vk_norm(ctx,k,x,p,0,0.00001,y,un,iv,65535,1))
+    good.push(try vk_norm(ctx,k,x,p,0,0.00001,y,un,iv,2,65536))
+    good.push(try vk_norm_back(ctx,k,x,p,0,un,iv,dx,dp,65535,1))
+    good.push(try vk_norm_back(ctx,k,x,p,0,un,iv,dx,dp,2,65536))
+    bad.push(try vk_norm(ctx,k,x,p,0,0.00001,y,un,iv,65536,1))
+    bad.push(try vk_norm(ctx,k,x,p,0,0.00001,y,un,iv,2,65537))
+    bad.push(try vk_norm_back(ctx,k,x,p,0,un,iv,dx,dp,65536,1))
+    bad.push(try vk_norm_back(ctx,k,x,p,0,un,iv,dx,dp,2,65537))
     vk_submit(ctx)?
-    vk_drop(ctx,move b)
-    let ok = true
-    for r in rs {
-        match r {
-            .Ok(v) => { ok = false },
-            .Err(e) => { if e != VkError.Shape { ok = false } },
-        }
-    }
-    if ok { 0.0 } else { 1.0e300 }
+    for b in move bs { vk_drop(ctx,move b) }
+    vk_refused(good,bad)
 }
 // Products per round of the timing: about 4e10 floating-point operations, at least 5 and at most 2,560.
 priv fn vk_reps(g: VkGemm) -> u64 {
@@ -506,7 +532,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, VkError } {
                 }
                 let refused = vk_gelu_refusals(ctx,gelu)?
                 if refused > 1.0 { failed = failed+1 }
-                std.sys.Stdio.write_out("check,gelu refusals,2,$refused,${if refused <= 1.0 { "pass" } else { "fail" }}\n")?
+                std.sys.Stdio.write_out("check,gelu refusals,4,$refused,${if refused <= 1.0 { "pass" } else { "fail" }}\n")?
                 vk_drop_kernel(ctx,move gelu)
                 let nk = vk_norm_kernels(ctx)?
                 let norms = vk_norm_cases()
@@ -520,7 +546,7 @@ pub fn main() fails { std.sys.IoError, std.Malformed, VkError } {
                 }
                 let nrefused = vk_norm_refusals(ctx,nk)?
                 if nrefused > 1.0 { failed = failed+1 }
-                std.sys.Stdio.write_out("check,norm refusals,4,$nrefused,${if nrefused <= 1.0 { "pass" } else { "fail" }}\n")?
+                std.sys.Stdio.write_out("check,norm refusals,8,$nrefused,${if nrefused <= 1.0 { "pass" } else { "fail" }}\n")?
                 vk_drop_norm(ctx,move nk)
                 std.sys.Stdio.write_out("checked ${cases.len()} products, ${more.len()+1} GELU cases and ${2*norms.len()+1} layer norm cases, $failed failed\n")?
                 if failed > 0 { vk_close(move ctx); fail std.Malformed { at: failed } }
