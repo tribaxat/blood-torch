@@ -1,0 +1,391 @@
+namespace bloodtorch
+
+// Tests of the frozen GPT-2 on the tape (gpt2_tape.blood), all on generated weights of a tiny model.
+// Bounds, fixed before the first comparison and not loosened: the logits and the loss match the frozen CPU
+// forward (GPT.forward with absolute_head 64) to the bounds of GptTape against the specialized trainer
+// (gpt_tape_tests.blood), logits 2e-5 and loss 1e-5. Gradients go through GradCheck with its defaults.
+const G2_LOGITS: f32 = 0.00002
+const G2_LOSS: f32 = 0.00001
+
+priv fn g2_config() -> GPT { GPT { layers: 2, width: 128, vocab: 300, absolute_head: 64 } }
+
+// Generated weights with varied gains, biases and positions, so that no entry is a constant or zero.
+priv fn g2_flat(g: GPT, seed: u64) -> Vec<f32> {
+    let p = Gpt2Tape.init_flat(g,seed)
+    for i in 0..p.len() { p[i] = p[i]+(((i*37)%11).to_f32()-5.0)*0.004 }
+    p
+}
+
+priv fn g2_ids(n: u64, vocab: u64, salt: u64) -> Vec<u64> {
+    let v = Vec.new<u64>()
+    for i in 0..n { v.push((i*i*7+i*13+salt*5+3)%vocab) }
+    v
+}
+
+priv fn g2_fill(shape: [u64], salt: u64, scale: f32) -> Tensor fails { TensorError } {
+    let t = Tensor.zeros(shape)?
+    let w = t.values_mut()
+    for i in 0..w.len() { w[i] = (((i*7+salt)%13).to_f32()*0.3-1.8)*scale }
+    t
+}
+
+priv fn g2_max_diff(a: [f32], b: [f32]) -> f32 {
+    assert a.len() == b.len()
+    let d: f32 = 0.0
+    for i in 0..a.len() { d = std.f32.max(d,std.f32.abs(a[i]-b[i])) }
+    d
+}
+
+priv fn g2_max_abs(a: [f32]) -> f32 {
+    let d: f32 = 0.0
+    for x in a { d = std.f32.max(d,std.f32.abs(x)) }
+    d
+}
+
+priv fn g2_logits(m: Gpt2Tape, ps: ParamSet, ids: [u64], time: u64, record: bool) -> Vec<f32> fails { TapeError } {
+    let t = GradTape.new(record)
+    let v = m.forward(mut t,ps,ids,time)?
+    t.value(ps,v).values().to_vec()
+}
+
+// The adapter entries of every layer: a [width, rank] and b [rank, 3*width], with both nonzero.
+priv fn g2_adapters(g: GPT, rank: u64, mut ps: ParamSet) fails { ParamError, TensorError } {
+    for i in 0..g.layers {
+        let _ = ps.register("h${i}.qkv.lora_a",g2_fill([g.width,rank],i*3+1,0.05)?)?
+        let _ = ps.register("h${i}.qkv.lora_b",g2_fill([rank,3*g.width],i*3+2,0.05)?)?
+    }
+}
+
+priv fn g2_new_error(g: GPT, flat: [f32]) -> Option<Gpt2TapeError> {
+    try { let _ = Gpt2Tape.new(g,flat)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn g2_positions_error(g: GPT, flat: [f32], wpe: [f32]) -> Option<Gpt2TapeError> {
+    try { let _ = Gpt2Tape.with_positions(g,flat,wpe)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn g2_forward_error(m: Gpt2Tape, ps: ParamSet, ids: [u64], time: u64) -> Option<TapeError> {
+    let t = GradTape.new(true)
+    let before = t.len()
+    let r: Option<TapeError> = try { let _ = m.forward(mut t,ps,ids,time)?; Option.None } catch { e => .Some(e) }
+    assert r == Option.None || t.len() == before
+    r
+}
+
+test "gpt2 tape logits and loss equal the frozen CPU forward, and a changed weight does not" {
+    let g = g2_config()
+    let flat = g2_flat(g,11)
+    let m = Gpt2Tape.new(g,flat)?
+    let ps = ParamSet.new()
+    for time in [40u64,128] {
+        let rows: u64 = if time == 128 { 1 } else { 3 }
+        let ids = g2_ids(rows*time,g.vocab,time)
+        let want = g.forward(flat,ids,time).logits
+        let got = g2_logits(m,ps,ids,time,true)?
+        assert got.len() == want.len()
+        assert g2_max_abs(want) > 0.01
+        assert g2_max_diff(got,want) <= G2_LOGITS
+        // The value-only tape computes the same bits as the recording one.
+        assert g2_max_diff(g2_logits(m,ps,ids,time,false)?,got) == 0.0
+        let targets = g2_ids(rows*time,g.vocab,time+1)
+        let t = GradTape.new(true)
+        let loss = t.value(ps,m.loss(mut t,ps,ids,targets,time)?).values()[0]
+        assert std.f32.abs(loss-objective(g,flat,ids,targets,time)) <= G2_LOSS
+    }
+    // The comparison can fail: one weight of a token's embedding row, which is also the head, moved by 0.05.
+    let ids = g2_ids(120,g.vocab,3)
+    let moved = flat.clone()
+    moved[ids[5]*g.width+3] = moved[ids[5]*g.width+3]+0.05
+    let other = g2_logits(Gpt2Tape.new(g,moved)?,ps,ids,40,true)?
+    assert g2_max_diff(other,g.forward(flat,ids,40).logits) > 10.0*G2_LOGITS
+}
+
+// The realistic fixture of criterion 1 of #141: init_flat as it is (GPT-2 scales, gains 1, biases 0) at the bound of imports, and the
+// same weights with nonzero biases (up to 0.02) and gains not all 1 (up to 0.05 away), so that both are exercised at GPT-2 scale.
+test "gpt2 tape holds the import bound on GPT-2-scale weights, also with nonzero biases and gains" {
+    let g = g2_config()
+    let plain = Gpt2Tape.init_flat(g,11)
+    let moved = plain.clone()
+    let w = g.width
+    let changed: u64 = 0
+    for i in 0..g.layers {
+        let b = g.block(i)
+        for j in 0..w {
+            moved[b.n1+j] = moved[b.n1+j]+(((j*7+i)%11).to_f32()-5.0)*0.01
+            moved[b.n1+w+j] = (((j*5+i)%9).to_f32()-4.0)*0.005
+            moved[b.n2+j] = moved[b.n2+j]-(((j*3+i)%11).to_f32()-5.0)*0.01
+            moved[b.n2+w+j] = (((j*2+i)%9).to_f32()-4.0)*0.005
+        }
+        for d in [b.qkv,b.out,b.up,b.down] {
+            for j in 0..d.outputs { moved[d.offset+d.inputs*d.outputs+j] = (((j*3+i)%9).to_f32()-4.0)*0.005 }
+        }
+    }
+    for j in 0..w { moved[g.start(g.layers)+j] = moved[g.start(g.layers)+j]+(((j*7)%11).to_f32()-5.0)*0.01 }
+    for j in 0..g.count() { if moved[j] != plain[j] { changed = changed+1 } }
+    assert changed > 0
+    let ps = ParamSet.new()
+    let ids = g2_ids(128,g.vocab,5)
+    let base = g2_logits(Gpt2Tape.new(g,plain)?,ps,ids,128,false)?
+    assert g2_max_diff(base,g.forward(plain,ids,128).logits) <= G2_LOGITS
+    let other = g2_logits(Gpt2Tape.new(g,moved)?,ps,ids,128,false)?
+    assert g2_max_diff(other,g.forward(moved,ids,128).logits) <= G2_LOGITS
+    // The biases and gains matter: the logits move by far more than the bound.
+    assert g2_max_diff(other,base) > 10.0*G2_LOGITS
+}
+
+test "gpt2 tape refuses other shapes, wrong lengths and bad inputs before recording anything" {
+    let g = g2_config()
+    let flat = g2_flat(g,12)
+    assert Gpt2Tape.config_error(g).is_empty()
+    assert g2_new_error(g,flat) == Option.None
+    for bad in [GPT { absolute_head: 0, ..g },GPT { absolute_head: 32, ..g },GPT { epsilon: 0.0001, ..g },GPT { memory: true, ..g },
+            GPT { width: 96, ..g },GPT { layers: 0, ..g },GPT { layers: 129, ..g },GPT { vocab: 256, ..g },GPT { vocab: 65537, ..g }] {
+        assert !Gpt2Tape.config_error(bad).is_empty()
+        assert g2_new_error(bad,flat) == Option.Some(Gpt2TapeError.Config)
+    }
+    // GPT-2 small is a valid shape, with its 50257 tokens, 12 layers and 768 channels.
+    assert Gpt2Tape.config_error(GPT { layers: 12, width: 768, vocab: 50257, absolute_head: 64 }).is_empty()
+    let short = flat.clone()
+    let _ = short.pop() ?? 0.0
+    assert g2_new_error(g,short) == Option.Some(Gpt2TapeError.Length { expected: g.count(), actual: g.count()-1 })
+    assert !(Gpt2TapeError.Config).message().is_empty()
+    let w = g.width
+    assert g2_positions_error(g,flat,zeros(0)) == Option.Some(Gpt2TapeError.Positions { values: 0 })
+    assert g2_positions_error(g,flat,flat[0..w+1]) == Option.Some(Gpt2TapeError.Positions { values: w+1 })
+    let long = zeros(1025*w)
+    assert g2_positions_error(g,flat,long) == Option.Some(Gpt2TapeError.Positions { values: 1025*w })
+    assert g2_positions_error(g,flat,long[0..1024*w]) == Option.None
+    let m = Gpt2Tape.new(g,flat)?
+    let ps = ParamSet.new()
+    assert m.positions() == 128
+    let ids = g2_ids(8,g.vocab,1)
+    assert g2_forward_error(m,ps,ids,4) == Option.None
+    // A time of 0, past the 128 positions, or ids that do not fill rows.
+    assert g2_forward_error(m,ps,ids,0) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 0, actual: 8 } })
+    assert g2_forward_error(m,ps,g2_ids(129,g.vocab,1),129) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 129, actual: 129 } })
+    assert g2_forward_error(m,ps,ids,3) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 3, actual: 8 } })
+    assert g2_forward_error(m,ps,[],4) == Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 4, actual: 0 } })
+    // An id of vocab or more is named, and the tape is as it was.
+    let bad = ids.clone()
+    bad[6] = g.vocab
+    assert g2_forward_error(m,ps,bad,4) == Option.Some(TapeError.BadIndex { at: 6, value: g.vocab })
+    // One adapter matrix without the other is refused.
+    let half = ParamSet.new()
+    let _ = half.register("h0.qkv.lora_a",g2_fill([w,2],1,0.05)?)?
+    assert g2_forward_error(m,half,ids,4) == Option.Some(TapeError.UnknownParam)
+    // An entry the graph never reads is refused: a mistyped name, a layer past the model, or an unrelated entry.
+    for name in ["h0.qkv.lora_c","h2.qkv.lora_a","h7.qkv.lora_a","wte"] {
+        let stray = ParamSet.new()
+        let _ = stray.register(name,g2_fill([w,2],1,0.05)?)?
+        assert g2_forward_error(m,stray,ids,4) == Option.Some(TapeError.UnknownParam)
+    }
+}
+
+test "gpt2 tape reads longer contexts only from a longer position table, and stays causal" {
+    let g = GPT { layers: 1, width: 64, vocab: 300, absolute_head: 64 }
+    let flat = g2_flat(g,13)
+    let w = g.width
+    // 1024 rows: the stored 128 followed by others.
+    let table = zeros(1024*w)
+    for i in 0..table.len() { table[i] = if i < 128*w { flat[g.memory_offset()+i] } else { (((i*5)%17).to_f32()-8.0)*0.01 } }
+    let long = Gpt2Tape.with_positions(g,flat,table)?
+    let short = Gpt2Tape.new(g,flat)?
+    let ps = ParamSet.new()
+    assert long.positions() == 1024 && short.positions() == 128
+    let ids = g2_ids(1024,g.vocab,2)
+    let a = g2_logits(long,ps,ids,1024,true)?
+    assert a.len() == 1024*g.vocab
+    for x in a { assert std.f32.is_finite(x) }
+    // The first 128 tokens see nothing after them: the same logits as a context of 128 on the same table.
+    let b = g2_logits(long,ps,ids[0..128],128,true)?
+    assert g2_max_diff(a[0..128*g.vocab],b) <= G2_LOGITS
+    assert g2_max_diff(g2_logits(short,ps,ids[0..128],128,true)?,b) == 0.0
+    assert !(g2_forward_error(short,ps,ids,1024) == Option.None)
+    // A change of position row 700 moves the logits at 700 and later, and no earlier one.
+    let moved = table.clone()
+    for j in 0..w { moved[700*w+j] = moved[700*w+j]+(j%7).to_f32()*0.1 }
+    let c = g2_logits(Gpt2Tape.with_positions(g,flat,moved)?,ps,ids,1024,true)?
+    assert g2_max_diff(c[0..700*g.vocab],a[0..700*g.vocab]) == 0.0
+    assert g2_max_diff(c[700*g.vocab..701*g.vocab],a[700*g.vocab..701*g.vocab]) > 0.001
+    // Gradients flow at the full context: the adapter of the one layer gets a finite, nonzero gradient.
+    let aps = ParamSet.new()
+    g2_adapters(g,2,mut aps)?
+    let t = GradTape.new(true)
+    let loss = long.loss(mut t,aps,ids,g2_ids(1024,g.vocab,3),1024)?
+    t.backward(mut aps,loss)?
+    for id in aps.ids() {
+        assert g2_max_abs(aps.grad(id).values()) > 0.0
+        for x in aps.grad(id).values() { assert std.f32.is_finite(x) }
+    }
+}
+
+priv fn g2_loss(m: Gpt2Tape, mut ps: ParamSet, grad: bool, ids: [u64], targets: [u64], time: u64, seed: f32) -> f32 fails { TapeError } {
+    let t = GradTape.new(grad)
+    let loss = m.loss(mut t,ps,ids,targets,time)?
+    let v = t.value(ps,loss).values()[0]
+    if grad {
+        let s = tape_zeros([])?
+        let sw = s.values_mut()
+        sw[0] = seed
+        t.backward_with(mut ps,loss,s)?
+    }
+    v
+}
+
+test "gpt2 adapter gradients through frozen blocks match finite differences, and a wrong gradient fails" {
+    let g = GPT { layers: 2, width: 64, vocab: 300, absolute_head: 64 }
+    let m = Gpt2Tape.new(g,g2_flat(g,14))?
+    let ps = ParamSet.new()
+    g2_adapters(g,1,mut ps)?
+    let ids = g2_ids(12,g.vocab,4)
+    let targets = g2_ids(12,g.vocab,5)
+    let r = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, grad: bool) -> f32 => g2_loss(m,mut p,grad,ids,targets,6,1.0) ?? std.f32.NAN })
+    assert r.ok() && r.checked == 2*(64+192)
+    // The check has power: a gradient scaled by 1.5 fails it.
+    let wrong = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, grad: bool) -> f32 => g2_loss(m,mut p,grad,ids,targets,6,1.5) ?? std.f32.NAN })
+    assert !wrong.ok()
+}
+
+priv fn g2_attn_run(mut ps: ParamSet, grad: bool) -> f32 fails { TapeError, TensorError } {
+    let t = GradTape.new(grad)
+    let x = t.param(ps,ParamId { at: 0 })?
+    let y = gpt2_attention(mut t,ps,x,2,3,2)?
+    let w = t.input(g2_fill([2,3,128],9,1.0)?)
+    let s = t.sum(ps,t.mul(ps,y,w)?,[0,1,2],false)?
+    let v = t.value(ps,s).values()[0]
+    if grad { t.backward(mut ps,s)? }
+    v
+}
+
+priv fn g2_gelu_run(mut ps: ParamSet, grad: bool) -> f32 fails { TapeError, TensorError } {
+    let t = GradTape.new(grad)
+    let x = t.param(ps,ParamId { at: 0 })?
+    let y = gpt2_gelu(mut t,ps,x)?
+    let w = t.input(g2_fill([3,4],2,1.0)?)
+    let s = t.sum(ps,t.mul(ps,y,w)?,[0,1],false)?
+    let v = t.value(ps,s).values()[0]
+    if grad { t.backward(mut ps,s)? }
+    v
+}
+
+test "gpt2 attention and GELU nodes pass GradCheck and the tanh GELU has hand values" {
+    let ps = ParamSet.new()
+    let _ = ps.add(g2_fill([2,3,384],3,0.4)?)?
+    let r = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, grad: bool) -> f32 => g2_attn_run(mut p,grad) ?? std.f32.NAN })
+    assert r.ok() && r.checked == 2304
+    let hs = ParamSet.new()
+    let _ = hs.add(g2_fill([3,4],4,1.0)?)?
+    let gr = (GradCheck {}).run(mut hs,{ (mut p: ParamSet, grad: bool) -> f32 => g2_gelu_run(mut p,grad) ?? std.f32.NAN })
+    assert gr.ok() && gr.checked == 12
+    // Values of 0.5*z*(1+tanh(sqrt(2/pi)*(z+0.044715*z^3))), and not those of the erf form at 3.
+    let xs = Tensor.zeros([5])?
+    let xv = xs.values_mut()
+    xv[0] = -1.0; xv[1] = 0.0; xv[2] = 0.5; xv[3] = 1.0; xv[4] = 3.0
+    let tp = ParamSet.new()
+    let t = GradTape.new(false)
+    let y = gpt2_gelu(mut t,tp,t.input(xs))?
+    let want: [f32; 5] = [-0.15880801,0.0,0.345714,0.84119199,2.9963626]
+    for i in 0..5 { assert std.f32.abs(t.value(tp,y).values()[i]-want[i]) <= 0.000001 }
+    let e = t.gelu(tp,t.input(g2_fill([5],0,1.0)?))?
+    assert std.f32.abs(t.value(tp,e).values()[0]-(-0.15880801)) > 0.0
+}
+
+test "gpt2 backbone gets no gradient and never changes, only the adapter trains" {
+    let g = g2_config()
+    let flat = g2_flat(g,15)
+    let m = Gpt2Tape.new(g,flat)?
+    let pristine = Gpt2Tape.new(g,flat)?
+    let ps = ParamSet.new()
+    g2_adapters(g,2,mut ps)?
+    assert ps.len() == 4
+    let ids = g2_ids(12,g.vocab,6)
+    let targets = g2_ids(12,g.vocab,7)
+    let t = GradTape.new(true)
+    let loss = m.loss(mut t,ps,ids,targets,6)?
+    let seed = tape_zeros([])?
+    let sw = seed.values_mut()
+    sw[0] = 1.0
+    // The parts of backward are those of the four adapter entries, one each, and nothing of the backbone.
+    let parts = t.backward_parts(ps,loss,seed)?
+    assert parts.len() == 4
+    for i in 0..4 { assert parts[i].slot < 4 }
+    gpt2_backward(t,mut ps,loss)?
+    for id in ps.ids() { assert g2_max_abs(ps.grad(id).values()) > 0.0 }
+    // An update moves the adapter and nothing of the model: the tensors are bit equal to a fresh copy.
+    let o = Optimizer.new(ps,.Adamw,.Constant { rate: 0.01 },0.05,.Some(1.0),0.95)?
+    let before = ps.value(ParamId { at: 1 }).values().to_vec()
+    let norm = gpt2_step(mut o,mut ps)?
+    assert norm > 0.0 && g2_max_diff(before,ps.value(ParamId { at: 1 }).values()) > 0.0
+    assert g2_max_diff(m.wte.values(),pristine.wte.values()) == 0.0 && g2_max_diff(m.wpe.values(),pristine.wpe.values()) == 0.0
+    assert g2_max_diff(m.lnf_g.values(),pristine.lnf_g.values()) == 0.0 && g2_max_diff(m.lnf_b.values(),pristine.lnf_b.values()) == 0.0
+    for i in 0..2 {
+        assert g2_max_diff(m.blocks[i].qkv_w.values(),pristine.blocks[i].qkv_w.values()) == 0.0
+        assert g2_max_diff(m.blocks[i].qkv_b.values(),pristine.blocks[i].qkv_b.values()) == 0.0
+        assert g2_max_diff(m.blocks[i].out_w.values(),pristine.blocks[i].out_w.values()) == 0.0
+        assert g2_max_diff(m.blocks[i].up_w.values(),pristine.blocks[i].up_w.values()) == 0.0
+        assert g2_max_diff(m.blocks[i].down_w.values(),pristine.blocks[i].down_w.values()) == 0.0
+        assert g2_max_diff(m.blocks[i].ln1_g.values(),pristine.blocks[i].ln1_g.values()) == 0.0
+    }
+}
+
+test "gpt2 frozen adapter entries keep value and moments and stay out of the clip norm" {
+    let g = g2_config()
+    let m = Gpt2Tape.new(g,g2_flat(g,16))?
+    let ps = ParamSet.new()
+    g2_adapters(g,2,mut ps)?
+    let ids = g2_ids(12,g.vocab,8)
+    let targets = g2_ids(12,g.vocab,9)
+    let _ = g2_loss(m,mut ps,true,ids,targets,6,1.0)?
+    let o = Optimizer.new(ps,.Adamw,.Constant { rate: 0.01 },0.05,.Some(0.01),0.95)?
+    let frozen = ParamId { at: 3 }
+    o.freeze(frozen,true)?
+    // The norm counts the three open entries only: the frozen gradient is nonzero, so leaving it out is visible.
+    let open: f64 = 0.0
+    let all: f64 = 0.0
+    for i in 0..4 {
+        for x in ps.grad(ParamId { at: i }).values() {
+            all = all+x.to_f64()*x.to_f64()
+            if i != 3 { open = open+x.to_f64()*x.to_f64() }
+        }
+    }
+    assert all > open && g2_max_abs(ps.grad(frozen).values()) > 0.0
+    let values = ps.value(frozen).values().to_vec()
+    let open_before = ps.value(ParamId { at: 0 }).values().to_vec()
+    let norm = gpt2_step(mut o,mut ps)?
+    assert std.f32.abs(norm-std.f64.sqrt(open).to_f32()) <= 0.00001*norm
+    assert std.f32.abs(norm-std.f64.sqrt(all).to_f32()) > 0.00001*norm
+    // The clip is active (norm above 0.01), the frozen value and moments are untouched, the open ones moved.
+    assert norm > 0.01
+    assert g2_max_diff(values,ps.value(frozen).values()) == 0.0
+    assert g2_max_abs(o.states[3].first) == 0.0 && g2_max_abs(o.states[3].second) == 0.0 && o.states[3].step == 0
+    assert g2_max_abs(o.states[2].first) > 0.0 && o.states[2].step == 1
+    assert g2_max_diff(open_before,ps.value(ParamId { at: 0 }).values()) > 0.0
+}
+
+test "gpt2 refuses a model with nothing to train, and trains once an entry is open" {
+    let g = g2_config()
+    let m = Gpt2Tape.new(g,g2_flat(g,17))?
+    let ids = g2_ids(12,g.vocab,1)
+    let targets = g2_ids(12,g.vocab,2)
+    // No entry in the set: backward is refused with a message that says what to do, and the set is untouched.
+    let empty = ParamSet.new()
+    let t = GradTape.new(true)
+    let loss = m.loss(mut t,empty,ids,targets,6)?
+    let refusal: Option<Gpt2TapeError> = try { gpt2_backward(t,mut empty,loss)?; Option.None } catch { e => .Some(e) }
+    assert refusal == Option.Some(Gpt2TapeError.NoTrainable)
+    assert (Gpt2TapeError.NoTrainable).message().starts_with("no trainable parameter")
+    // Every entry frozen: the update is refused and changes no value, moment or counter.
+    let ps = ParamSet.new()
+    g2_adapters(g,2,mut ps)?
+    let _ = g2_loss(m,mut ps,true,ids,targets,6,1.0)?
+    let o = Optimizer.new(ps,.Adamw,.Constant { rate: 0.01 },0.05,.None,0.95)?
+    for id in ps.ids() { o.freeze(id,true)? }
+    let kept = ps.value(ParamId { at: 0 }).values().to_vec()
+    let stuck: Option<Gpt2TapeError> = try { let _ = gpt2_step(mut o,mut ps)?; Option.None } catch { e => .Some(e) }
+    assert stuck == Option.Some(Gpt2TapeError.NoTrainable)
+    assert o.steps == 0 && g2_max_diff(kept,ps.value(ParamId { at: 0 }).values()) == 0.0
+    // The control: one open entry updates.
+    o.freeze(ParamId { at: 0 },false)?
+    let _ = gpt2_step(mut o,mut ps)?
+    assert o.steps == 1 && g2_max_diff(kept,ps.value(ParamId { at: 0 }).values()) > 0.0
+}

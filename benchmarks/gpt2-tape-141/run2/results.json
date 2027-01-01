@@ -1,0 +1,37 @@
+{
+  "meta": {
+    "revision": "e5bb857777756039169aa55d2eeae94b0fbcd1b0",
+    "dirty": false,
+    "started_utc": "2027-01-01T01:53:52.1989600Z",
+    "blood": "blood 0.0.25 (#02fef4fd, store vintage #e480e909)",
+    "shape": "12x768x50257",
+    "program_sha256": "71C29F3A96F999791287FDB47FF78C31349262332487881E5859B05E23CCAFDC",
+    "model_sha256": "1D9627A8D7B92561013653D760D124035280ECAB79C172EA28E1B0BEC118A544",
+    "bounds": "up to 128 positions: loss 1e-5 absolute, logits 2e-5 absolute (as the unit tests); stress case: the bound B of the derivation at the top of the script, against float64",
+    "stress_bound": 0.0003073648564444013,
+    "finished_utc": "2027-01-01T01:55:36.1398367Z"
+  },
+  "output": [
+    "model,12,768,50257,123751680,24",
+    "control,biases_nonzero,87723",
+    "control,gains_not_one,17455",
+    "control,logits_shift,2.1789007",
+    "control,logits_max_diff,5.722046e-6",
+    "control,loss_diff,0.0",
+    "check,128,logits_max_diff,6.67572e-6",
+    "check,128,logits_max_abs,2.8130043",
+    "check,128,logits_mean_diff,8.851890992892614e-7",
+    "check,128,loss_diff,0.0",
+    "result,128,10.98533,0.18038911651199538,24,0,15.5575949,2682032128",
+    "result,1024,10.971029,0.04572270259130243,24,0,38.7942992,3992776704"
+  ],
+  "stress": [
+    "model,12,768,50257,123751680,24",
+    "stress,stream_max,536.8680126995874",
+    "stress,sigma_min,102.0190088257083",
+    "stress,wte_norm_max,0.7222135914302629",
+    "stress,tape_vs_f64,5.8716248076073896e-5",
+    "stress,frozen_vs_f64,8.80887195582325e-5",
+    "stress,tape_vs_frozen,0.00013184547"
+  ]
+}
