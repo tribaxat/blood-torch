@@ -68,12 +68,14 @@ function Test-Restart([string]$Name) {
     $other = Invoke-Session @($mismatch,$bad,$step)
     if ($other[1].error -ne 'snapshot_shape' -or $other[2].step -ne 1) { throw 'Depth refusal failed' }
     $before = (Get-FileHash $a.path).Hash
-    Invoke-Session @($open,$a) -Reject
+    $kept = Invoke-Session @($open,$a,$step)
+    if ($kept[1].error -ne 'path_exists' -or $kept[2].step -ne 1) { throw 'Existing file refusal failed' }
     if ($before -ne (Get-FileHash $a.path).Hash) { throw 'Existing file damaged' }
     $tiny = $open.Clone()
     $tiny.snapshot_budget_bytes = 20
     $a.path = "$dir/$Name-denied.btr"
-    Invoke-Session @($tiny,$a) -Reject
+    $kept = Invoke-Session @($tiny,$a,$step)
+    if ($kept[1].error -ne 'snapshot_budget' -or $kept[2].step -ne 1) { throw 'Budget refusal failed' }
     if (Test-Path $a.path) { throw 'Budget refusal left an output' }
 }
 Test-Restart cpu

@@ -4,7 +4,7 @@ namespace bloodtorch
 // and the host checkpoint. Download only at a control or scoring boundary.
 struct GpuTrainer {
     profile: bool = false, elapsed_ms: f32 = 0.0,
-    precision: Precision = Precision {}, products: u64 = 0, executed: u64 = 0, skipped: bool = false,
+    precision: Precision = Precision {}, products: u64 = 0, executed: u64 = 0, skipped: bool = false, recompute: bool = false, workspace: u64 = 0,
     d: Device, buffers: Buffers, g: GPT, context: u64, targets: u64, step: u64, accumulating: bool = false }
 
 fn GpuTrainer.open(g: GPT, p: [f32], opt: AdamW, context: u64) -> GpuTrainer
@@ -24,16 +24,27 @@ fn GpuTrainer.open_mode(g: GPT, p: [f32], opt: AdamW, rows: u64, context: u64, a
 
 fn GpuTrainer.open_precision(g: GPT, p: [f32], opt: AdamW, rows: u64, context: u64, accumulating: bool, precision: Precision) -> GpuTrainer
     needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    GpuTrainer.open_recompute(g,p,opt,rows,context,accumulating,precision,false)?
+}
+
+// Recompute keeps only each layer input and replays the layer forward before its backward.
+fn GpuTrainer.open_recompute(g: GPT, p: [f32], opt: AdamW, rows: u64, context: u64, accumulating: bool, precision: Precision, recompute: bool) -> GpuTrainer
+    needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
     if !precision.valid() || !g.batch_error(rows,context,true).is_empty() { fail std.Malformed { at: rows } }
     let count = g.count()
     if p.len() != count || opt.first.len() != count || opt.second.len() != count {
         fail std.Malformed { at: 0 }
     }
     let _ = device_name()?
-    let plan = Plan { precision, accumulating, targets: rows*context, commands: Vec.new<Command>() }
+    let plan = Plan { precision, accumulating, recompute, targets: rows*context, commands: Vec.new<Command>() }
     let buffers = training_graph_at(mut plan,g,context)
+    let refusal = plan.gradient_error()
+    if !refusal.is_empty() {
+        std.sys.Stdio.eprintln(refusal)
+        fail std.Malformed { at: 0 }
+    }
     let d = prepare(plan)?
-    let trainer = GpuTrainer { precision, products: plan.products, d, buffers, g, context, accumulating, targets: rows*context, step: opt.step }
+    let trainer = GpuTrainer { precision, products: plan.products, recompute, workspace: 4*plan.slots, d, buffers, g, context, accumulating, targets: rows*context, step: opt.step }
     d.put(buffers.table,rotation_table(context))?
     trainer.restore(p,opt)?
     trainer
@@ -63,7 +74,7 @@ fn GpuTrainer.check_product_status(mut s: GpuTrainer, loss: f32) needs { Cuda, s
     if !s.precision.mixed() { return }
     let status = zeros(3)
     s.d.get(s.buffers.norm,mut status)?
-    if status[1] != s.products.to_f32() || s.products != 12*s.g.layers {
+    if status[1] != s.products.to_f32() || s.products != (if s.recompute { 16 } else { 12 })*s.g.layers {
         std.sys.Stdio.eprintln("Unexpected Tensor Core completion count")
         fail std.Malformed { at: s.step }
     }

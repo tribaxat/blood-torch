@@ -38,6 +38,10 @@ jobs:
         run: |
           ./runtime/build.ps1
           ./verify/resume.ps1
+      - name: Check cached CPU decoding against uncached logits
+        run: ./verify/decode_cpu.ps1
+      - name: Check the opening reply fields and limits of the CPU worker
+        run: ./verify/worker_handshake.ps1
       - name: Check CLI and worker configuration
         run: ./verify/config.ps1
       - name: Check legacy snapshots and versioned restart
@@ -54,12 +58,16 @@ jobs:
         run: ./verify/attention.ps1
       - name: Compare full and accumulated optimizer updates
         run: ./verify/accumulation.ps1
+      - name: Check in-place accumulation plan
+        run: ./verify/accumulate_in_place.ps1
       - name: Replay a bounded UTF-8 stream
         run: ./verify/stream.ps1
       - name: Check the scale runner on a small CPU fixture
         run: ./verify/ladder.ps1
       - name: Validate archived baseline and reject broken evidence
         run: ./verify/test-baseline.ps1
+      - name: Check paired image and text inputs from an outside package
+        run: ./verify/vision_inputs.ps1
       - name: Rebuild CLI and worker from the tracked source archive
         run: ./verify/candidate.ps1
       - name: Exercise the pushed revision outside the workspace

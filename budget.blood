@@ -27,12 +27,24 @@ struct MemoryPlan {
     host_teacher: u64, rows: u64, context: u64, groups: u64, cuda_supported: bool
 }
 
+// The CUDA graph sums micro-gradients in the gradient buffer itself, so only the wider packet adds to the device plan.
 fn MemoryPlan.accumulating(m: MemoryPlan) -> MemoryPlan {
     let n = m.rows*m.context
     let extra = aligned_bytes(3*n+7)-aligned_bytes(2*n+5)
-    MemoryPlan { gradient: 2*m.gradient, cpu_gradients: m.cpu_gradients+m.parameters,
+    MemoryPlan { cpu_gradients: m.cpu_gradients+m.parameters,
         cpu_peak: m.cpu_peak+m.parameters+4*n, host_staging: m.host_staging+4*(n+2),
-        scratch: m.scratch+extra+aligned_bytes(m.parameters/4)-m.parameters, ..m }
+        scratch: m.scratch+extra, ..m }
+}
+
+// Stores one input per layer and rebuilds the rest of a layer in shared buffers before its backward.
+// That is 4 + layers + 39 hidden-width buffers: 23 forward and 16 backward are shared by all layers.
+// Square attention also shares its probability and derivative matrices.
+fn MemoryPlan.recomputing(m: MemoryPlan, g: GPT, tiled: bool) -> MemoryPlan {
+    let l = g.layers
+    let x = aligned_bytes(m.rows*m.context*g.width)
+    let scores = aligned_bytes(m.rows*m.context*(g.width/32)*m.context)
+    MemoryPlan { activations: m.activations+(43+l)*x-(4+40*l)*x,
+        attention: if tiled { m.attention } else { m.attention-2*(l-1)*scores }, ..m }
 }
 
 fn MemoryPlan.workspace(m: MemoryPlan) -> u64 {
@@ -68,7 +80,7 @@ fn memory_plan(g: GPT, rows: u64, context: u64, workers: u64, teacher: bool) -> 
 }
 
 fn attention_plan(g: GPT, rows: u64, context: u64, workers: u64, teacher: bool, tiled: bool) -> MemoryPlan fails { std.Malformed } {
-    if !g.planning_error().is_empty() || rows == 0 || rows > 65536 || context == 0 || context > 4096 ||
+    if !g.planning_error().is_empty() || rows == 0 || rows > 65536 || context == 0 || context > MAX_CONTEXT ||
         workers == 0 || workers > 8 || rows > 65536/context { fail std.Malformed { at: 0 } }
     let n = rows*context
     let w = g.width

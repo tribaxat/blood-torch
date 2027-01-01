@@ -168,6 +168,84 @@ priv fn precision_trial(size: str, dtype: str, path: str)
     std.sys.Stdio.write_out("free_before=$before free_prepared=$prepared free_first=$first free_last=$last\n")?
 }
 
+// Plain and recompute graphs take the same batches. Compare gradients, the update and the next loss, then
+// check the recompute graph against the CPU reference. The recompute plan is asserted equal to its allocation.
+priv fn recompute_trial(size: str, rows_text: str, context_text: str)
+    needs { Cuda, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let g = model(size)?
+    let rows = std.num.parse_u64(rows_text) ?? 0
+    let context = std.num.parse_u64(context_text) ?? 0
+    let problem = g.batch_error(rows,context,true)
+    if !problem.is_empty() {
+        std.sys.Stdio.eprintln(problem)
+        fail std.Malformed { at: 1 }
+    }
+    let seen = Map.new<str,bool>()
+    let train = corpus(mut seen,51037,2048)
+    let p = g.init(42)
+    let opt = AdamW.new(g.count())
+    let rng = Random { state: 42 }
+    let first = batch_at(train,mut rng,rows,context)
+    let second = batch_at(train,mut rng,rows,context)
+    let name = device_name()?
+    let plain = GpuTrainer.open_recompute(g,p,opt,rows,context,false,Precision {},false)?
+    let kept = GpuTrainer.open_recompute(g,p,opt,rows,context,false,Precision {},true)?
+    let m = memory_plan(g,rows,context,1,false)?
+    let r = m.recomputing(g,tiled_attention(context))
+    std.sys.Stdio.write_out("device=$name size=$size rows=$rows context=$context plain_workspace=${plain.workspace} recompute_workspace=${kept.workspace} plain_activations=${m.activations} recompute_activations=${r.activations}\n")?
+    if plain.workspace != m.workspace() || kept.workspace != r.workspace() { fail std.Malformed { at: 2 } }
+    let losses = zeros(rows)
+    let a = plain.update(first,0.003,0.05,false,mut losses)?
+    let b = kept.update(first,0.003,0.05,false,mut losses)?
+    let grad_a = zeros(g.count())
+    let grad_b = zeros(g.count())
+    plain.d.get(plain.buffers.grad,mut grad_a)?
+    kept.d.get(kept.buffers.grad,mut grad_b)?
+    let weights_a = zeros(g.count())
+    let weights_b = zeros(g.count())
+    plain.d.get(0,mut weights_a)?
+    kept.d.get(0,mut weights_b)?
+    let grad_diff = max_diff(grad_a,grad_b)
+    let weight_diff = max_diff(weights_a,weights_b)
+    verify_step(kept.d,kept.buffers,g,p,first,b,context)?
+    let next_a = plain.update(second,0.003,0.05,false,mut losses)?
+    let next_b = kept.update(second,0.003,0.05,false,mut losses)?
+    std.sys.Stdio.write_out("loss=$a recompute_loss=$b max_grad_diff=$grad_diff max_weight_diff=$weight_diff next_loss=$next_a recompute_next_loss=$next_b\n")?
+    plain.close()?
+    kept.close()?
+    if !(std.f32.abs(a-b) < 0.0001 && grad_diff < 0.00005 && weight_diff < 0.0005 && std.f32.abs(next_a-next_b) < 0.0001) {
+        fail std.Malformed { at: 3 }
+    }
+}
+
+// Plan only, no device. With a path it also writes the PTX of the plain FP32 graph.
+// Accumulation must add exactly the wider packet to the plain graph (the builder
+// also asserts that the plan equals the allocation) and every backward product
+// must add to the gradient. The overwriting mutation has to be refused with its
+// reason, a correct graph must not be.
+priv fn accumulate_plan(size: str, ptx: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let g = model(size)?
+    for dtype in ["fp32","bf16","fp16"] {
+        let precision = Precision { fp16: dtype == "fp16", bf16: dtype == "bf16", scale: if dtype == "fp16" { 128 } else { 1 } }
+        let plain = Plan { precision, targets: 512, commands: Vec.new<Command>() }
+        let _ = training_graph_at(mut plain,g,128)
+        if dtype == "fp32" && !ptx.is_empty() { std.sys.Fs.write(ptx,std.bytes.of_str(plain.code()))? }
+        let added = Plan { precision, accumulating: true, targets: 512, commands: Vec.new<Command>() }
+        let _ = training_graph_at(mut added,g,128)
+        let broken = Plan { precision, accumulating: true, overwrite_gradients: true, targets: 512, commands: Vec.new<Command>() }
+        let _ = training_graph_at(mut broken,g,128)
+        let planned = memory_plan(g,4,128,1,false)?
+        let delta = 4*added.slots-4*plain.slots
+        let gradient = planned.accumulating().gradient
+        let refusal = broken.gradient_error()
+        std.sys.Stdio.write_out("dtype=$dtype plain_bytes=${4*plain.slots} accumulating_bytes=${4*added.slots} extra_bytes=$delta plan_gradient=$gradient unchanged_gradient=${planned.gradient} overwrites=${added.overwrites} refusal=$refusal\n")?
+        if delta != planned.accumulating().workspace()-planned.workspace() || gradient != planned.gradient ||
+            !added.gradient_error().is_empty() || !plain.gradient_error().is_empty() || broken.overwrites == 0 || refusal.is_empty() {
+            fail std.Malformed { at: 0 }
+        }
+    }
+}
+
 fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
     if args.len() == 1 && args[0] == "check-underflow" {
         let _ = device_name()?
@@ -178,9 +256,20 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
         if raw != 0.0 || scaled != 0.00000011920928955078125 || brain != scaled { fail std.Malformed { at: 0 } }
         return
     }
+    if (args.len() == 2 || args.len() == 3) && args[0] == "accumulate-plan" {
+        return accumulate_plan(args[1],if args.len() == 3 { args[2].clone() } else { "" })?
+    }
     if args.len() == 4 && args[0] == "precision" { return precision_trial(args[1],args[2],args[3])? }
+    if args.len() == 4 && args[0] == "check-recompute" { return recompute_trial(args[1],args[2],args[3])? }
+    if args.len() == 3 && args[0] == "workspace" {
+        let gib = std.num.parse_u64(args[1]) ?? 0
+        let count = std.num.parse_u64(args[2]) ?? 0
+        if gib == 0 || gib > 22 || count == 0 || count > 1342177280 { fail std.Malformed { at: 1 } }
+        workspace_trial(gib,count)?
+        return
+    }
     if args.len() < 2 {
-        std.sys.Stdio.write_out("bloodtorch-gpu check SIZE [VOCAB CONTEXT] | check-batch SIZE ROWS CONTEXT [MEMORY_VOCAB] | check-underflow | precision SIZE fp32|bf16|fp16 NEW.bin | attention SIZE ROWS CONTEXT square|tiled [NEW.bin] | train SIZE STEPS NEW.bt [SEED] | bench SIZE NEW.bt NEW.bin\n")?
+        std.sys.Stdio.write_out("bloodtorch-gpu check SIZE [VOCAB CONTEXT] | check-batch SIZE ROWS CONTEXT [MEMORY_VOCAB] | check-recompute SIZE ROWS CONTEXT | check-underflow | workspace GIB COUNT | accumulate-plan SIZE [PLAIN.ptx] | precision SIZE fp32|bf16|fp16 NEW.bin | attention SIZE ROWS CONTEXT square|tiled [NEW.bin] | train SIZE STEPS NEW.bt [SEED] | bench SIZE NEW.bt NEW.bin\n")?
         return
     }
     let profile = args[0] == "attention" && (args.len() == 5 || args.len() == 6) && (args[4] == "square" || args[4] == "tiled")

@@ -9,6 +9,7 @@ Toolchain and layout checked against `1fa3927` on 29 December 2026. See the [roo
 | Root `*.blood` | CPU library, tensors, tape, model, optimizers, tokenizer and checkpoints. Tests are in `checks.blood`, `stories.blood` and `*_tests.blood`. | Package `bloodtorch` |
 | [cli](../cli/main.blood) | Command-line trainer | Package `btcli`, imports the root package |
 | [gpu](../gpu/main.blood) | CUDA graph, PTX generation, cuBLAS bindings and standalone trainer | Built from staged copies in `runs/gpu-build` |
+| [Backend contract](backend.md) | `backend_contract.blood` (CPU adapter, shared types) and `gpu/backend_cuda.blood` (CUDA adapter): device request, capabilities, dispatch counts, memory accounting | Root module in the library. The CUDA adapter is in the CUDA build only |
 | [vulkan](vulkan.md) | Vulkan binding, SPIR-V generator, matrix product, GELU, layer norm and one training update with their check. Not used by the trainer or workers yet. | Built from staged copies in `runs/vulkan-build`, with the root model as reference |
 | [runtime](../runtime/README.md) | JSON-lines training workers for CPU and CUDA | Built from staged copies in `runs/worker-cpu` and `runs/worker-cuda` |
 | [examples/one-step](../examples/one-step/main.blood) | Smallest library consumer | Built and run by `build.ps1` |
@@ -34,7 +35,7 @@ validates the committed bytes and names a file with invalid encoding.
 - Windows x64, PowerShell 7.4 or later for most of `verify/`, Visual Studio 2022 C++ tools and a Windows SDK.
 - Blood 0.0.25 and LLVM-MinGW 20261215, pinned by SHA-256 in [bootstrap.ps1](../bootstrap.ps1) and installed into the ignored `.tools/`. The [Vulkan check on macOS](vulkan.md#macos) has its own setup.
 - CUDA 13 with cuBLAS for GPU work, found through `BLOODTORCH_CUDA` or `.tools/cu13`. See the [GPU setup](../GPU.md#gpu-setup).
-- The package version is 0.6.2 in `package.blood` and `gpu/package.blood`, checked by `verify/candidate.ps1`, and in `vulkan/package.blood`. See the [v0.6.2 release notes](release-0.6.2.md).
+- The package version is 0.6.2 in `package.blood` and `gpu/package.blood`, checked by `verify/candidate.ps1`, in `vulkan/package.blood` and as `WORKER_VERSION` in `runtime/worker.blood` (checked by `verify/worker_handshake.ps1`). See the [v0.6.2 release notes](release-0.6.2.md).
 
 ## Commands
 
@@ -76,6 +77,7 @@ No single local command matches CI. `build.ps1` covers its library step. Select 
 | Worker requests and replies | [Worker guide](../runtime/README.md#session-protocol) and [worker.blood](../runtime/worker.blood) |
 | Correctness thresholds against the CPU reference | [Baseline](baseline.md#what-must-match) |
 | Library API | [Library guide](library.md) |
+| Paired image and text inputs, preprocessing version 1 | [Paired inputs](paired-inputs.md) |
 
 ## Boundaries
 

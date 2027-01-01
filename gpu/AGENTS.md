@@ -13,9 +13,10 @@ pwsh -NoProfile -File gpu/run.ps1 check medium
 pwsh -NoProfile -File gpu/run.ps1 check large
 pwsh -NoProfile -File gpu/run.ps1 check small 768 256
 pwsh -NoProfile -File gpu/run.ps1 check small 1024 512
+pwsh -NoProfile -File gpu/run.ps1 accumulate-plan small
 ```
 
-The last two cover learned memory. Use `check-batch 8x320 4 128` for a custom shape, row count and context. `gpu/build.ps1 -CheckOnly` type-checks without linking.
+The last two cover learned memory. `workspace 20 1280000000` loads one 20 GiB module, replays it once and compares the gradient norm with FP64, see [large workspace](../docs/large-workspace.md). Run it through [verify/large_workspace.ps1](../verify/large_workspace.ps1). `accumulate-plan` builds the accumulating graphs without a device and checks their plan, their added bytes and the refusal of an overwriting backward product ([accumulation](../docs/accumulation.md)). Use `check-batch 8x320 4 128` for a custom shape, row count and context. `check-recompute 4x128 16 128` compares the recompute graph with the default one and the CPU, see [recompute](../docs/memory.md#recompute). After a change to a graph builder without recompute, confirm `check small` still reports the same `workspace_bytes` and `generated_kernels`. `gpu/build.ps1 -CheckOnly` type-checks without linking.
 
 ## Rules
 
@@ -28,4 +29,5 @@ The last two cover learned memory. Use `check-batch 8x320 4 128` for a custom sh
 - If you change an allocation, check that the [memory plan](../docs/memory.md) still matches it.
 - For [CUDA tensors](../docs/cuda-tensors.md), run `pwsh -NoProfile -File verify/cuda-tensors.ps1` alone. Check the case count, failures and live bytes at close. The trainer checks exercise a different path.
 - Keep device limits, error timing, CPU parity and cache ownership documented with the change. Preserve exact comparisons wherever the test requires them.
+- `backend_cuda.blood` is the CUDA adapter of the [backend contract](../docs/backend.md). Keep its method names, errors and counters equal to `CpuBackend`. A refusal must leave live bytes and counters unchanged. Check with `verify/backend.ps1 -Gpu` alone on the GPU.
 - Do not run checks while another training or benchmark job uses the GPU.

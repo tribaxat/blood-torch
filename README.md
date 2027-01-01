@@ -32,7 +32,7 @@ pwsh -NoProfile -File gpu/run.ps1 train small 1000 stories.bt 42
 .\bloodtorch.exe score stories.bt
 ```
 
-The CPU scorer reads either backend's checkpoint. CUDA reductions can round differently across runs. See [precision](docs/precision.md) and [memory planning](docs/memory.md).
+The CPU scorer reads either backend's checkpoint. CUDA reductions can round differently across runs. See [precision](docs/precision.md) and [memory planning](docs/memory.md). The CUDA worker also accepts `"recompute":true`, which keeps only each layer input and replays the layer before its backward, so a 24-layer 512-wide model plans 14 times fewer activation bytes. See [recompute](docs/memory.md#recompute). Models above 150M parameters are still refused, so the 24 × 2048 case of [#131](https://github.com/tribaxat/blood-torch/issues/131) waits for the planner limit of [#133](https://github.com/tribaxat/blood-torch/issues/133). A single 20 GiB device workspace loads, is captured and replays on the RTX 3090, but no model that large trains yet ([record](benchmarks/large-workspace/README.md)).
 
 </details>
 
@@ -48,9 +48,11 @@ A [Vulkan backend](docs/vulkan.md) is in progress. So far it has the matrix prod
 | I want to… | Start here |
 | --- | --- |
 | Train on my own text and resume later | [JSON-lines worker](runtime/README.md) · [Streaming](docs/stream.md) · [Snapshots](docs/snapshots.md) |
+| Ship a worker and know its licences and notices | [Worker notices](docs/worker-notices.md) |
 | Use BloodTorch in a Blood package | [Install with the Scheduler grant](docs/library.md#install-from-github) · [One update](examples/one-step/main.blood) |
 | Build a model from layers | [Classifier](docs/classifier.md) · [GPT](docs/composable-gpt.md) · [Frozen GPT-2 for adapters](docs/gpt2-tape.md) · [Custom layer](docs/extending.md) |
-| Choose a backend or model size | [Supported operations](docs/compatibility.md) · [CUDA tensors](docs/cuda-tensors.md) · [Model shapes](docs/configuration.md#model-shapes) |
+| Choose a backend or model size | [Supported operations](docs/compatibility.md) · [CUDA tensors](docs/cuda-tensors.md) · [Backend contract and device choice](docs/backend.md) · [Model shapes](docs/configuration.md#model-shapes) |
+| Pair pictures with text for a host that trains on both | [Paired inputs](docs/paired-inputs.md) (input type and fixture only, no model reads it yet) |
 
 The dedicated GPT trainer can split a CPU batch across eight task groups. It merges gradients in a fixed order. To reproduce the next CPU update exactly, keep the data, worker count and optimizer settings the same. The composed GPT uses a single CPU thread unless the caller splits the batch with [`GptTape.parallel_backward`](docs/composable-gpt.md#threads). Then the group count is part of the recipe as well.
 
@@ -506,4 +508,4 @@ The [protocol](docs/pytorch-comparison.md#version-3) specifies the inputs, toler
 
 Blood is pre-alpha. Use the pinned compiler and check the [supported combinations](docs/compatibility.md) before starting a long run. For a bug report, include your command, hardware, expected result and actual output in a [GitHub issue](https://github.com/tribaxat/blood-torch/issues). See [Contributing](CONTRIBUTING.md) to run the checks locally.
 
-[MIT license](LICENSE) · Maintained by [tribaxat](https://github.com/tribaxat)
+[MIT license](LICENSE) (licences of the shipped workers: [record](docs/worker-notices.md)) · Maintained by [tribaxat](https://github.com/tribaxat)

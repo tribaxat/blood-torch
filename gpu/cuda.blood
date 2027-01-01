@@ -9,6 +9,7 @@ extern service Cuda {
     fn drop_event(event: u64) -> i32 = "cuEventDestroy_v2"
     fn device_alloc(@ptr mut dst: [u64], bytes: u64) -> i32 = "cuMemAlloc_v2"
     fn device_free(ptr: u64) -> i32 = "cuMemFree_v2"
+    fn driver(@ptr mut value: [i32]) -> i32 = "cuDriverGetVersion"
     fn init(flags: u32) -> i32 = "cuInit"
     fn name(@ptr mut dst: [u8], size: i32, device: i32) -> i32 = "cuDeviceGetName"
     fn available(@ptr mut free: [u64], @ptr mut total: [u64]) -> i32 = "cuMemGetInfo_v2"
@@ -63,4 +64,12 @@ fn device_name() -> str needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
         end = i+1
     }
     std.text.from_utf8_slice(buf[0..end])?
+}
+
+// Free and total bytes of the current context's device, as the driver reports them now.
+fn device_memory() -> (u64,u64) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    let free = Vec.filled<u64>(1,0)
+    let total = Vec.filled<u64>(1,0)
+    check(Cuda.available(mut free,mut total),"device memory")?
+    (free[0],total[0])
 }

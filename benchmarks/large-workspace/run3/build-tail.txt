@@ -1,0 +1,10 @@
+ok: check
+ok listed=0 picked=248 executed=248 passed=248 failed=0 skipped=0 refused=0
+ok: built btcli.main -> bloodtorch.exe
+ok: built demo.main -> runs/one-step.exe
+loss 5.5805836 -> 5.4109955, gradient norm 12.060671
+ok: built tensor_demo.main -> runs/tensor.exe
+owner 9.0, alias 9.0, copy 5.0
+oversized: TensorError.Oversized
+dtype: TensorError.UnsupportedDType { dtype: DType.F16 }
+device: TensorError.UnavailableDevice { device: TensorDevice.Cuda { index: 0 } }
