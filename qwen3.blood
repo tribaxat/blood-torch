@@ -413,8 +413,9 @@ fn Qwen3Config.identity(c: Qwen3Config, weights: [Vec<f32>], ids: [u64]) -> Vec<
     b.push_str("BTQ3")
     let sizes: [u64] = [c.vocab,c.hidden,c.intermediate,c.layers,c.heads,c.kv_heads,c.head_dim,c.context,c.bos,c.eos,c.dtype.bytes()]
     for n in sizes { b.push_u64_le(n) }
-    b.push_u32_le(c.epsilon.to_f32().to_bits())
-    b.push_u32_le(c.theta.to_f32().to_bits())
+    // The reference uses both constants at full precision, even with FP32 weights.
+    b.push_u64_le(c.epsilon.to_bits())
+    b.push_u64_le(c.theta.to_bits())
     for i in 0..specs.len() {
         b.push_u64_le(specs[i].name.len())
         b.push_str(specs[i].name)

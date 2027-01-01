@@ -110,7 +110,16 @@ let name = c.identity(w,ids)?         // 32 bytes
 
 `s` is the position in `tensors()` and `i` the row-major position in the tensor. All values are exact in FP32, so the weights are the same bits everywhere. The outputs pass through `exp`, `ln`, `sin` and `cos` and may differ in the last digits between math libraries, so compare them with a tolerance.
 
-`Qwen3Trace.layers[i]` is the residual stream `[time, hidden]` after block `i`, `last` the output of the final norm and `logits` the `[time, vocab]` logits of every position. `identity` is the BLAKE3 hash of the configuration, the names, shapes and FP32 bits of the weights, and the tokens. Name it in a record that compares against the fixture. Change the version above if the fixture changes.
+`Qwen3Trace.layers[i]` is the residual stream `[time, hidden]` after block `i`, `last` the output of the final norm and `logits` the `[time, vocab]` logits of every position.
+
+`identity` hashes the following bytes with BLAKE3. Integers are unsigned 64-bit little-endian. Strings use UTF-8.
+
+1. The four bytes `BTQ3`, then vocabulary size, hidden size, intermediate size, layer count, query heads, key heads, head dimension, context, BOS, EOS and bytes per stored value.
+2. Epsilon and theta in that order, each as eight little-endian IEEE 754 bytes. The reference uses FP64 for both. For example, theta values 1000000.0 and 1000000.01 round to the same FP32 value and must give different identities.
+3. For each tensor in `tensors()` order, the name length in bytes, name, rank, dimensions, element count and row-major FP32 values as four little-endian bytes each.
+4. Token count followed by the token IDs.
+
+Record all 32 digest bytes with each comparison. Change the fixture version if the inputs change.
 
 ## Worked example
 
@@ -131,17 +140,29 @@ For token 1, the scores of head 0 are `sqrt(2) sin(1)` and `sqrt(2)`, and those 
 
 ## Check
 
-[`qwen3_tests.blood`](../qwen3_tests.blood) runs with `build.ps1`. For these tests only, use the filter `qwen3` after the [session setup](stack.md#commands):
+[`qwen3_tests.blood`](../qwen3_tests.blood) runs with `build.ps1`. After the [session setup](stack.md#commands), run the build and the focused tests with fresh verdicts.
 
 ```powershell
+$env:BLOOD_NO_VERDICT_CACHE = '1'
+pwsh -NoProfile -File build.ps1
+if ($LASTEXITCODE) { throw 'Build failed' }
+.tools\bin\blood.exe test --list
+if ($LASTEXITCODE) { throw 'Test discovery failed' }
 .tools\bin\blood.exe test -k qwen3
+if ($LASTEXITCODE) { throw 'Focused Qwen3 tests failed' }
 ```
 
 | Comparison | Bound, set before the first run |
 | --- | --- |
 | Reference against the worked example | 1e-6 |
-| Reference against a second formulation (token by token, stored keys, repeated key heads, `rotate_half`) on the tiny fixture | 1e-10 |
+| Both blocks, final norm and all 168 logits against a second formulation (token by token, stored keys, repeated key heads, `rotate_half`) on the tiny fixture | 1e-10 |
 | Adjacent rotary pairs, key heads dealt out in turn, or no query and key norms | A logit must move by more than 1e-4 |
 | Earlier positions after a shorter input or a changed last token | Equal bits |
 
 Both formulations follow the conventions on this page, so they would share a wrong reading of the architecture. A comparison of the fixture with an independent implementation, such as PyTorch in an optional check under `verify/`, has not been made, and neither has one with real Qwen3-4B weights.
+
+## Build record
+
+At commit `007631a44729cefb10b5d8d38415899f0ac7d577`, `pwsh -NoProfile -File build.ps1` exited 0. The recorded output showed no build failure. It contained no focused test result, fixture digest or maximum errors. That revision rounded epsilon and theta to FP32 before hashing, so its digest would differ from the corrected identity even for the same tiny inputs.
+
+The corrected revision awaits CPU checks. Record the tested commit, the focused test count and exit code, any failures, and both `measure qwen3` lines. The `hand` and `tiny` lines report the maximum absolute error for each output against the bounds above. The `tiny` line also identifies the fixture by its full BLAKE3 digest.

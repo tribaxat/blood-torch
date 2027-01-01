@@ -198,9 +198,15 @@ test "qwen3 reference gives the layer output and logits worked out by hand, and 
     let last: [f64] = [1.9185309012,1.0391389691,0.4008162452,-1.3999416360]
     let logits: [f64] = [2.9576698703,0.8793919321,3.0375433888,-0.9991253908,1.8007578812,-2.5994751494]
     assert r.layers.len() == 1
-    assert q3_diff(r.layers[0],layer) <= Q3_HAND
-    assert q3_diff(r.last,last) <= Q3_HAND
-    assert q3_diff(r.logits,logits) <= Q3_HAND
+    let block_error = q3_diff(r.layers[0],layer)
+    let norm_error = q3_diff(r.last,last)
+    let logit_error = q3_diff(r.logits,logits)
+    provide { std.sys.Host } {
+        std.sys.Stdio.write_out("measure qwen3 hand max_abs block=$block_error norm=$norm_error logits=$logit_error bound=$Q3_HAND\n")?
+    }
+    assert block_error <= Q3_HAND
+    assert norm_error <= Q3_HAND
+    assert logit_error <= Q3_HAND
     let swapped = q3_hand_weights()
     swapped[9] = q3_values([0.0,1.0,1.0,1.0])
     swapped[10] = q3_values([1.0,0.0,0.0,1.0])
@@ -257,8 +263,11 @@ priv fn q3_turn(x: [f64], position: u64, theta: f64, mode: u64) -> Vec<f64> {
     y
 }
 
-priv fn q3_steps(c: Qwen3Config, w: [Vec<f32>], ids: [u64], mode: u64) -> Vec<f64> {
+priv fn q3_steps(c: Qwen3Config, w: [Vec<f32>], ids: [u64], mode: u64) -> Qwen3Trace {
     let hd = c.head_dim
+    let layers = Vec.new<Vec<f64>>()
+    for _ in 0..c.layers { layers.push(Vec.new<f64>()) }
+    let last = Vec.new<f64>()
     let logits = Vec.new<f64>()
     let keys = Vec.new<Vec<f64>>()
     let values = Vec.new<Vec<f64>>()
@@ -310,10 +319,13 @@ priv fn q3_steps(c: Qwen3Config, w: [Vec<f32>], ids: [u64], mode: u64) -> Vec<f6
             for j in 0..up.len() { up[j] = up[j]*gate[j]*(1.0/(1.0+std.f64.exp(-gate[j]))) }
             let down = q3_rows(w[b+10],up)
             for j in 0..x.len() { x[j] = x[j]+down[j] }
+            for value in x { layers[l].push(value) }
         }
-        for v in q3_rows(w[0],q3_unit(x,w[w.len()-1],c.epsilon)) { logits.push(v) }
+        let normalized = q3_unit(x,w[w.len()-1],c.epsilon)
+        for value in normalized { last.push(value) }
+        for v in q3_rows(w[0],normalized) { logits.push(v) }
     }
-    logits
+    Qwen3Trace { layers, last, logits }
 }
 
 test "qwen3 tiny fixture logits equal a second formulation with stored keys, and a changed convention does not" {
@@ -322,8 +334,22 @@ test "qwen3 tiny fixture logits equal a second formulation with stored keys, and
     let ids = qwen3_tiny_ids()
     let r = c.reference(w,ids)?
     assert r.layers.len() == 2 && r.layers[0].len() == 7*12 && r.layers[1].len() == 7*12 && r.last.len() == 7*12 && r.logits.len() == 7*24
-    assert q3_diff(r.logits,q3_steps(c,w,ids,0)) <= Q3_SAME
-    for mode in 1..4 { assert q3_diff(r.logits,q3_steps(c,w,ids,mode)) > Q3_MOVED }
+    let step = q3_steps(c,w,ids,0)
+    let first_error = q3_diff(r.layers[0],step.layers[0])
+    let second_error = q3_diff(r.layers[1],step.layers[1])
+    let norm_error = q3_diff(r.last,step.last)
+    let logit_error = q3_diff(r.logits,step.logits)
+    let id = c.identity(w,ids)?
+    assert id.len() == 32
+    let digest = "${lora_short(id[0..8])}${lora_short(id[8..16])}${lora_short(id[16..24])}${lora_short(id[24..32])}"
+    provide { std.sys.Host } {
+        std.sys.Stdio.write_out("measure qwen3 tiny v1 blake3=$digest max_abs block0=$first_error block1=$second_error norm=$norm_error logits=$logit_error bound=$Q3_SAME\n")?
+    }
+    assert first_error <= Q3_SAME
+    assert second_error <= Q3_SAME
+    assert norm_error <= Q3_SAME
+    assert logit_error <= Q3_SAME
+    for mode in 1..4 { assert q3_diff(r.logits,q3_steps(c,w,ids,mode).logits) > Q3_MOVED }
     // Each block changes the stream, and the same token at positions 2 and 4 does not give the same logits.
     assert q3_diff(r.layers[0],r.layers[1]) > Q3_MOVED
     assert ids[2] == ids[4] && q3_diff(r.logits[2*24..3*24],r.logits[4*24..5*24]) > Q3_MOVED
@@ -334,6 +360,20 @@ test "qwen3 tiny fixture logits equal a second formulation with stored keys, and
     let moved = c.reference(w,other)?
     assert q3_diff(moved.logits[0..6*24],r.logits[0..6*24]) == 0.0
     assert q3_diff(moved.logits[6*24..7*24],r.logits[6*24..7*24]) > Q3_MOVED
+}
+
+test "qwen3 fixture identity distinguishes theta and epsilon changes below FP32 precision" {
+    let c = Qwen3Config.tiny()
+    let w = qwen3_tiny_weights()
+    let ids = qwen3_tiny_ids()
+    let id = c.identity(w,ids)?
+    assert lo_same_bytes(id,Qwen3Config.tiny().identity(w,ids)?)
+    let rotary = Qwen3Config { theta: 1000000.01, ..c }
+    let norm = Qwen3Config { epsilon: 0.00000100000001, ..c }
+    assert rotary.theta != c.theta && rotary.theta.to_f32() == c.theta.to_f32()
+    assert norm.epsilon != c.epsilon && norm.epsilon.to_f32() == c.epsilon.to_f32()
+    assert !lo_same_bytes(id,rotary.identity(w,ids)?)
+    assert !lo_same_bytes(id,norm.identity(w,ids)?)
 }
 
 test "qwen3 tiny fixture is deterministic with an identity that changes with any input, and bad inputs are refused" {
