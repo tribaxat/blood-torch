@@ -1,0 +1,4 @@
+"dtype","repeats","before_distinct_snapshots","after_distinct_snapshots","before_distinct_replies","after_distinct_replies","snapshot_identical","reply_identical","differing_bytes","snapshot_bytes","weight_diff_before_vs_after","weight_spread_before","weight_spread_after"
+"fp32","3","3","3","2","3","False","False","47063","335940","6.041955202817917E-08","8.649658411741257E-08","1.1583324521780014E-07"
+"bf16","3","3","3","2","3","False","False","47088","335940","2.3981556296348572E-08","1.0139774531126022E-07","6.391201168298721E-08"
+"fp16","3","3","3","3","3","False","False","49085","335940","1.1257361620664597E-07","1.0721851140260696E-07","7.770722731947899E-08"
