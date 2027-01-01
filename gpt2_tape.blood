@@ -255,67 +255,110 @@ priv fn gpt2_dense(mut t: GradTape, ps: ParamSet, x: Var, w: Tensor, b: Tensor) 
     t.add(ps,y,gpt2_const(mut t,b))?
 }
 
-// One block. When the set holds h<i>.qkv.lora_a [width, rank] and h<i>.qkv.lora_b [rank, 3*width], the update
-// (n1.a).b is added to the qkv projection: a low-rank adapter. With neither the block is the frozen one, with
-// only one of them UnknownParam. Their shapes are checked by the matrix products.
-priv fn gpt2_block(m: Gpt2Tape, mut t: GradTape, ps: ParamSet, i: u64, input: Var, heads: u64, rows: u64, time: u64) -> Var fails { TapeError } {
-    let x = input
-    let n1 = t.layer_norm(ps,x,gpt2_const(mut t,m.blocks[i].ln1_g),gpt2_const(mut t,m.blocks[i].ln1_b))?
-    let qkv = gpt2_dense(mut t,ps,n1,m.blocks[i].qkv_w,m.blocks[i].qkv_b)?
-    let la = ps.find("h${i}.qkv.lora_a")
-    let lb = ps.find("h${i}.qkv.lora_b")
+// The frozen projection of layer i plus, when the projection is selected and the set holds h<i>.<name>.lora_a [inputs, rank]
+// and h<i>.<name>.lora_b [rank, outputs], the update scale*(x.a).b of docs/lora.md. With neither entry it is the frozen
+// one, with only one of them UnknownParam. Their shapes are checked by the matrix products. A scale of 1 adds no node.
+priv fn gpt2_project(mut t: GradTape, ps: ParamSet, x: Var, w: Tensor, b: Tensor, i: u64, p: u64, scale: f32, mask: u64) -> Var fails { TapeError } {
+    let y = gpt2_dense(mut t,ps,x,w,b)?
+    if (mask >> p) & 1 == 0 { return y }
+    let la = ps.find("h${i}.${lora_projection(p)}.lora_a")
+    let lb = ps.find("h${i}.${lora_projection(p)}.lora_b")
     if la.is_some() != lb.is_some() { fail TapeError.UnknownParam }
     if la is .Some(a) {
-        if lb is .Some(b) {
-            let low = t.matmul(ps,n1,t.param(ps,a)?)?
-            qkv = t.add(ps,qkv,t.matmul(ps,low,t.param(ps,b)?)?)?
+        if lb is .Some(c) {
+            let low = t.matmul(ps,x,t.param(ps,a)?)?
+            if scale != 1.0 {
+                let s = tape_zeros([1])?
+                let sv = s.values_mut()
+                sv[0] = scale
+                low = t.mul(ps,low,t.input(s))?
+            }
+            y = t.add(ps,y,t.matmul(ps,low,t.param(ps,c)?)?)?
         }
     }
+    y
+}
+
+priv fn gpt2_block(m: Gpt2Tape, mut t: GradTape, ps: ParamSet, i: u64, input: Var, heads: u64, rows: u64, time: u64, scale: f32, mask: u64) -> Var fails { TapeError } {
+    let x = input
+    let k = m.blocks[i]
+    let n1 = t.layer_norm(ps,x,gpt2_const(mut t,k.ln1_g),gpt2_const(mut t,k.ln1_b))?
+    let qkv = gpt2_project(mut t,ps,n1,k.qkv_w,k.qkv_b,i,0,scale,mask)?
     let merged = gpt2_attention(mut t,ps,qkv,rows,time,heads)?
-    x = t.add(ps,x,gpt2_dense(mut t,ps,merged,m.blocks[i].out_w,m.blocks[i].out_b)?)?
-    let n2 = t.layer_norm(ps,x,gpt2_const(mut t,m.blocks[i].ln2_g),gpt2_const(mut t,m.blocks[i].ln2_b))?
-    let hidden = gpt2_gelu(mut t,ps,gpt2_dense(mut t,ps,n2,m.blocks[i].up_w,m.blocks[i].up_b)?)?
-    t.add(ps,x,gpt2_dense(mut t,ps,hidden,m.blocks[i].down_w,m.blocks[i].down_b)?)?
+    x = t.add(ps,x,gpt2_project(mut t,ps,merged,k.out_w,k.out_b,i,1,scale,mask)?)?
+    let n2 = t.layer_norm(ps,x,gpt2_const(mut t,k.ln2_g),gpt2_const(mut t,k.ln2_b))?
+    let hidden = gpt2_gelu(mut t,ps,gpt2_project(mut t,ps,n2,k.up_w,k.up_b,i,2,scale,mask)?)?
+    t.add(ps,x,gpt2_project(mut t,ps,hidden,k.down_w,k.down_b,i,3,scale,mask)?)?
 }
 
 // Logits [rows, time, vocab] for `ids` of rows*time tokens. A time of 0, beyond the position table, or ids
 // that do not fill whole rows are Length, an id of vocab or more BadIndex, both before anything is recorded.
 // An entry of `ps` that is not h<i>.qkv.lora_a or lora_b of a layer i is UnknownParam. A failed call leaves the tape
-// as it was. Nothing in the model gets a gradient. The entries of `ps` do, as the adapter entries of gpt2_block.
+// as it was. Nothing in the model gets a gradient. The entries of `ps` do, as the adapter entries of gpt2_project.
+// This is the qkv-only adapter with scale 1, for any subset of the layers. forward_lora is the general one.
 fn Gpt2Tape.forward(m: Gpt2Tape, mut t: GradTape, ps: ParamSet, ids: [u64], time: u64) -> Var fails { TapeError } {
+    gpt2_forward(m,mut t,ps,ids,time,1.0,LORA_QKV,0,m.blocks.len(),false)?
+}
+
+// As forward with the adapter of `spec` (docs/lora.md): the selected projections of the selected layers, scaled by
+// alpha/rank. The set must hold every selected entry with its shape [inputs, rank] and [rank, outputs] and no other entry,
+// else UnknownParam, and so is a spec that does not fit the model, before anything is recorded.
+fn Gpt2Tape.forward_lora(m: Gpt2Tape, mut t: GradTape, ps: ParamSet, spec: LoraSpec, ids: [u64], time: u64) -> Var fails { TapeError } {
+    if !lora_shapes_ok(m.config,spec,ps) { fail TapeError.UnknownParam }
+    gpt2_forward(m,mut t,ps,ids,time,spec.scale(),spec.projections,spec.first,spec.last,true)?
+}
+
+priv fn gpt2_forward(m: Gpt2Tape, mut t: GradTape, ps: ParamSet, ids: [u64], time: u64, scale: f32, mask: u64, first: u64, last: u64, strict: bool) -> Var fails { TapeError } {
     let n = t.len()
     errdefer { gpt_tape_rewind(mut t,n) }
     if time == 0 || time > m.positions() || ids.len() == 0 || ids.len()%time != 0 {
         fail TapeError.Tensor { error: TensorError.Length { expected: time, actual: ids.len() } }
     }
-    // Every entry of the set must be an adapter matrix of a layer: any other would train nothing and keep a zero gradient.
+    // Every entry of the set must be an adapter matrix of a selected layer and projection: any other would train nothing and keep a zero gradient.
     let named: u64 = 0
-    for i in 0..m.blocks.len() {
-        if ps.find("h${i}.qkv.lora_a").is_some() { named = named+1 }
-        if ps.find("h${i}.qkv.lora_b").is_some() { named = named+1 }
+    let wanted: u64 = 0
+    for i in first..last {
+        for p in 0..4 {
+            if (mask >> p) & 1 == 1 {
+                wanted = wanted+2
+                if ps.find("h${i}.${lora_projection(p)}.lora_a").is_some() { named = named+1 }
+                if ps.find("h${i}.${lora_projection(p)}.lora_b").is_some() { named = named+1 }
+            }
+        }
     }
-    if named != ps.len() { fail TapeError.UnknownParam }
+    if named != ps.len() || (strict && named != wanted) { fail TapeError.UnknownParam }
     let w = m.config.width
     let rows = ids.len()/time
     let at =Vec.with_capacity<u64>(ids.len())
     for r in 0..ids.len() { at.push(r%time) }
-    let extra = 8+20*m.blocks.len()
+    let extra = 8+48*m.blocks.len()
     t.vals.reserve(extra)
     t.slots.reserve(extra)
     if t.recording() { t.ops.reserve(extra) }
     let wte = gpt2_const(mut t,m.wte)
-    let first = t.embedding(ps,wte,ids)?
+    let embedded = t.embedding(ps,wte,ids)?
     let pos = t.embedding(ps,gpt2_const(mut t,m.wpe),at)?
-    let x = t.reshape(ps,t.add(ps,first,pos)?,[rows,time,w])?
-    for i in 0..m.blocks.len() { x = gpt2_block(m,mut t,ps,i,x,w/GPT2_HEAD,rows,time)? }
-    let last = t.layer_norm(ps,x,gpt2_const(mut t,m.lnf_g),gpt2_const(mut t,m.lnf_b))?
-    t.matmul(ps,last,t.transpose(ps,wte,0,1)?)?
+    let x = t.reshape(ps,t.add(ps,embedded,pos)?,[rows,time,w])?
+    for i in 0..m.blocks.len() {
+        // A layer outside the selection keeps its frozen projections: its mask is 0.
+        x = gpt2_block(m,mut t,ps,i,x,w/GPT2_HEAD,rows,time,scale,if i >= first && i < last { mask } else { 0 })?
+    }
+    let normed = t.layer_norm(ps,x,gpt2_const(mut t,m.lnf_g),gpt2_const(mut t,m.lnf_b))?
+    t.matmul(ps,normed,t.transpose(ps,wte,0,1)?)?
 }
 
 // Mean cross-entropy over all rows*time targets. The refusals of forward, then those of GradTape.cross_entropy.
 fn Gpt2Tape.loss(m: Gpt2Tape, mut t: GradTape, ps: ParamSet, ids: [u64], targets: [u64], time: u64) -> Var fails { TapeError } {
     let n = t.len()
     let logits = m.forward(mut t,ps,ids,time)?
+    errdefer { gpt_tape_rewind(mut t,n) }
+    gpt_tape_loss(mut t,ps,logits,targets)?
+}
+
+// As loss, through forward_lora.
+fn Gpt2Tape.loss_lora(m: Gpt2Tape, mut t: GradTape, ps: ParamSet, spec: LoraSpec, ids: [u64], targets: [u64], time: u64) -> Var fails { TapeError } {
+    let n = t.len()
+    let logits = m.forward_lora(mut t,ps,spec,ids,time)?
     errdefer { gpt_tape_rewind(mut t,n) }
     gpt_tape_loss(mut t,ps,logits,targets)?
 }

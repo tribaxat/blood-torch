@@ -1,0 +1,432 @@
+namespace bloodtorch
+
+// Tests of the LoRA adapters over the frozen GPT-2 (lora.blood), all on generated weights of a tiny model.
+// Bounds, fixed before the first run and not loosened: the merged model and the adapter forward agree to the bound of
+// imports, logits 2e-5 (as gpt2_tape_tests.blood). Gradients of the adapter against a dense gradient: 1e-4 of the
+// largest of the compared matrix, the bound of gpt_tape_tests.blood for gradients. The held-out loss of the fixture must
+// fall by at least 1.0 nats from the base (about ln 300 = 5.7) with the adapter, and not move with a zero rate.
+const LO_LOGITS: f32 = 0.00002
+const LO_GRAD: f32 = 0.0001
+const LO_GAIN: f32 = 1.0
+
+priv fn lo_tok(vocab: u64, external: bool) -> Tokenizer {
+    let pairs = Vec.new<Merge>()
+    for i in 0..(vocab-257) { pairs.push(Merge { left: i, right: i+1 }) }
+    Tokenizer.from_pairs(pairs,external) ?? Tokenizer.restore([]) ?? Tokenizer { merges: Vec.new<Merge>(), ranks: Map.new<u64,u64>(), pieces: Vec.new<Vec<u8>>() }
+}
+
+priv fn lo_spec(rank: u64, projections: u64, first: u64, last: u64) -> LoraSpec {
+    LoraSpec { rank, alpha: 2.0*rank.to_f32(), projections, first, last }
+}
+
+// Adapter entries with both matrices nonzero, so that the update is not zero.
+priv fn lo_filled(g: GPT, spec: LoraSpec, salt: u64, scale: f32) -> ParamSet fails { LoraError, TensorError } {
+    let ps = lora_init(g,spec,7)?
+    for id in ps.ids() {
+        let n = ps.value(id).layout().len()
+        let w = ps.value(id).layout().shape()
+        let t = g2_fill([w[0],w[1]],salt+id.at,scale)?
+        for k in 0..n { ps.set(id,[k/w[1],k%w[1]],t.values()[k]) }
+    }
+    ps
+}
+
+priv fn lo_logits(m: Gpt2Tape, spec: LoraSpec, ps: ParamSet, ids: [u64], time: u64) -> Vec<f32> fails { TapeError } {
+    let t = GradTape.new(false)
+    let v = m.forward_lora(mut t,ps,spec,ids,time)?
+    t.value(ps,v).values().to_vec()
+}
+
+priv fn lo_grads(m: Gpt2Tape, spec: LoraSpec, mut ps: ParamSet, ids: [u64], targets: [u64], time: u64) fails { TapeError } {
+    let t = GradTape.new(true)
+    let loss = m.loss_lora(mut t,ps,spec,ids,targets,time)?
+    ps.zero_grad()
+    t.backward(mut ps,loss)?
+}
+
+priv fn lo_forward_error(m: Gpt2Tape, spec: LoraSpec, ps: ParamSet, ids: [u64], time: u64) -> Option<TapeError> {
+    let t = GradTape.new(true)
+    let before = t.len()
+    let r: Option<TapeError> = try { let _ = m.forward_lora(mut t,ps,spec,ids,time)?; Option.None } catch { e => .Some(e) }
+    assert r == Option.None || t.len() == before
+    r
+}
+
+priv fn lo_same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+priv fn lo_load_error(bytes: [u8], m: Gpt2Tape, tok: Tokenizer) -> Option<LoraError> {
+    try { let _ = lora_load(bytes,m,tok)?; Option.None } catch { e => .Some(e) }
+}
+
+// A file with its own hash recomputed, so that a change inside the body is the only fault.
+priv fn lo_reseal(bytes: [u8], at: u64, value: u8) -> Vec<u8> {
+    let body = bytes[0..bytes.len()-32].to_vec()
+    body[at] = value
+    let h = std.hash.Blake3.new()
+    h.update(body.view_of())
+    for x in lora_digest(h) { body.push(x) }
+    body
+}
+
+test "lora spec names the projections and layers, rank, scaling and initialization, and refuses what does not fit" {
+    let g = g2_config()
+    let spec = LoraSpec { rank: 4, alpha: 8.0, projections: LORA_QKV+LORA_DOWN, first: 1, last: 2 }
+    assert spec.error(g).is_empty()
+    assert spec.scale() == 2.0
+    // The scale is alpha/rank: the same alpha at another rank is another scale.
+    assert (LoraSpec { rank: 8, ..spec }).scale() == 1.0
+    for bad in [LoraSpec { rank: 0, ..spec },LoraSpec { rank: 129, ..spec },LoraSpec { rank: 257, ..spec },LoraSpec { alpha: 0.0, ..spec },
+            LoraSpec { alpha: -1.0, ..spec },LoraSpec { alpha: std.f32.NAN, ..spec },LoraSpec { projections: 0, ..spec },
+            LoraSpec { projections: 16, ..spec },LoraSpec { first: 2, last: 2, ..spec },LoraSpec { first: 1, last: 3, ..spec }] {
+        assert !bad.error(g).is_empty()
+        let refused: Option<LoraError> = try { let _ = lora_init(g,bad,1)?; Option.None } catch { e => .Some(e) }
+        assert refused == Option.Some(LoraError.Spec)
+    }
+    // Only layer 1, and only the qkv and down projections: four entries, in the order of layer, projection, a before b.
+    let ps = lora_init(g,spec,9)?
+    assert ps.len() == 4
+    let names = ["h1.qkv.lora_a","h1.qkv.lora_b","h1.down.lora_a","h1.down.lora_b"]
+    let shapes = [[128u64,4],[4u64,384],[512u64,4],[4u64,128]]
+    for i in 0..4 {
+        assert ps.name(ParamId { at: i })? == names[i]
+        assert ps.value(ParamId { at: i }).layout().shape() == shapes[i]
+    }
+    assert lora_fits(g,spec,ps)
+    // A is uniform in +-1/sqrt(inputs) and not zero, B is zero, the seed decides, and a seed of 0 is refused.
+    let a = ps.value(ParamId { at: 0 }).values()
+    assert g2_max_abs(a) > 0.0 && g2_max_abs(a) <= 1.0/std.f32.sqrt(128.0)
+    assert g2_max_abs(ps.value(ParamId { at: 1 }).values()) == 0.0 && g2_max_abs(ps.value(ParamId { at: 3 }).values()) == 0.0
+    assert g2_max_diff(a,lora_init(g,spec,9)?.value(ParamId { at: 0 }).values()) == 0.0
+    assert g2_max_diff(a,lora_init(g,spec,10)?.value(ParamId { at: 0 }).values()) > 0.0
+    let zero: Option<LoraError> = try { let _ = lora_init(g,spec,0)?; Option.None } catch { e => .Some(e) }
+    assert zero == Option.Some(LoraError.Spec)
+    // The counterexamples of lora_fits: another spec, another rank, a missing entry.
+    assert !lora_fits(g,LoraSpec { projections: LORA_QKV, ..spec },ps)
+    assert !lora_fits(g,LoraSpec { rank: 2, ..spec },ps)
+    assert !lora_fits(g,spec,ParamSet.new())
+}
+
+test "lora with B zero is the frozen base bit for bit, and a nonzero B changes the logits" {
+    let g = g2_config()
+    let m = Gpt2Tape.new(g,g2_flat(g,21))?
+    let spec = lo_spec(2,15,0,2)
+    let ids = g2_ids(24,g.vocab,2)
+    let base = g2_logits(m,ParamSet.new(),ids,12,false)?
+    // B is zero after the initialization, scale 1 (alpha 2*rank) or not.
+    let alphas: [f32; 2] = [4.0,3.0]
+    for alpha in alphas {
+        let s = LoraSpec { alpha, ..spec }
+        assert g2_max_diff(lo_logits(m,s,lora_init(g,s,3)?,ids,12)?,base) == 0.0
+    }
+    let moved = lo_filled(g,spec,3,0.02)?
+    assert g2_max_diff(lo_logits(m,spec,moved,ids,12)?,base) > 0.001
+    // Scaling counts: the same matrices at another alpha move the logits differently.
+    let other = LoraSpec { alpha: 1.0, ..spec }
+    assert g2_max_diff(lo_logits(m,other,moved,ids,12)?,lo_logits(m,spec,moved,ids,12)?) > 0.0001
+}
+
+test "lora gradients equal the projection of a dense gradient, and the wrong scale or projection does not" {
+    let g = GPT { layers: 2, width: 64, vocab: 300, absolute_head: 64 }
+    let flat = g2_flat(g,22)
+    let ids = g2_ids(12,g.vocab,4)
+    let targets = g2_ids(12,g.vocab,5)
+    for p in 0..3 {
+        let spec = LoraSpec { rank: 3, alpha: 6.0, projections: 1 << p, first: 1, last: 2 }
+        let ps = lo_filled(g,spec,11+p,0.02)?
+        let (n_in,n_out) = lora_dims(g,p)
+        let m = Gpt2Tape.new(g,flat)?
+        lo_grads(m,spec,mut ps,ids,targets,6)?
+        // The dense model: the merged weights with a full-rank adapter A = I, B = 0 of scale 1. Its gradient of B is the
+        // gradient of the loss with respect to the weight, at the merged weight.
+        let merged = Gpt2Tape.new(g,lora_merge(g,flat,spec,ps)?)?
+        let full = LoraSpec { rank: 64, alpha: 64.0, projections: 1 << p, first: 1, last: 2 }
+        let dense = lora_init(g,full,1)?
+        for k in 0..64 { for j in 0..64 { dense.set(ParamId { at: 0 },[k,j],if k == j { 1.0 } else { 0.0 }) } }
+        lo_grads(merged,full,mut dense,ids,targets,6)?
+        let gw = dense.grad(ParamId { at: 1 }).values()
+        assert gw.len() == n_in*n_out && g2_max_abs(gw) > 0.0
+        let a = ps.value(ParamId { at: 0 }).values()
+        let b = ps.value(ParamId { at: 1 }).values()
+        // dA = scale * G B^T [inputs, rank] and dB = scale * A^T G [rank, outputs].
+        let want_a = zeros(n_in*3)
+        let want_b = zeros(3*n_out)
+        for k in 0..n_in { for r in 0..3 { for j in 0..n_out { want_a[k*3+r] = want_a[k*3+r]+2.0*gw[k*n_out+j]*b[r*n_out+j] } } }
+        for r in 0..3 { for j in 0..n_out { for k in 0..n_in { want_b[r*n_out+j] = want_b[r*n_out+j]+2.0*a[k*3+r]*gw[k*n_out+j] } } }
+        let ga = ps.grad(ParamId { at: 0 }).values()
+        let gb = ps.grad(ParamId { at: 1 }).values()
+        assert g2_max_abs(ga) > 0.0 && g2_max_abs(gb) > 0.0
+        assert g2_max_diff(ga,want_a) <= LO_GRAD*g2_max_abs(want_a)
+        assert g2_max_diff(gb,want_b) <= LO_GRAD*g2_max_abs(want_b)
+        // Counterexamples: half the scale, and the dense gradient of another projection, are not within the bound.
+        let half = zeros(n_in*3)
+        for k in 0..half.len() { half[k] = want_a[k]*0.5 }
+        assert g2_max_diff(ga,half) > LO_GRAD*g2_max_abs(want_a)
+        let swapped = zeros(3*n_out)
+        for k in 0..swapped.len() { swapped[k] = want_b[(k+1)%swapped.len()] }
+        assert g2_max_diff(gb,swapped) > LO_GRAD*g2_max_abs(want_b)
+    }
+}
+
+priv fn lo_run(m: Gpt2Tape, spec: LoraSpec, mut ps: ParamSet, grad: bool, ids: [u64], targets: [u64], time: u64, seed: f32) -> f32 fails { TapeError } {
+    let t = GradTape.new(grad)
+    let loss = m.loss_lora(mut t,ps,spec,ids,targets,time)?
+    let v = t.value(ps,loss).values()[0]
+    if grad {
+        let s = tape_zeros([])?
+        let sw = s.values_mut()
+        sw[0] = seed
+        t.backward_with(mut ps,loss,s)?
+    }
+    v
+}
+test "lora gradients of every projection pass finite differences, and a wrong gradient fails" {
+    let g = GPT { layers: 2, width: 64, vocab: 300, absolute_head: 64 }
+    let m = Gpt2Tape.new(g,g2_flat(g,23))?
+    // Layer 1 only, rank 1 and every projection: its gradients pass through no later adapter but through the frozen rest.
+    let spec = LoraSpec { rank: 1, alpha: 3.0, projections: 15, first: 1, last: 2 }
+    let ps = lo_filled(g,spec,5,1.0)?
+    let ids = g2_ids(6,g.vocab,6)
+    lo_grads(m,spec,mut ps,g2_ids(6,g.vocab,6),g2_ids(6,g.vocab,7),3)?
+    let top: f32 = 0.0
+    for id in ps.ids() { top = std.f32.max(top,g2_max_abs(ps.grad(id).values())) }
+    assert top > 0.01
+    let targets = g2_ids(6,g.vocab,7)
+    let r = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, grad: bool) -> f32 => lo_run(m,spec,mut p,grad,ids,targets,3,1.0) ?? std.f32.NAN })
+    assert r.kinks == 0
+    assert r.ok() && r.checked == (64+192)+(64+64)+(64+256)+(256+64)
+    // The check has power: a gradient scaled by 1.5 fails it.
+    let one = LoraSpec { projections: LORA_OUT, ..spec }
+    let small = lo_filled(g,one,5,0.5)?
+    lo_grads(m,one,mut small,ids,targets,3)?
+    assert g2_max_abs(small.grad(ParamId { at: 0 }).values()) > 0.01 || g2_max_abs(small.grad(ParamId { at: 1 }).values()) > 0.01
+    let broken = (GradCheck {}).run(mut small,{ (mut p: ParamSet, grad: bool) -> f32 => lo_run(m,one,mut p,grad,ids,targets,3,1.5) ?? std.f32.NAN })
+    assert !broken.ok()
+    let fine = (GradCheck {}).run(mut small,{ (mut p: ParamSet, grad: bool) -> f32 => lo_run(m,one,mut p,grad,ids,targets,3,1.0) ?? std.f32.NAN })
+    assert fine.ok()
+}
+test "lora selection trains only the named entries, and forward refuses a set that is not the spec" {
+    let g = g2_config()
+    let m = Gpt2Tape.new(g,g2_flat(g,24))?
+    let spec = lo_spec(2,LORA_QKV+LORA_UP,1,2)
+    let ps = lo_filled(g,spec,2,0.02)?
+    let ids = g2_ids(12,g.vocab,3)
+    let targets = g2_ids(12,g.vocab,4)
+    assert lo_forward_error(m,spec,ps,ids,6) == Option.None
+    lo_grads(m,spec,mut ps,ids,targets,6)?
+    assert ps.len() == 4
+    for id in ps.ids() { assert g2_max_abs(ps.grad(id).values()) > 0.0 }
+    // A selected entry missing, one of the pair alone, an entry of another layer or projection, and a spec past the model.
+    assert lo_forward_error(m,spec,ParamSet.new(),ids,6) == Option.Some(TapeError.UnknownParam)
+    assert lo_forward_error(m,lo_spec(2,LORA_QKV,1,2),ps,ids,6) == Option.Some(TapeError.UnknownParam)
+    assert lo_forward_error(m,lo_spec(2,LORA_QKV+LORA_UP,0,2),ps,ids,6) == Option.Some(TapeError.UnknownParam)
+    assert lo_forward_error(m,lo_spec(2,LORA_QKV+LORA_UP,1,3),ps,ids,6) == Option.Some(TapeError.UnknownParam)
+    assert lo_forward_error(m,LoraSpec { rank: 0, ..spec },ps,ids,6) == Option.Some(TapeError.UnknownParam)
+    let half = ParamSet.new()
+    let _ = half.register("h1.qkv.lora_a",g2_fill([128,2],1,0.05)?)?
+    assert lo_forward_error(m,lo_spec(2,LORA_QKV,1,2),half,ids,6) == Option.Some(TapeError.UnknownParam)
+    // A rank that is not the one of the entries would silently scale by alpha/rank: refused, with the tape as it was.
+    assert lo_forward_error(m,lo_spec(3,LORA_QKV+LORA_UP,1,2),ps,ids,6) == Option.Some(TapeError.UnknownParam)
+    // Layer 0 has no adapter, so its logits at the first layer equal those of a set over layer 1 alone: the layer 1
+    // adapter is what changes the output, and the qkv-only forward of the old API is the special case of scale 1.
+    let old = ParamSet.new()
+    g2_adapters(g,2,mut old)?
+    let legacy = LoraSpec { rank: 2, alpha: 2.0, projections: LORA_QKV, first: 0, last: 2 }
+    assert g2_max_diff(lo_logits(m,legacy,old,ids,6)?,g2_logits(m,old,ids,6,false)?) == 0.0
+}
+
+test "lora merged weights give the adapter forward, also through a BTP1 file in a new model, and another alpha does not" {
+    let g = g2_config()
+    let flat = g2_flat(g,25)
+    let m = Gpt2Tape.new(g,flat)?
+    let spec = LoraSpec { rank: 3, alpha: 5.0, projections: 15, first: 0, last: 2 }
+    let ps = lo_filled(g,spec,9,0.02)?
+    let ids = g2_ids(24,g.vocab,8)
+    let want = lo_logits(m,spec,ps,ids,12)?
+    let merged = lora_merge(g,flat,spec,ps)?
+    let again = Gpt2Tape.new(g,merged)?
+    assert g2_max_diff(g2_logits(again,ParamSet.new(),ids,12,false)?,want) <= LO_LOGITS
+    assert g2_max_diff(g2_logits(m,ParamSet.new(),ids,12,false)?,want) > 0.001
+    // The counterexample: merging with another alpha is another model.
+    let wrong = lora_merge(g,flat,LoraSpec { alpha: 2.5, ..spec },ps)?
+    assert g2_max_diff(g2_logits(Gpt2Tape.new(g,wrong)?,ParamSet.new(),ids,12,false)?,want) > LO_LOGITS
+    // Through the file the frozen model reader takes, as a new session would load it.
+    let tok = lo_tok(g.vocab,true)
+    let file = lora_btp1(g,tok,merged)?
+    let loaded = frozen_model(file,1)?
+    assert loaded.g.count() == g.count() && loaded.tok.same_as(tok) && lo_same_bytes(loaded.tok.identity(),tok.identity())
+    let reread = Gpt2Tape.new(loaded.g,loaded.p)?
+    assert g2_max_diff(g2_logits(reread,ParamSet.new(),ids,12,false)?,want) <= LO_LOGITS
+    assert lo_same_bytes(reread.hash(),again.hash()) && !lo_same_bytes(reread.hash(),m.hash())
+    // Refusals: a merge with entries that are not the spec's, and a file whose tokenizer does not match the vocabulary.
+    let refused: Option<LoraError> = try { let _ = lora_merge(g,flat,spec,ParamSet.new())?; Option.None } catch { e => .Some(e) }
+    assert refused == Option.Some(LoraError.Mismatch)
+    let no: Option<LoraError> = try { let _ = lora_btp1(g,lo_tok(g.vocab-1,true),merged)?; Option.None } catch { e => .Some(e) }
+    assert no == Option.Some(LoraError.Spec)
+}
+
+// The fixture of the held-out check: a deterministic rule over 16 symbols, next = (5*prev+3) mod 16 offset by 100, in rows of 12
+// tokens with a start that depends on the row. The training rows and the held-out rows never share a start symbol.
+priv fn lo_rows(starts: [u64], len: u64) -> (Vec<u64>,Vec<u64>) {
+    let ids = Vec.new<u64>()
+    let targets = Vec.new<u64>()
+    for s in starts {
+        let x = s
+        for _ in 0..len {
+            let next = (5*x+3)%16
+            ids.push(100+x)
+            targets.push(100+next)
+            x = next
+        }
+    }
+    (ids,targets)
+}
+
+priv fn lo_optimizer(ps: ParamSet, rate: f32) -> Optimizer fails { OptimError } {
+    Optimizer.new(ps,.Adamw,.Constant { rate },0.0,.Some(1.0),0.95)?
+}
+
+// The held-out loss before and after 60 steps at `rate`, from the same initialization.
+priv fn lo_train(m: Gpt2Tape, spec: LoraSpec, rate: f32, ids: [u64], targets: [u64], held_ids: [u64], held_targets: [u64]) -> (f32,f32) fails { LoraError, OptimError } {
+    let ps = lora_init(m.config,spec,5)?
+    let o = lo_optimizer(ps,rate)?
+    let before = lora_eval(m,spec,ps,held_ids,held_targets,12)?
+    for _ in 0..60 { let _ = lora_step(m,spec,mut ps,mut o,ids,targets,12)? }
+    (before,lora_eval(m,spec,ps,held_ids,held_targets,12)?)
+}
+
+test "lora training on the generated rule lowers the held-out loss, and a zero rate does not" {
+    let g = g2_config()
+    let m = Gpt2Tape.new(g,g2_flat(g,26))?
+    let spec = LoraSpec { rank: 4, alpha: 8.0, projections: 15, first: 0, last: 2 }
+    let (train_ids,train_targets) = lo_rows([0u64,2,4,6,8,10,12,14],12)
+    let (held_ids,held_targets) = lo_rows([1u64,3,5,7,9,11,13,15],12)
+    let (before,after) = lo_train(m,spec,0.01,train_ids,train_targets,held_ids,held_targets)?
+    assert before > 5.0
+    assert after <= before-LO_GAIN
+    // The control: the same steps at a rate of zero leave the held-out loss where it was, and the base has its loss.
+    let (same_before,same_after) = lo_train(m,spec,0.0,train_ids,train_targets,held_ids,held_targets)?
+    assert same_before == before && same_after == same_before
+    assert std.f32.abs(lora_eval(m,spec,ParamSet.new(),held_ids,held_targets,12)?-before) == 0.0
+}
+
+test "lora checks the base hash after each operation, and unloading gives the original predictions" {
+    let g = g2_config()
+    let flat = g2_flat(g,27)
+    let m = Gpt2Tape.new(g,flat)?
+    let tok = lo_tok(g.vocab,true)
+    let spec = LoraSpec { rank: 2, alpha: 4.0, projections: 15, first: 0, last: 2 }
+    let ps = lora_init(g,spec,3)?
+    let o = lo_optimizer(ps,0.01)?
+    let (ids,targets) = lo_rows([0u64,3,6,9],12)
+    let h0 = m.hash()
+    assert h0.len() == 32 && lo_same_bytes(h0,Gpt2Tape.new(g,flat)?.hash())
+    let empty = ParamSet.new()
+    let original = g2_logits(m,empty,ids,12,false)?
+    // After every operation on the adapter the base hash is the same: a step, an eval, a save, a load, a merge.
+    for _ in 0..3 {
+        let _ = lora_step(m,spec,mut ps,mut o,ids,targets,12)?
+        assert lo_same_bytes(m.hash(),h0)
+    }
+    let _ = lora_eval(m,spec,ps,ids,targets,12)?
+    assert lo_same_bytes(m.hash(),h0)
+    let bytes = lora_checkpoint(m,tok,spec,3,ps,o)?
+    assert lo_same_bytes(m.hash(),h0)
+    let loaded = lora_load(bytes,m,tok)?
+    assert lo_same_bytes(m.hash(),h0)
+    let _ = lora_merge(g,flat,spec,loaded.ps)?
+    assert lo_same_bytes(m.hash(),h0)
+    // With the adapter the predictions differ; unloaded (the empty set, the old forward) they are those of the beginning, bit for bit.
+    let adapted = lo_logits(m,spec,ps,ids,12)?
+    assert g2_max_diff(adapted,original) > 0.0001
+    assert g2_max_diff(g2_logits(m,empty,ids,12,false)?,original) == 0.0
+    // The hash sees a change: one weight of one bias moved by a unit in the last place.
+    let moved = flat.clone()
+    moved[g.block(1).qkv.offset+g.block(1).qkv.inputs*g.block(1).qkv.outputs] = 0.0000001
+    assert !lo_same_bytes(Gpt2Tape.new(g,moved)?.hash(),h0)
+}
+
+test "lora resumes training from the saved state as if it had not stopped, and not from an adapter-only file" {
+    let g = g2_config()
+    let m = Gpt2Tape.new(g,g2_flat(g,28))?
+    let tok = lo_tok(g.vocab,true)
+    let spec = LoraSpec { rank: 2, alpha: 4.0, projections: LORA_QKV+LORA_OUT+LORA_DOWN, first: 0, last: 2 }
+    let (ids,targets) = lo_rows([0u64,3,6,9],12)
+    // One run of five steps.
+    let whole = lora_init(g,spec,4)?
+    let ow = lo_optimizer(whole,0.01)?
+    for _ in 0..5 { let _ = lora_step(m,spec,mut whole,mut ow,ids,targets,12)? }
+    // Two steps, a save with state, a load in a fresh set and optimizer, three more steps.
+    let part = lora_init(g,spec,4)?
+    let op = lo_optimizer(part,0.01)?
+    for _ in 0..2 { let _ = lora_step(m,spec,mut part,mut op,ids,targets,12)? }
+    let full = lora_checkpoint(m,tok,spec,4,part,op)?
+    let only = lora_save(m,tok,spec,4,part)?
+    let file = lora_load(full,m,tok)?
+    assert file.has_state() && file.spec == spec && file.seed == 4
+    let orr = lo_optimizer(file.ps,0.5)?
+    file.resume(mut orr)?
+    let resumed = file.ps
+    assert orr.steps == 2
+    for _ in 0..3 { let _ = lora_step(m,spec,mut resumed,mut orr,ids,targets,12)? }
+    for i in 0..whole.len() { assert g2_max_diff(whole.value(ParamId { at: i }).values(),resumed.value(ParamId { at: i }).values()) == 0.0 }
+    // The adapter-only export has no state to resume: refused, and a fresh optimizer on its entries gives other values.
+    let plain = lora_load(only,m,tok)?
+    assert !plain.has_state()
+    let idle = lo_optimizer(plain.ps,0.01)?
+    let refused: Option<LoraError> = try { plain.resume(mut idle)?; Option.None } catch { e => .Some(e) }
+    assert refused == Option.Some(LoraError.Mismatch)
+    let fresh = lo_optimizer(plain.ps,0.01)?
+    for _ in 0..3 { let _ = lora_step(m,spec,mut plain.ps,mut fresh,ids,targets,12)? }
+    let off: f32 = 0.0
+    for i in 0..whole.len() { off = std.f32.max(off,g2_max_diff(whole.value(ParamId { at: i }).values(),plain.ps.value(ParamId { at: i }).values())) }
+    assert off > 0.0
+}
+
+test "lora file reloads in a new model, and refuses another base, another tokenizer, other bytes and a changed layout" {
+    let g = g2_config()
+    let flat = g2_flat(g,29)
+    let m = Gpt2Tape.new(g,flat)?
+    let tok = lo_tok(g.vocab,true)
+    let spec = LoraSpec { rank: 2, alpha: 4.0, projections: 15, first: 0, last: 2 }
+    let ps = lo_filled(g,spec,6,0.02)?
+    let bytes = lora_save(m,tok,spec,7,ps)?
+    // A model and a tokenizer built again from the same values load it, with the values and the spec intact.
+    let twin = Gpt2Tape.new(g,flat.clone())?
+    let back = lora_load(bytes,twin,lo_tok(g.vocab,true))?
+    assert back.spec == spec && back.seed == 7 && back.ps.len() == ps.len()
+    for i in 0..ps.len() { assert g2_max_diff(ps.value(ParamId { at: i }).values(),back.ps.value(ParamId { at: i }).values()) == 0.0 }
+    let ids = g2_ids(24,g.vocab,9)
+    assert g2_max_diff(lo_logits(twin,spec,back.ps,ids,12)?,lo_logits(m,spec,ps,ids,12)?) == 0.0
+    // Another base: one weight differs. Another shape of base is refused too.
+    let other = flat.clone()
+    other[5] = other[5]+0.001
+    assert lo_load_error(bytes,Gpt2Tape.new(g,other)?,tok) == Option.Some(LoraError.Base)
+    let g3 = GPT { layers: 3, width: 128, vocab: 300, absolute_head: 64 }
+    assert lo_load_error(bytes,Gpt2Tape.new(g3,Gpt2Tape.init_flat(g3,1))?,tok) == Option.Some(LoraError.Base)
+    // Another tokenizer: one merge differs, or the same merges that are not external.
+    let pairs = Vec.new<Merge>()
+    for i in 0..(g.vocab-257) { pairs.push(Merge { left: i, right: if i == 5 { 200 } else { i+1 } }) }
+    assert lo_load_error(bytes,m,Tokenizer.from_pairs(pairs,true)?) == Option.Some(LoraError.Tokenizer)
+    assert lo_load_error(bytes,m,lo_tok(g.vocab,false)) == Option.Some(LoraError.Tokenizer)
+    // Other bytes: truncated, a flipped byte, another magic or version with its own hash right, a flag past the known ones.
+    assert lo_load_error(bytes[0..bytes.len()-1],m,tok) == Option.Some(LoraError.Malformed { at: bytes.len()-33 })
+    let flipped = bytes.clone()
+    flipped[200] = flipped[200] ^ 1
+    assert !(lo_load_error(flipped,m,tok) == Option.None)
+    assert lo_load_error(lo_reseal(bytes,0,0x43),m,tok) == Option.Some(LoraError.Malformed { at: 0 })
+    assert lo_load_error(lo_reseal(bytes,4,2),m,tok) == Option.Some(LoraError.Malformed { at: 0 })
+    assert lo_load_error(lo_reseal(bytes,8,2),m,tok) == Option.Some(LoraError.Malformed { at: 8 })
+    // A rank in the file that the weights do not have: valid hash, refused entries.
+    assert lo_load_error(lo_reseal(bytes,36,3),m,tok) == Option.Some(LoraError.Mismatch)
+    // A projection mask past the spec's limits.
+    assert lo_load_error(lo_reseal(bytes,24,0),m,tok) == Option.Some(LoraError.Spec)
+    // A set that is not the spec, and a tokenizer of another vocabulary, cannot be saved.
+    let saved: Option<LoraError> = try { let _ = lora_save(m,tok,spec,7,ParamSet.new())?; Option.None } catch { e => .Some(e) }
+    assert saved == Option.Some(LoraError.Spec)
+    // The control: the unchanged bytes load.
+    assert lo_load_error(bytes,m,tok) == Option.None
+}

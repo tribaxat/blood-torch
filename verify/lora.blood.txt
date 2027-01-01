@@ -1,0 +1,214 @@
+namespace lora_check
+
+// LoRA adapters over the frozen GPT-2 of gpt2_tape.blood (lora.blood), trained on a generated rule and reloaded in new
+// processes. Run by verify/lora.ps1, which copies this file to app/main.blood next to the library. Arguments:
+// layers width vocab mode directory (GPT-2 small is 12 768 50257). Weights are generated with Gpt2Tape.init_flat, so no model
+// file and no network are used; the files of the run are written below the directory. Modes, one process each:
+//   train   writes base.btp1, trains an adapter on the fixture for 40 steps, saves adapter_20.btl (with optimizer state,
+//           after 20 steps), adapter.btl (adapter-only), merged.btp1 (the merged weights), and checks the hash of the base
+//           after every operation and the predictions after unloading
+//   reload  in a new process: reads base.btp1, adapter.btl and merged.btp1, compares the held-out loss, and refuses another
+//           base, another tokenizer and damaged bytes
+//   resume  in a new process: loads adapter_20.btl with its state and trains the other 20 steps
+// One line each, the first field names the kind:
+//   model,<layers>,<width>,<vocab>,<parameters>,<adapter values>
+//   base,<hash>  hash,<operation>,<hash>  loss,<what>,<value>  unload,<what>,<value>  file,<name>,<bytes>  final,<what>,<hash>
+//   reload,<what>,<value>  refuse,<case>,<error>  resume,<what>,<value>  peak,<rss bytes>
+// The fixture: a rule over 16 symbols (token 100+x), next = (5x+3) mod 16, rows of 8 tokens. The 8 training rows start at the
+// even symbols, the 8 held-out rows at the odd ones: none of them is seen in training, they follow the same rule.
+
+const RANK: u64 = 8
+const STEPS_FIRST: u64 = 20
+const STEPS_SECOND: u64 = 20
+const LEN: u64 = 8
+
+fn rows(first: u64) -> (Vec<u64>,Vec<u64>) {
+    let ids = Vec.new<u64>()
+    let targets = Vec.new<u64>()
+    for r in 0..8 {
+        let x = 2*r+first
+        for _ in 0..LEN {
+            let next = (5*x+3)%16
+            ids.push(100+x)
+            targets.push(100+next)
+            x = next
+        }
+    }
+    (ids,targets)
+}
+
+// An external tokenizer of vocab-257 merges with pair keys that are all different, as an imported vocabulary has.
+fn tokenizer(vocab: u64, changed: bool) -> bloodtorch.Tokenizer fails { std.Malformed } {
+    let pairs = Vec.new<bloodtorch.Merge>()
+    for i in 0..(vocab-257) { pairs.push(bloodtorch.Merge { left: i%255, right: (i/255)%255 }) }
+    if changed { pairs[3] = bloodtorch.Merge { left: 254, right: 254 } }
+    bloodtorch.Tokenizer.from_pairs(pairs,true)?
+}
+
+fn spec(g: bloodtorch.GPT) -> bloodtorch.LoraSpec {
+    bloodtorch.LoraSpec { rank: RANK, alpha: 2.0*RANK.to_f32(), projections: 15, first: 0, last: g.layers }
+}
+
+fn optimizer(ps: bloodtorch.ParamSet) -> bloodtorch.Optimizer fails { bloodtorch.OptimError } {
+    bloodtorch.Optimizer.new(ps,.Adamw,.Constant { rate: 0.01 },0.0,.Some(1.0),0.95)?
+}
+
+fn max_diff(a: [f32], b: [f32]) -> f32 {
+    assert a.len() == b.len()
+    let d: f32 = 0.0
+    for i in 0..a.len() { d = std.f32.max(d,std.f32.abs(a[i]-b[i])) }
+    d
+}
+
+fn logits(m: bloodtorch.Gpt2Tape, spec: bloodtorch.LoraSpec, ps: bloodtorch.ParamSet, ids: [u64]) -> Vec<f32> fails { bloodtorch.TapeError } {
+    let t = bloodtorch.GradTape.new(false)
+    let v = if ps.len() == 0 { m.forward(mut t,ps,ids,LEN)? } else { m.forward_lora(mut t,ps,spec,ids,LEN)? }
+    t.value(ps,v).values().to_vec()
+}
+
+fn same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+fn params_hash(ps: bloodtorch.ParamSet) -> str fails { bloodtorch.ParamBytesError } {
+    bloodtorch.lora_short(bloodtorch.lora_hash_bytes(ps.save()?))
+}
+
+fn out(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+// The base hash is the same as at the beginning: the frozen model did not change in the operation.
+fn check_base(m: bloodtorch.Gpt2Tape, h0: [u8], op: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let h = m.hash()
+    out("hash,$op,${bloodtorch.lora_short(h)},${if same(h,h0) { 1u64 } else { 0u64 }}")?
+}
+
+fn train(g: bloodtorch.GPT, dir: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, bloodtorch.Gpt2TapeError, bloodtorch.LoraError, bloodtorch.OptimError, bloodtorch.TapeError, bloodtorch.ParamBytesError } {
+    let flat = bloodtorch.Gpt2Tape.init_flat(g,7)
+    let tok = tokenizer(g.vocab,false)?
+    std.sys.Fs.write("$dir/base.btp1",bloodtorch.lora_btp1(g,tok,flat)?)?
+    let m = bloodtorch.Gpt2Tape.new(g,flat)?
+    let h0 = m.hash()
+    out("base,${bloodtorch.lora_short(h0)}")?
+    let sp = spec(g)
+    let ps = bloodtorch.lora_init(g,sp,5)?
+    out("model,${g.layers},${g.width},${g.vocab},${g.count()},${ps.element_count()}")?
+    let o = optimizer(ps)?
+    let (ids,targets) = rows(0)
+    let (held_ids,held_targets) = rows(1)
+    let empty = bloodtorch.ParamSet.new()
+    let original = logits(m,sp,empty,held_ids)?
+    let before = bloodtorch.lora_eval(m,sp,ps,held_ids,held_targets,LEN)?
+    out("loss,held_out_before,$before")?
+    out("loss,train_before,${bloodtorch.lora_eval(m,sp,ps,ids,targets,LEN)?}")?
+    check_base(m,h0,"after_init")?
+    for s in 0..STEPS_FIRST+STEPS_SECOND {
+        let loss = bloodtorch.lora_step(m,sp,mut ps,mut o,ids,targets,LEN)?
+        if s%5 == 0 { out("loss,train_step_$s,$loss")? }
+        if s == STEPS_FIRST-1 {
+            let bytes = bloodtorch.lora_checkpoint(m,tok,sp,5,ps,o)?
+            std.sys.Fs.write("$dir/adapter_20.btl",bytes)?
+        }
+    }
+    check_base(m,h0,"after_steps")?
+    let after = bloodtorch.lora_eval(m,sp,ps,held_ids,held_targets,LEN)?
+    out("loss,held_out_after,$after")?
+    out("loss,train_after,${bloodtorch.lora_eval(m,sp,ps,ids,targets,LEN)?}")?
+    check_base(m,h0,"after_eval")?
+    let adapted = logits(m,sp,ps,held_ids)?
+    let adapter = bloodtorch.lora_save(m,tok,sp,5,ps)?
+    std.sys.Fs.write("$dir/adapter.btl",adapter)?
+    check_base(m,h0,"after_save")?
+    let loaded = bloodtorch.lora_load(adapter,m,tok)?
+    check_base(m,h0,"after_load")?
+    out("final,adapter_params,${params_hash(ps)?}")?
+    out("final,loaded_params,${params_hash(loaded.ps)?}")?
+    let merged = bloodtorch.lora_merge(g,flat,sp,ps)?
+    check_base(m,h0,"after_merge")?
+    std.sys.Fs.write("$dir/merged.btp1",bloodtorch.lora_btp1(g,tok,merged)?)?
+    out("file,adapter.btl,${adapter.len()}")?
+    out("file,merged.btp1,${4*merged.len()+28+8*tok.merges.len()}")?
+    // Unloading: the empty set is the frozen base again, with the predictions of the beginning bit for bit; the adapter's differ.
+    out("unload,original_vs_unloaded,${max_diff(original,logits(m,sp,empty,held_ids)?)}")?
+    out("unload,original_vs_adapted,${max_diff(original,adapted)}")?
+    out("peak,${std.perf.peak_rss_bytes() ?? 0}")?
+}
+
+fn error_name(e: bloodtorch.LoraError) -> str {
+    match e {
+        .Base => "Base",
+        .Tokenizer => "Tokenizer",
+        .Malformed { at } => "Malformed",
+        .Mismatch => "Mismatch",
+        .Spec => "Spec",
+        _ => "Other",
+    }
+}
+
+fn refusal(bytes: [u8], m: bloodtorch.Gpt2Tape, tok: bloodtorch.Tokenizer, name: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let r: str = try { let _ = bloodtorch.lora_load(bytes,m,tok)?; "loaded" } catch { e => error_name(e) }
+    out("refuse,$name,$r")?
+}
+
+fn reload(dir: str, vocab: u64) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, bloodtorch.Gpt2TapeError, bloodtorch.LoraError, bloodtorch.TapeError } {
+    let base = bloodtorch.frozen_model(std.sys.Fs.read("$dir/base.btp1")?,1)?
+    let m = bloodtorch.Gpt2Tape.new(base.g,base.p)?
+    out("reload,base,${bloodtorch.lora_short(m.hash())}")?
+    let sp = spec(base.g)
+    let tok = base.tok
+    let (held_ids,held_targets) = rows(1)
+    let adapter = std.sys.Fs.read("$dir/adapter.btl")?
+    let file = bloodtorch.lora_load(adapter,m,tok)?
+    out("reload,adapter_loss,${bloodtorch.lora_eval(m,file.spec,file.ps,held_ids,held_targets,LEN)?}")?
+    let merged = bloodtorch.frozen_model(std.sys.Fs.read("$dir/merged.btp1")?,1)?
+    let mm = bloodtorch.Gpt2Tape.new(merged.g,merged.p)?
+    let empty = bloodtorch.ParamSet.new()
+    out("reload,merged_loss,${bloodtorch.lora_eval(mm,sp,empty,held_ids,held_targets,LEN)?}")?
+    out("reload,merged_vs_adapter_logits,${max_diff(logits(mm,sp,empty,held_ids)?,logits(m,file.spec,file.ps,held_ids)?)}")?
+    let top: f32 = 0.0
+    for v in logits(m,file.spec,file.ps,held_ids)? { top = std.f32.max(top,std.f32.abs(v)) }
+    out("reload,adapter_logits_max_abs,$top")?
+    out("reload,base_vs_merged_logits,${max_diff(logits(mm,sp,empty,held_ids)?,logits(m,sp,empty,held_ids)?)}")?
+    // The refusals, each with a single fault and the unchanged file as the control.
+    refusal(adapter,m,tok,"control")?
+    refusal(adapter,mm,merged.tok,"other_base")?
+    refusal(adapter,m,tokenizer(vocab,true)?,"other_tokenizer")?
+    refusal(adapter[0..adapter.len()-1],m,tok,"truncated")?
+    let flipped = adapter.clone()
+    flipped[adapter.len()/2] = flipped[adapter.len()/2] ^ 1
+    refusal(flipped,m,tok,"flipped_byte")?
+    out("peak,${std.perf.peak_rss_bytes() ?? 0}")?
+}
+
+fn resume(dir: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, bloodtorch.Gpt2TapeError, bloodtorch.LoraError, bloodtorch.OptimError, bloodtorch.TapeError, bloodtorch.ParamBytesError } {
+    let base = bloodtorch.frozen_model(std.sys.Fs.read("$dir/base.btp1")?,1)?
+    let m = bloodtorch.Gpt2Tape.new(base.g,base.p)?
+    let file = bloodtorch.lora_load(std.sys.Fs.read("$dir/adapter_20.btl")?,m,base.tok)?
+    let o = optimizer(file.ps)?
+    file.resume(mut o)?
+    out("resume,steps_restored,${o.steps}")?
+    let (ids,targets) = rows(0)
+    let ps = file.ps
+    for _ in 0..STEPS_SECOND { let _ = bloodtorch.lora_step(m,file.spec,mut ps,mut o,ids,targets,LEN)? }
+    out("resume,steps,${o.steps}")?
+    out("final,resumed_params,${params_hash(ps)?}")?
+    let (held_ids,held_targets) = rows(1)
+    out("resume,held_out,${bloodtorch.lora_eval(m,file.spec,ps,held_ids,held_targets,LEN)?}")?
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, bloodtorch.Gpt2TapeError, bloodtorch.LoraError, bloodtorch.OptimError, bloodtorch.TapeError, bloodtorch.ParamBytesError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 5 { fail std.Malformed { at: args.len() } }
+        let layers = std.num.parse_u64(args[0]) ?? 0
+        let width = std.num.parse_u64(args[1]) ?? 0
+        let vocab = std.num.parse_u64(args[2]) ?? 0
+        let g = bloodtorch.GPT { layers, width, vocab, absolute_head: 64 }
+        if !bloodtorch.Gpt2Tape.config_error(g).is_empty() { fail std.Malformed { at: 0 } }
+        if args[3] == "train" { train(g,args[4])? }
+        else if args[3] == "reload" { reload(args[4],vocab)? }
+        else if args[3] == "resume" { resume(args[4])? }
+        else { fail std.Malformed { at: 3 } }
+    }
+}
