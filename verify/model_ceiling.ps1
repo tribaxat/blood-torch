@@ -1,7 +1,7 @@
 #Requires -Version 7.4
 # Model ceiling of 1,400,000,000 parameters (issue 133). CPU part: the planner tests and the CPU `plan` of the three
 # candidate shapes, the boundary of the ceiling and the unchanged plan below the former ceiling. It needs the root build
-# (`build.ps1`) and runs in no workflow. With -Gpu: builds the graphs of the candidates device-free and compares plan with
+# (`build.ps1`) and runs in the CPU workflow. With -Gpu: builds the graphs of the candidates device-free and compares plan with
 # allocation, opens a downscaled accumulating recompute graph on the GPU and compares its allocation with the plan, and
 # checks that the CUDA worker refuses a plan that does not fit before it builds any host state. Run the GPU part alone
 # under the shared GPU lock. Needs `gpu/build.ps1` and `runtime/build.ps1 -Gpu` outputs (it rebuilds the first).
