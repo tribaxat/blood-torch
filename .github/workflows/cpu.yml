@@ -64,6 +64,8 @@ jobs:
         run: ./verify/accumulation.ps1
       - name: Check in-place accumulation plan
         run: ./verify/accumulate_in_place.ps1
+      - name: Check the 1.4 billion parameter ceiling and its plans
+        run: ./verify/model_ceiling.ps1
       - name: Replay a bounded UTF-8 stream
         run: ./verify/stream.ps1
       - name: Check the scale runner on a small CPU fixture

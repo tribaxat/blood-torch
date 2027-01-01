@@ -713,7 +713,7 @@ test "resumable averages keep both predictors and inference uses the average" {
 }
 
 test "recompute plan stores one input per layer and shares the other buffers" {
-    // 24x2048 exceeds the 150M parameter ceiling until #133, so check the same formula at 24x512.
+    // 24x512 keeps this test fast; the full 24x2048 shape is covered in budget_tests and `gpu/run.ps1 ceiling-plan`.
     let g = model("24x512")?
     let plain = memory_plan(g,1,1024,1,false)?
     let kept = plain.recomputing(g,tiled_attention(1024))
@@ -745,9 +745,9 @@ test "the named model limits are exactly where configurations stop being accepte
     assert refused
     assert GPT { vocab: MAX_VOCAB, ..g }.shape_error().is_empty()
     assert !GPT { vocab: MAX_VOCAB+1, ..g }.shape_error().is_empty()
-    // At width 1024 eleven layers fit under the parameter cap and twelve do not.
-    let fits = GPT { layers: 11, width: 1024, ..g }
-    let over = GPT { layers: 12, width: 1024, ..g }
+    // At width 1024 111 layers fit under the parameter cap and 112 do not.
+    let fits = GPT { layers: 111, width: 1024, ..g }
+    let over = GPT { layers: 112, width: 1024, ..g }
     assert fits.count() <= MAX_PARAMS && fits.planning_error().is_empty()
     assert over.count() > MAX_PARAMS && !over.planning_error().is_empty()
 }

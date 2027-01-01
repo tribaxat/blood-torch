@@ -20,6 +20,8 @@ fn Backend.profile(mut engine: Backend, enabled: bool) {}
 fn Backend.elapsed(engine: Backend) -> f32 { 0.0 }
 
 fn backend_name() -> str needs { TrainingHost } fails { std.Malformed } { "cpu" }
+// Free device bytes. The CPU worker has no device, so no device limit applies.
+fn device_available() -> u64 needs { TrainingHost } fails { std.Malformed } { std.u64.MAX }
 fn device_info() -> str needs { TrainingHost } fails { std.Malformed } { "{\"kind\":\"cpu\"}" }
 
 fn Backend.learn(mut engine: Backend, mut s: TrainingState, b: Batch, rate: f32, decay: f32, mut losses: [f32]) -> f32

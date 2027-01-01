@@ -9,7 +9,7 @@ These hold on the CPU and are tested in [budget_tests.blood](../budget_tests.blo
 | Quantity | Limit | Where |
 | --- | --- | --- |
 | Elements of the logits of one update (targets times vocabulary) | at most 2^32 - 1, so 65,535 targets of 65,536 entries are planned and 65,536 are refused | `attention_plan` in [budget.blood](../budget.blood) |
-| Elements of the attention scores of one update | at most 2^32 - 1. No plan reaches it: with 150,000,000 parameters at most 109 heads of 512 keys over 65,536 rows (3.66e9) exist, so this is an untriggerable guard and only its largest accepted plan is tested | the same |
+| Elements of the attention scores of one update | at most 2^32 - 1. Under the former 150,000,000 ceiling no plan reached it. With 1,400,000,000 parameters a width of 4,096 (128 heads) does: 127 rows of 512 keys hold 4,261,412,864 scores and are planned, 128 rows hold exactly 2^32 and are refused. Tested in `budget_tests` | the same |
 | Logits of a supported CUDA geometry | at most 2^28 elements (1 GiB) | `GPT.batch_error` |
 | Bytes of a plan | summed in u64, so a workspace above 2^32 bytes is planned exactly (a CUDA-supported 9-layer plan crosses it between two row counts), and `MemoryPlan.fits` admits it only when the budget is at least its size | `MemoryPlan.fits` |
 

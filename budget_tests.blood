@@ -66,11 +66,112 @@ test "CUDA plans straddling 2^32 workspace bytes are admitted and refused agains
 }
 
 test "plan accepts the largest attention scores the parameter cap allows" {
-    // Scores are capped at 2^32-1 elements, but at most 109 heads (width 3488) of 512 keys over 65,536 rows
-    // (3.66e9) fit in 150,000,000 parameters, so the cap is a guard that no plan reaches.
-    let g = GPT { layers: 1, width: 3488, vocab: 257 }
-    assert plans(g,128,512)
-    assert g.planning_error().is_empty() && !GPT { width: 3584, ..g }.planning_error().is_empty()
+    // Scores are capped at 2^32-1 elements. At width 4096 (128 heads), 127 rows of 512 keys hold 4,261,412,864 of them
+    // and 128 rows hold exactly 2^32, so the guard is reachable under the 1.4e9 parameter ceiling.
+    let g = GPT { layers: 1, width: 4096, vocab: 257 }
+    assert g.planning_error().is_empty()
+    assert plans(g,127,512) && !plans(g,128,512)
+    assert 127u64*512*128*512 == 4261412864 && 128u64*512*128*512 == 4294967296
+    // Tiled attention keeps only a 128-key tile, so the same rows of a long context stay far below it.
+    assert plans(g,16,4096)
+}
+
+// Shapes of the 1.28e9 class and the exact boundaries of the ceilings. Counts are multiples of 32, so no shape has
+// exactly 149,999,999 or 1,400,000,001 parameters: the neighbours are the next multiples of the width.
+priv fn big(layers: u64, width: u64, vocab: u64) -> GPT { GPT { layers, width, vocab } }
+
+test "the parameter ceiling is 1,400,000,000: exact count planned, one more vocabulary row refused" {
+    let at = big(35,1792,28153)
+    assert at.count() == 1400000000 && at.planning_error().is_empty() && plans(at,2,512)
+    let over = big(35,1792,28154)
+    assert over.count() == 1400001792
+    assert over.planning_error() == "model exceeds 1400000000 parameters"
+    assert !plans(over,2,512) && !over.batch_error(2,512,true).is_empty()
+    // The learned memory adds 17 rows of the width to the count. One more layer or that addition also refuses.
+    let mem = GPT { memory: true, ..at }
+    assert mem.count() == 1400000000+17*1792 && !mem.planning_error().is_empty()
+    assert !big(36,1792,28153).planning_error().is_empty()
+    // The same bound from the other side: layers are found by division, with no wrap at the largest width.
+    assert !big(128,4096,65536).planning_error().is_empty() && big(6,4096,257).planning_error().is_empty()
+    assert !big(7,4096,257).planning_error().is_empty()
+    // The three candidate shapes at vocabulary 32,768 of the billion-parameter plan.
+    assert big(24,2048,32768).count() == 1275711488 && big(20,2240,32768).count() == 1278211200
+    assert big(32,1792,32768).count() == 1292594688
+}
+
+test "the former 150,000,000 ceiling no longer refuses and its neighbours plan as in the previous release" {
+    let below = big(17,800,24076)
+    let at = big(17,800,24077)
+    let above = big(17,800,24078)
+    assert below.count() == 149999200 && at.count() == 150000000 && above.count() == 150000800
+    assert below.planning_error().is_empty() && at.planning_error().is_empty() && above.planning_error().is_empty()
+    // v0.6.2 printed this plan for the shape below the old ceiling (CLI plan 17x800 4 128 24076 4). It is unchanged.
+    let m = memory_plan(below,4,128,4,false)?
+    let text = "{\"config\":${below.describe(128)},\"plan\":${m.json()}}"
+    let old = "{\"config\":{\"layers\":17,\"width\":800,\"heads\":25,\"head_width\":32,\"mlp\":3200,\"vocab\":24076,\"context\":128,\"position\":\"rotary\",\"memory\":false,\"params\":149999200},\"plan\":{\"dtype\":\"fp32\",\"unit\":\"bytes\",\"rows\":4,\"context\":128,\"targets\":512,\"parameters\":599996800,\"optimizer\":1199993600,\"persistent\":1799990400,\"cpu\":{\"groups\":4,\"gradient\":2999984000,\"activations\":471996416,\"attention\":117964800,\"logits\":49307648,\"teacher\":0,\"estimated_peak\":5439251456},\"cuda\":{\"supported\":true,\"gradient\":599996800,\"activations\":1120665600,\"attention\":222822400,\"logits\":98615296,\"scratch\":40192,\"workspace\":3842130688,\"teacher\":0,\"device_total\":3842130688,\"host_staging\":47144,\"host_total\":1800037544}}}"
+    assert text == old
+    assert plans(at,4,128) && plans(above,4,128)
+}
+
+test "24x2048 at vocabulary 32,768 plans with recompute and in-place accumulation and is refused without recompute on 24 GiB" {
+    let g = big(24,2048,32768)
+    let device: u64 = 25769803776
+    // 1,024 targets on square attention (2 rows of 512) and on tiled attention (1 row of 1,024).
+    for shape in [(2u64,512u64),(1u64,1024u64)] {
+        let kept = training_plan(g,shape.0,shape.1,1,false,true,true)?
+        assert kept.cuda_supported && kept.parameters == 4*1275711488 && kept.parameters > 4294967296
+        assert kept.activations == (4+24+39)*aligned_bytes(1024*2048) && kept.activations == 562036736
+        assert kept.device_error(device).is_empty() && kept.fits(true,std.u64.MAX,device)
+        assert kept.workspace() < device-DEVICE_HEADROOM
+        // The gradient is one vector: parameters, gradient and both moments are four parameter copies.
+        assert kept.gradient == kept.parameters && kept.optimizer == 2*kept.parameters
+        let plain = training_plan(g,shape.0,shape.1,1,false,true,false)?
+        let short = plain.device_bytes()+DEVICE_HEADROOM-device
+        assert plain.device_bytes() > device && short > 0
+        assert plain.device_error(device) == "the plan needs ${plain.device_bytes()} device bytes and ${DEVICE_HEADROOM} bytes of headroom but the device has ${device}: short by ${short} bytes"
+        assert !plain.fits(true,std.u64.MAX,device) && plain.fits(true,std.u64.MAX,plain.device_bytes())
+    }
+    // Without recompute the activations are 8,086,618,112 bytes, 14 times the recompute plan.
+    assert training_plan(g,2,512,1,false,true,false)?.activations == 8086618112
+    // The other two candidates plan with recompute as well.
+    assert training_plan(big(20,2240,32768),2,512,1,false,true,true)?.device_error(device).is_empty()
+    assert training_plan(big(32,1792,32768),2,512,1,false,true,true)?.device_error(device).is_empty()
+}
+
+test "a device plan fits only at its exact size plus the driver headroom" {
+    let m = training_plan(big(4,128,257),4,128,1,false,false,false)?
+    let need = m.device_bytes()+DEVICE_HEADROOM
+    assert m.device_error(need).is_empty() && !m.device_error(need-1).is_empty()
+    assert device_shortfall(m.device_bytes(),need) == 0 && device_shortfall(m.device_bytes(),need-1) == 1
+    // A device smaller than the headroom alone refuses without wrapping.
+    assert device_shortfall(0,DEVICE_HEADROOM-1) == 1 && device_shortfall(0,0) == DEVICE_HEADROOM
+}
+
+test "the opening budget keeps a budget below the free memory and lowers one above it" {
+    let free: u64 = 8*DEVICE_HEADROOM
+    assert open_device_budget(free-DEVICE_HEADROOM,free) == free-DEVICE_HEADROOM
+    assert open_device_budget(1024,free) == 1024
+    assert open_device_budget(free,free) == free-DEVICE_HEADROOM
+    assert open_device_budget(std.u64.MAX,free) == free-DEVICE_HEADROOM
+    // Free memory below the headroom leaves no budget and does not wrap.
+    assert open_device_budget(std.u64.MAX,DEVICE_HEADROOM-1) == 0
+}
+
+test "the batch cap bounds rows, context and vocabulary of a billion-parameter shape" {
+    let g = big(24,2048,32768)
+    // Logits of one update: at most 2^28 elements, so 8,192 targets at vocabulary 32,768.
+    assert g.batch_error(64,128,true).is_empty() && !g.batch_error(65,128,true).is_empty()
+    assert g.batch_error(8,1024,true).is_empty() && !g.batch_error(9,1024,true).is_empty()
+    // Rows times context at most 65,536, context at most 4,096, with a small vocabulary.
+    let narrow = big(24,2048,257)
+    assert narrow.batch_error(16,4096,true).is_empty() && !narrow.batch_error(17,4096,true).is_empty()
+    assert !narrow.batch_error(0,128,true).is_empty() && !narrow.batch_error(1,4128,true).is_empty()
+    assert plans(narrow,16,4096) && !plans(narrow,17,4096)
+    // The vocabulary side: training stops at 32,768 entries, planning at 65,536. A plan above the training cap is computed but not CUDA-supported.
+    let wide = big(24,2048,65536)
+    assert wide.planning_error().is_empty() && !wide.batch_error(32,128,true).is_empty()
+    assert plans(wide,32,128) && !memory_plan(wide,32,128,1,false)?.cuda_supported
+    assert !big(24,2048,65537).planning_error().is_empty()
 }
 
 // Stand-in for the builder: a gradient range of 1000 floats at offset 100, inside a workspace.
