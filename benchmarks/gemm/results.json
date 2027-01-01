@@ -1,0 +1,55 @@
+{
+  "meta": {
+    "smoke": false,
+    "revision": "3f183a68b259643807ccdfcf006b53ef21b81c69",
+    "dirty": false,
+    "started_utc": "2027-01-01T06:12:26.8252644Z",
+    "gpu": "NVIDIA GeForce RTX 3090",
+    "driver_version": "621.14",
+    "memory_total_mib": 24576,
+    "compute_cap": "8.6",
+    "clocks_sm_mhz_before": 210,
+    "clocks_max_sm_mhz": 2130,
+    "power_draw_w_before": "39.44",
+    "temperature_c_before": 44,
+    "power_limit_w": "350.00",
+    "gpu_load_before": [
+      4,
+      0,
+      3,
+      0
+    ],
+    "other_compute_processes_before": 28,
+    "cuda_toolkit": "cu13",
+    "blood": "blood 0.0.25 (#02fef4fd, store vintage #e480e909)",
+    "clang": "clang version 23.1.8 (https://github.com/llvm/llvm-project.git 8bd1f7f0e77138b8a5a310dd1d74e74510aa32a3)",
+    "os": "Microsoft Windows NT 10.0.26300.0",
+    "cpu": "AMD Ryzen 7 5700X 8-Core Processor",
+    "program_sha256": "AFFCC893C6E855180EC13455D1B2122C8F9AC80549AE99D785739319E965836C",
+    "sgemm": "cublasSgemm_v2 with the default math mode: FP32 on the CUDA cores, no TF32",
+    "gemm_ex": "cublasGemmEx, A and B CUDA_R_16BF, C CUDA_R_32F, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT",
+    "layout": "row-major C[m,n] = A[m,k]*B[k,n] as column-major C^T = B^T A^T, no transposes",
+    "data": "synthetic, uniform in [-1,1), the FP32 operands are the BF16 values widened",
+    "timing_boundary": "CUDA events around 50 back-to-back calls after a stream sync, stream sync after. Windows alternate fp32, bf16.",
+    "warmup_windows": 3,
+    "sample_windows": 15,
+    "calls_per_window": 50,
+    "guard": "before timing the program asserts that the BF16 product agrees with the FP32 product within 1e-4 of the largest value",
+    "run_seconds": 2.8,
+    "cuda_device": "NVIDIA GeForce RTX 3090",
+    "gpu_after": "1185 MiB, 1725 MHz, 180.09 W, 51.91",
+    "finished_utc": "2027-01-01T06:12:48.3355965Z"
+  },
+  "checks": [
+    {
+      "shape": "2048x4096x1024",
+      "largest": 56.484046936035156,
+      "largest_difference": 9.5367431640625E-05
+    },
+    {
+      "shape": "2048x2048x2048",
+      "largest": 77.13846588134766,
+      "largest_difference": 0.0001220703125
+    }
+  ]
+}

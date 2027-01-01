@@ -169,7 +169,22 @@ fn require_budget(plan: MemoryPlan, host: u64, device: u64) needs { std.sys.Stdi
     }
 }
 
+// The optional `device` of the opening request. Checked before anything is opened, read or allocated.
+fn check_device(req: std.json.Cursor) needs { std.sys.Stdio } fails { std.Malformed, std.json.Bad } {
+    if req.get_field("device")? is .None { return }
+    let name = req.str_or("device","")?
+    let r = try { DeviceRequest.parse(name)? } catch { _ => {
+        std.sys.Stdio.eprintln("Use device auto, cpu, cuda or cuda:N.")
+        fail std.Malformed { at: 0 }
+    } }
+    if !device_served(r) {
+        std.sys.Stdio.eprintln("Device $name is unavailable in the ${if cuda_backend() { "cuda" } else { "cpu" }} worker.")
+        fail std.Malformed { at: 0 }
+    }
+}
+
 fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    check_device(req)?
     let report_predictor = predictor_requested(req,false)?
     let docs = req.field("docs")?.decode<Vec<str>>()?
     let seed = req.u64_or("seed",42)?
@@ -587,7 +602,7 @@ fn serve() needs { TrainingHost } fails { std.sys.IoError, std.Malformed, std.js
     let g = job.state.g
     let device = backend_name()?
     let extra = if job.report_predictor { ",\"predictor\":${job.predictor()}" } else { "" }
-    reply("{\"device\":${std.json.encode(device)},\"dtype\":\"${job.precision.name()}\",\"storage\":\"fp32\",\"loss_scale\":${job.precision.scale},\"params\":${g.count()},\"width\":${g.width},\"vocab\":${g.vocab},\"memory\":${g.memory},\"step\":${job.state.opt.step},\"rows\":${job.rows},\"targets\":${job.rows*job.context},\"config\":${g.describe(job.context)},\"starts\":${std.json.encode(job.starts)},\"worker_version\":\"$WORKER_VERSION\",\"protocol\":$WORKER_PROTOCOL,\"limits\":{\"max_params\":$MAX_PARAMS,\"max_context\":$MAX_CONTEXT,\"max_vocab\":$MAX_VOCAB,\"snapshot_budget\":${std.num.min(job.snapshot_budget,MAX_SNAPSHOT)},\"snapshot_max\":$MAX_SNAPSHOT},\"device_info\":${device_info()?},\"recompute\":${job.recompute}$extra}")?
+    reply("{\"device\":${std.json.encode(device)},\"dtype\":\"${job.precision.name()}\",\"storage\":\"fp32\",\"loss_scale\":${job.precision.scale},\"params\":${g.count()},\"width\":${g.width},\"vocab\":${g.vocab},\"memory\":${g.memory},\"step\":${job.state.opt.step},\"rows\":${job.rows},\"targets\":${job.rows*job.context},\"config\":${g.describe(job.context)},\"starts\":${std.json.encode(job.starts)},\"worker_version\":\"$WORKER_VERSION\",\"protocol\":$WORKER_PROTOCOL,\"limits\":{\"max_params\":$MAX_PARAMS,\"max_context\":$MAX_CONTEXT,\"max_vocab\":$MAX_VOCAB,\"snapshot_budget\":${std.num.min(job.snapshot_budget,MAX_SNAPSHOT)},\"snapshot_max\":$MAX_SNAPSHOT},\"device_info\":${device_info()?},\"recompute\":${job.recompute},\"requested\":${std.json.encode(std.json.Cursor.new(init).str_or("device","default")?)}$extra}")?
     loop {
         let line = r.line()?
         if line.is_empty() || line.trim() == "quit" { break }

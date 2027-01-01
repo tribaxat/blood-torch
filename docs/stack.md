@@ -9,6 +9,7 @@ Toolchain and layout checked against `1fa3927` on 29 December 2026. See the [roo
 | Root `*.blood` | CPU library, tensors, tape, model, optimizers, tokenizer and checkpoints. Tests are in `checks.blood`, `stories.blood` and `*_tests.blood`. | Package `bloodtorch` |
 | [cli](../cli/main.blood) | Command-line trainer | Package `btcli`, imports the root package |
 | [gpu](../gpu/main.blood) | CUDA graph, PTX generation, cuBLAS bindings and standalone trainer | Built from staged copies in `runs/gpu-build` |
+| [Conformance suite](conformance.md) | `conformance.blood` (CPU reference, pinned fixture, `measure`) and `verify/conformance-cuda.blood.txt`: what a CPU or CUDA candidate must reproduce and with which tolerances |
 | [Backend contract](backend.md) | `backend_contract.blood` (CPU adapter, shared types) and `gpu/backend_cuda.blood` (CUDA adapter): device request, capabilities, dispatch counts, memory accounting | Root module in the library. The CUDA adapter is in the CUDA build only |
 | [vulkan](vulkan.md) | Vulkan binding, SPIR-V generator, matrix product, GELU, layer norm and one training update with their check. Not used by the trainer or workers yet. | Built from staged copies in `runs/vulkan-build`, with the root model as reference |
 | [runtime](../runtime/README.md) | JSON-lines training workers for CPU and CUDA | Built from staged copies in `runs/worker-cpu` and `runs/worker-cuda` |
@@ -80,6 +81,7 @@ No single local command matches CI. `build.ps1` covers its library step. Select 
 | Library API | [Library guide](library.md) |
 | Paired image and text inputs, preprocessing version 1 | [Paired inputs](paired-inputs.md) |
 | Reference tokens, logits and continuations, version 1 | [Reference fixtures](reference-fixtures.md) |
+| Patch embedding, patch order and position tables | [Patch embedding](patch-embedding.md) |
 
 ## Boundaries
 

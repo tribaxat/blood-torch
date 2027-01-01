@@ -1,0 +1,358 @@
+namespace cuda_conformance
+
+// Compares the CUDA trainer with the CPU reference of conformance.blood (docs/conformance.md) on the
+// pinned fixture: inference, the loss, gradient, clip and AdamW moments of one update, a reduction
+// over chunks, the next step and a replay from a restored state, a save and reload in both
+// directions, refusals, transfers of non-contiguous views and cleanup. Every quantity is its own
+// measure line with its own pinned tolerance. Nothing here is timed.
+
+struct Tally { measures: u64 = 0, cases: u64 = 0, bad: u64 = 0 }
+
+fn report(mut t: Tally, m: bloodtorch.Measure) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    t.measures = t.measures+1
+    if !m.ok() { t.bad = t.bad+1 }
+    std.sys.Stdio.write_out("${m.line()}\n")?
+}
+
+fn note(mut t: Tally, name: str, ok: bool) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    t.cases = t.cases+1
+    if !ok { t.bad = t.bad+1 }
+    std.sys.Stdio.write_out("case $name ${if ok { "pass" } else { "FAIL" }}\n")?
+}
+
+fn copy(x: [f32]) -> Vec<f32> {
+    let out = Vec.new<f32>()
+    for v in x { out.push(v) }
+    out
+}
+
+fn open_trainer(c: bloodtorch.Case, p: [f32], opt: bloodtorch.AdamW) -> bloodtorch.GpuTrainer
+    needs { bloodtorch.Cuda, std.sys.Stdio } fails { std.Malformed } {
+    bloodtorch.GpuTrainer.open_mode(c.g,p,opt,c.rows,c.context,true)?
+}
+
+// One committed update on the device from explicit chunk masks. The loss is the sum over valid targets.
+fn device_update(mut tr: bloodtorch.GpuTrainer, c: bloodtorch.Case, masks: [Vec<f32>], rate: f32, decay: f32) -> (f64,f32)
+    needs { bloodtorch.Cuda, std.sys.Stdio } fails { std.Malformed } {
+    let total: f64 = 0.0
+    let norm: f32 = 0.0
+    for i in 0..masks.len() {
+        let last = i+1 == masks.len()
+        let r = tr.micro(c.batch(),masks[i],i == 0,if last { c.valid() } else { 0 },rate,decay)?
+        total = total+r.0.to_f64()
+        if last { norm = r.1 }
+    }
+    (total,norm)
+}
+
+fn clip_of(norm: f32) -> f32 { std.f32.min(1.0,1.0/(norm+0.000001)) }
+
+// Compare one committed update with the CPU reference that started from the same state. The device
+// state is downloaded once here, and the reference arrays are advanced in place for the next step.
+fn compare_update(mut t: Tally, label: str, lim: bloodtorch.Limits, mut tr: bloodtorch.GpuTrainer, c: bloodtorch.Case, masks: [Vec<f32>],
+    mut p: [f32], mut opt: bloodtorch.AdamW) -> (f64,bloodtorch.Reference,Vec<f32>,bloodtorch.AdamW)
+    needs { bloodtorch.Cuda, std.sys.Stdio, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let rate: f32 = 0.002
+    let decay: f32 = 0.05
+    let hp0 = Vec.filled<f32>(c.g.count(),0.0)
+    let before = bloodtorch.AdamW.new(c.g.count())
+    tr.download(mut hp0,mut before)?
+    let dev = device_update(mut tr,c,masks,rate,decay)?
+    let hp = Vec.filled<f32>(c.g.count(),0.0)
+    let hopt = bloodtorch.AdamW.new(c.g.count())
+    tr.download(mut hp,mut hopt)?
+    let start = copy(p)
+    let ref = bloodtorch.reference_step(c,mut p,mut opt,c.mask,rate,decay)?
+    report(mut t,bloodtorch.measure_scalar("$label loss",dev.0,ref.loss,lim.loss))?
+    report(mut t,bloodtorch.measure_scalar("$label norm",dev.1.to_f64(),ref.norm.to_f64(),lim.norm))?
+    report(mut t,bloodtorch.measure_scalar("$label clip",clip_of(dev.1).to_f64(),ref.clip.to_f64(),lim.clip))?
+    // A step changes the first moment by 0.1 * clip * gradient, so the device gradient is read back from the
+    // moments before and after, both downloaded from the device.
+    let seen = Vec.new<f32>()
+    for i in 0..hopt.first.len() { seen.push((hopt.first[i]-0.9*before.first[i])/(0.1*clip_of(dev.1))) }
+    report(mut t,bloodtorch.measure("$label gradient",seen,ref.gradient,lim.gradient))?
+    report(mut t,bloodtorch.measure("$label second moment",hopt.second,opt.second,lim.second))?
+    report(mut t,bloodtorch.measure("$label first moment",hopt.first,opt.first,lim.gradient))?
+    report(mut t,bloodtorch.measure("$label weights",hp,p,lim.weights))?
+    // The step itself: weights after minus weights before, against its own scale, so decay and the rate are seen.
+    let moved = bloodtorch.update_delta(hp,hp0)
+    report(mut t,bloodtorch.measure("$label update",moved,bloodtorch.update_delta(p,start),lim.update))?
+    note(mut t,"$label step counters agree",before.step+1 == hopt.step && hopt.step == opt.step)?
+    // Controls: the same device values against a reference with the wrong mask or the wrong step are refused.
+    let wrong = bloodtorch.mask_rows(c.mask,c.context,[true,true,true,false])
+    let other = bloodtorch.reference_gradient(c,hp0,wrong)?
+    note(mut t,"$label control a reference without row 3 is refused",!bloodtorch.measure_scalar("control",dev.0,other.loss,lim.loss).ok())?
+    note(mut t,"$label control the weights of the step before are refused",!bloodtorch.measure("control",hp,hp0,lim.weights).ok())?
+    // The same update on the CPU without weight decay, and with half the rate, must be refused.
+    let plain = bloodtorch.AdamW { first: copy(before.first), second: copy(before.second), step: before.step }
+    let nodecay = copy(hp0)
+    let _ = bloodtorch.reference_step(c,mut nodecay,mut plain,c.mask,rate,0.0)?
+    note(mut t,"$label control an update without weight decay is refused",!bloodtorch.measure("control",moved,bloodtorch.update_delta(nodecay,hp0),lim.update).ok())?
+    let slow = bloodtorch.AdamW { first: copy(before.first), second: copy(before.second), step: before.step }
+    let halved = copy(hp0)
+    let _ = bloodtorch.reference_step(c,mut halved,mut slow,c.mask,rate*0.5,decay)?
+    note(mut t,"$label control an update at half the rate is refused",!bloodtorch.measure("control",moved,bloodtorch.update_delta(halved,hp0),lim.update).ok())?
+    (dev.0,ref,hp,hopt)
+}
+
+// Saves never replace a file.
+fn save(path: str, bytes: [u8]) needs { std.sys.Host } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path,.CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd,bytes)?
+}
+
+fn whole(c: bloodtorch.Case) -> Vec<Vec<f32>> {
+    let m = Vec.new<Vec<f32>>()
+    m.push(copy(c.mask))
+    m
+}
+
+// Chunk masks for a batch: 0 is the whole batch, 1 splits the rows in two, 2 gives one row to each chunk.
+fn chunks(c: bloodtorch.Case, how: u64) -> Vec<Vec<f32>> {
+    let groups = Vec.new<Vec<bool>>()
+    let count: u64 = if how == 0 { 1 } else if how == 1 { 2 } else { 4 }
+    for k in 0..count {
+        let keep = Vec.filled<bool>(4,false)
+        for r in 0..4 { if r%count == k { keep[r] = true } }
+        groups.push(keep)
+    }
+    let m = Vec.new<Vec<f32>>()
+    for g in groups { m.push(bloodtorch.mask_rows(c.mask,c.context,g)) }
+    m
+}
+
+fn inference(mut t: Tally, lim: bloodtorch.Limits) needs { bloodtorch.Cuda, std.sys.Stdio, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let c = bloodtorch.conformance_case(0)?
+    let p = c.g.init(17)
+    let tr = open_trainer(c,p,bloodtorch.AdamW.new(c.g.count()))?
+    // Logits of the last answer position of rows 0, 1 (a repeat) and 2 (another answer).
+    let dec = bloodtorch.Decoder.open(tr,1073741824)?
+    for row in [0u64,1,2] {
+        let ids = c.x[(row*c.context)..(row*c.context+c.lengths[row])]
+        dec.prefill(ids)?
+        let got = Vec.filled<f32>(c.g.vocab,0.0)
+        dec.d.get(dec.logits,mut got)?
+        let want = bloodtorch.reference_logits(c,p,row)
+        report(mut t,bloodtorch.measure("inference logits row $row",got,want,lim.logits))?
+        let top = dec.prediction()?
+        let best: u64 = 0
+        for k in 0..want.len() { if want[k] > want[best] { best = k } }
+        note(mut t,"inference next id row $row equals the reference",top.0 == best)?
+    }
+    // A summed loss over the positions of one row, including the padding that must not matter.
+    let sc = bloodtorch.Scorer.open(tr,1073741824)?
+    let ids = Vec.new<u64>()
+    for i in 0..45 { ids.push(c.x[i]) }
+    ids.push(c.y[44])
+    let mask = Vec.filled<f32>(c.mask.len(),0.0)
+    for i in 0..45 { mask[i] = 1.0 }
+    let ref = bloodtorch.reference_gradient(c,p,mask)?
+    report(mut t,bloodtorch.measure_scalar("inference score",sc.nats(tr,ids)?,ref.loss,lim.loss))?
+    dec.d.close()?
+    sc.d.close()?
+    tr.close()?
+}
+
+fn masks_and_repeats(mut t: Tally, lim: bloodtorch.Limits) needs { bloodtorch.Cuda, std.sys.Stdio, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    let c = bloodtorch.conformance_case(0)?
+    let p = c.g.init(17)
+    let tr = open_trainer(c,p,bloodtorch.AdamW.new(c.g.count()))?
+    let losses = Vec.new<f64>()
+    for row in 0..4 {
+        let keep = Vec.filled<bool>(4,false)
+        keep[row] = true
+        let mask = bloodtorch.mask_rows(c.mask,c.context,keep)
+        // A zero divisor reads the loss without an update: the accumulator is cleared by the next first packet.
+        let r = tr.micro(c.batch(),mask,true,0,0.002,0.05)?
+        losses.push(r.0.to_f64())
+        let ref = bloodtorch.reference_gradient(c,p,mask)?
+        report(mut t,bloodtorch.measure_scalar("mask row $row loss",r.0.to_f64(),ref.loss,lim.loss))?
+    }
+    report(mut t,bloodtorch.measure_scalar("repeated row loss",losses[1],losses[0],lim.repeat))?
+    note(mut t,"a row with another answer on the same prompt scores differently",std.f32.abs((losses[2]-losses[0]).to_f32()) > 0.01)?
+    // Padding ids are not read by any target: other ids there give the same loss.
+    let other = bloodtorch.conformance_case(0)?
+    for i in 45..128 { other.x[i] = 77; other.y[i] = 91 }
+    let only = Vec.filled<bool>(4,false)
+    only[0] = true
+    let keep = bloodtorch.mask_rows(c.mask,c.context,only)
+    let r = tr.micro(other.batch(),keep,true,0,0.002,0.05)?
+    report(mut t,bloodtorch.measure_scalar("padding ids loss",r.0.to_f64(),losses[0],lim.repeat))?
+    // Counterexample: a changed prompt id is seen.
+    let moved = bloodtorch.conformance_case(0)?
+    moved.x[3] = moved.x[3]%250+1
+    let m = tr.micro(moved.batch(),keep,true,0,0.002,0.05)?
+    note(mut t,"a changed input id changes the loss",std.f32.abs(m.0-r.0) > 0.0001)?
+    tr.close()?
+}
+
+fn training(mut t: Tally, lim: bloodtorch.Limits) needs { bloodtorch.Cuda, std.sys.Stdio, std.tasks.Tasks, std.sys.Host } fails { std.Malformed, std.sys.IoError } {
+    let c = bloodtorch.conformance_case(0)?
+    let next = bloodtorch.conformance_case(1)?
+    let p0 = c.g.init(17)
+    let names = ["whole","split 2","split 4"]
+    let replay_p = Vec.new<f32>()
+    let replay_o = bloodtorch.AdamW.new(c.g.count())
+    let cpu_p = Vec.new<f32>()
+    let cpu_o = bloodtorch.AdamW.new(c.g.count())
+    let clipped = false
+    for how in 0..3 {
+        let p = copy(p0)
+        let opt = bloodtorch.AdamW.new(c.g.count())
+        let tr = open_trainer(c,p,opt)?
+        let step = compare_update(mut t,"step1 ${names[how]}",lim,mut tr,c,chunks(c,how),mut p,mut opt)?
+        std.sys.Stdio.write_out("info step1 ${names[how]} pre-clip norm ${step.1.norm} clip ${step.1.clip}\n")?
+        if how == 0 { clipped = step.1.clip < 1.0 }
+        if how == 0 {
+            // The next step continues on the device, and the reference continues from its own state.
+            let second = compare_update(mut t,"step2",lim,mut tr,next,whole(next),mut p,mut opt)?
+            // Replay: a new trainer from the downloaded state after step one takes the same second step.
+            replay_p = copy(step.2)
+            replay_o = bloodtorch.AdamW { first: copy(step.3.first), second: copy(step.3.second), step: step.3.step }
+            let again = open_trainer(c,replay_p,replay_o)?
+            let loss = device_update(mut again,next,whole(next),0.002,0.05)?
+            report(mut t,bloodtorch.measure_scalar("replay loss against the continuing device",loss.0,second.0,lim.replay_loss))?
+            report(mut t,bloodtorch.measure_scalar("replay loss against the CPU",loss.0,second.1.loss,lim.loss))?
+            again.close()?
+            cpu_p = copy(p)
+            cpu_o = bloodtorch.AdamW { first: copy(opt.first), second: copy(opt.second), step: opt.step }
+            // A refused packet leaves the state: a mask of 0.5 is refused, and the valid step after it still matches.
+            let bad = Vec.filled<f32>(next.mask.len(),0.0)
+            bad[3] = 0.5
+            let refused = try { let _ = tr.micro(next.batch(),bad,true,1,0.002,0.05)?; false } catch { std.Malformed { .. } => true }
+            note(mut t,"the device refuses a mask value of 0.5",refused)?
+        }
+        tr.close()?
+    }
+    // Clipping on and off: the same weights and a batch whose mean gradient is small or large.
+    let lo = c.g.init(17)
+    for i in 0..lo.len() { lo[i] = lo[i]*0.25 }
+    let ref = bloodtorch.reference_gradient(c,lo,c.mask)?
+    std.sys.Stdio.write_out("info quarter weights pre-clip norm ${ref.norm} clip ${ref.clip}\n")?
+    let opt = bloodtorch.AdamW.new(c.g.count())
+    let tr = open_trainer(c,lo,opt)?
+    let scaled = compare_update(mut t,"small weights",lim,mut tr,c,whole(c),mut lo,mut opt)?
+    tr.close()?
+    note(mut t,"the two weight scales cover a clipped and an unclipped update",clipped && ref.clip == 1.0 && scaled.1.clip == 1.0)?
+    // Cross-backend files. CPU to device: the file holds the state after step one, the device takes step two.
+    let state = bloodtorch.conformance_state(c,cpu_p,cpu_o)?
+    save("cpu_state.btr",bloodtorch.checkpoint(state,true))?
+    note(mut t,"a file that exists is not replaced",try { save("cpu_state.btr",[1u8])?; false } catch { _ => true })?
+    let loaded = bloodtorch.restore_training(std.sys.Fs.read_regular_bounded_nofollow("cpu_state.btr",67108864)?,1,true)?
+    note(mut t,"the reloaded CPU state has the saved step",loaded.opt.step == 2)?
+    let third = bloodtorch.conformance_case(2)?
+    let tr2 = open_trainer(c,loaded.p,loaded.opt)?
+    let q = copy(cpu_p)
+    let o = bloodtorch.AdamW { first: copy(cpu_o.first), second: copy(cpu_o.second), step: cpu_o.step }
+    let crossed = compare_update(mut t,"file cpu to device step3",lim,mut tr2,third,whole(third),mut q,mut o)?
+    // Device to CPU: the device state goes to a file, and the CPU reads it and takes the same step.
+    let device_state = bloodtorch.conformance_state(c,crossed.2,crossed.3)?
+    save("device_state.btr",bloodtorch.checkpoint(device_state,true))?
+    let back = bloodtorch.restore_training(std.sys.Fs.read_regular_bounded_nofollow("device_state.btr",67108864)?,1,true)?
+    report(mut t,bloodtorch.measure("file device to cpu weights",back.p,crossed.2,bloodtorch.Tolerance { abs: 0.0, rel: 0.0 }))?
+    report(mut t,bloodtorch.measure("file device to cpu first moment",back.opt.first,crossed.3.first,bloodtorch.Tolerance { abs: 0.0, rel: 0.0 }))?
+    let fourth = bloodtorch.conformance_case(3)?
+    let dev4 = device_update(mut tr2,fourth,whole(fourth),0.002,0.05)?
+    let cpu4 = bloodtorch.reference_step(fourth,mut back.p,mut back.opt,fourth.mask,0.002,0.05)?
+    report(mut t,bloodtorch.measure_scalar("file device to cpu next loss",cpu4.loss,dev4.0,lim.loss))?
+    tr2.close()?
+}
+
+fn refusals(mut t: Tally) needs { bloodtorch.Cuda, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let c = bloodtorch.conformance_case(0)?
+    let p = c.g.init(17)
+    let opt = bloodtorch.AdamW.new(c.g.count())
+    let none = try { let _ = bloodtorch.GpuTrainer.open_mode(c.g,p,opt,0,128,true)?; false } catch { std.Malformed { .. } => true }
+    note(mut t,"a trainer with no rows is refused",none)?
+    let both = bloodtorch.Precision { fp16: true, bf16: true }
+    let mixed = try { let _ = bloodtorch.GpuTrainer.open_precision(c.g,p,opt,4,128,true,both)?; false } catch { std.Malformed { .. } => true }
+    note(mut t,"FP16 together with BF16 is refused",mixed)?
+    let short = try { let _ = bloodtorch.GpuTrainer.open_mode(c.g,p[0..10],opt,4,128,true)?; false } catch { std.Malformed { .. } => true }
+    note(mut t,"a weight vector of the wrong length is refused",short)?
+    let tr = open_trainer(c,p,opt)?
+    let ids = bloodtorch.Batch { x: c.x.clone(), y: c.y.clone() }
+    ids.x[0] = c.g.vocab
+    let out = try { let _ = tr.micro(ids,c.mask,true,1,0.002,0.05)?; false } catch { std.Malformed { .. } => true }
+    note(mut t,"an id outside the vocabulary is refused",out)?
+    tr.close()?
+    // The cached decoder needs a model without the auxiliary memory. The refusal leaves the trainer usable.
+    let memory = bloodtorch.GPT { memory: true, ..c.g }
+    let q = memory.init(17)
+    let mt = bloodtorch.GpuTrainer.open_mode(memory,q,bloodtorch.AdamW.new(memory.count()),c.rows,c.context,true)?
+    let nodec = try { let _ = bloodtorch.Decoder.open(mt,1073741824)?; false } catch { std.Malformed { .. } => true }
+    let noscore = try { let _ = bloodtorch.Scorer.open(mt,1073741824)?; false } catch { std.Malformed { .. } => true }
+    note(mut t,"a model with auxiliary memory has no device decoder or scorer",nodec && noscore)?
+    mt.close()?
+}
+
+fn same(a: bloodtorch.Tensor, b: bloodtorch.Tensor) -> bool {
+    a.layout().len() == b.layout().len() && bloodtorch.measure("view",a.values(),b.values(),bloodtorch.Tolerance { abs: 0.0, rel: 0.0 }).ok()
+}
+
+fn filled(shape: [u64]) -> bloodtorch.Tensor fails { bloodtorch.TensorError } {
+    let t = bloodtorch.Tensor.zeros(shape)?
+    let v = t.values_mut()
+    for i in 0..v.len() { v[i] = ((i*7) % 17).to_f32()/4.0-2.0 }
+    t
+}
+
+fn transfers(mut t: Tally) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.BackendError, bloodtorch.TensorError, std.sys.IoError } {
+    let b = bloodtorch.CudaBackend.open(.Cuda { index: 0 })?
+    let host = filled([3,5])?
+    let views = [("transposed",host.view().transpose(0,1)?),("sliced",host.view().slice(1,1,4)?),("broadcast",host.view().slice(0,1,2)?.broadcast([4,5])?)]
+    for item in views {
+        let up = bloodtorch.CudaBackend.upload(mut b,item.1)?
+        let down = b.download(up)?
+        note(mut t,"a ${item.0} view uploads its logical contents and downloads them unchanged",same(down,item.1.to_tensor()?))?
+        bloodtorch.CudaBackend.release(mut b,move up)?
+    }
+    // An upload is a copy: a later change of the source is not seen on the device.
+    let mine = filled([3,5])?
+    let up = bloodtorch.CudaBackend.upload(mut b,mine.view())?
+    let before = b.download(up)?
+    let w = mine.values_mut()
+    w[0] = 99.0
+    note(mut t,"an upload does not alias its source",b.download(up)?.values()[0] == before.values()[0] && before.values()[0] != 99.0)?
+    bloodtorch.CudaBackend.release(mut b,move up)?
+    note(mut t,"every released tensor returns its bytes",b.live() == 0)?
+    bloodtorch.CudaBackend.close(move b)?
+}
+
+// A trainer with its decoder and scorer is opened and closed repeatedly. The free device memory after each
+// cycle must not fall by more than the pinned bound, so a leak of the graph or of a scratch buffer shows.
+fn cleanup(mut t: Tally) needs { bloodtorch.Cuda, std.sys.Stdio } fails { bloodtorch.BackendError, std.Malformed, std.sys.IoError } {
+    let c = bloodtorch.conformance_case(0)?
+    let p = c.g.init(17)
+    let probe = bloodtorch.CudaBackend.open(.Cuda { index: 0 })?
+    let free = Vec.new<u64>()
+    for _ in 0..4 {
+        let tr = open_trainer(c,p,bloodtorch.AdamW.new(c.g.count()))?
+        let dec = bloodtorch.Decoder.open(tr,1073741824)?
+        let sc = bloodtorch.Scorer.open(tr,1073741824)?
+        dec.d.close()?
+        sc.d.close()?
+        tr.close()?
+        free.push(probe.free_bytes()?)
+    }
+    let drop = if free[0] > free[3] { free[0]-free[3] } else { 0 }
+    std.sys.Stdio.write_out("info free bytes after each cycle ${free[0]} ${free[1]} ${free[2]} ${free[3]}\n")?
+    note(mut t,"free device memory after four trainer cycles falls by at most 8 MiB (fell $drop)",drop <= 8388608)?
+    bloodtorch.CudaBackend.close(move probe)?
+}
+
+pub fn main() fails { std.Malformed, std.sys.IoError, bloodtorch.BackendError, bloodtorch.TensorError } {
+    provide { std.sys.Host, bloodtorch.Cuda, std.tasks.PoolTasks } {
+        let t = Tally {}
+        let lim = bloodtorch.Limits.pinned()
+        std.sys.Stdio.write_out("device ${bloodtorch.device_name()?}\n")?
+        inference(mut t,lim)?
+        masks_and_repeats(mut t,lim)?
+        training(mut t,lim)?
+        refusals(mut t)?
+        transfers(mut t)?
+        cleanup(mut t)?
+        std.sys.Stdio.write_out("summary measures=${t.measures} cases=${t.cases} failed=${t.bad}\n")?
+        if t.bad > 0 { fail std.Malformed { at: t.bad } }
+    }
+}
