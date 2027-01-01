@@ -1,0 +1,47 @@
+namespace bloodtorch
+
+// The space reservation of snapshot_file.blood on the real file system. Not a root test: runtime/ is not part of the
+// root package, so verify/snapshots.ps1 stages this file with the module and runs it in a package that grants file access.
+// It assumes an NTFS volume with 4 KiB clusters and less than 10 TiB free, so that 10 TiB is a valid file length that
+// the volume cannot hold. On a file system that extends files sparsely the first test fails, which is the point.
+
+priv const SF_TOO_LARGE: u64 = 10995116277760
+
+priv struct SfOutcome { reserved: bool, reserved_size: u64, written_size: u64 }
+
+// Creates `path`, reserves `length` bytes and, when that succeeds, writes `data` from offset zero. The file is closed on return.
+priv fn sf_reserve(path: str, length: u64, data: [u8]) -> SfOutcome needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path,.CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let reserved = reserve_file(fd,length)?
+    let reserved_size = std.sys.Fs.size(fd)?
+    if reserved && !data.is_empty() { std.sys.Fs.write_all(fd,data)? }
+    SfOutcome { reserved, reserved_size, written_size: std.sys.Fs.size(fd)? }
+}
+
+test "a reservation beyond the free space is refused and the caller's cleanup leaves no file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodtorch-reserve")?.keep()
+        let path = std.path.join(dir,"refused.tmp")
+        let r = sf_reserve(path,SF_TOO_LARGE,[])?
+        assert !r.reserved && r.reserved_size == 0 && r.written_size == 0
+        std.sys.Fs.remove(path)?
+        assert std.sys.Fs.list(dir)?.len() == 0
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "a reservation that fits sets the final length and the data written after it fills the file from offset zero" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bloodtorch-reserve")?.keep()
+        let path = std.path.join(dir,"fits.tmp")
+        let b = std.bytes.Bytes.new()
+        b.push_str("BTR3")
+        b.push_u64_le(0x0102030405060708)
+        let r = sf_reserve(path,12,b.view_of())?
+        assert r.reserved && r.reserved_size == 12 && r.written_size == 12
+        let back = std.sys.Fs.read(path)?
+        std.sys.Fs.remove_tree(dir)?
+        assert back.len() == 12 && back[0] == 66 && back[3] == 51 && back[4] == 8 && back[11] == 1
+    }
+}

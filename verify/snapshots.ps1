@@ -73,12 +73,34 @@ function Test-Restart([string]$Name) {
     if ($before -ne (Get-FileHash $a.path).Hash) { throw 'Existing file damaged' }
     $tiny = $open.Clone()
     $tiny.snapshot_budget_bytes = 20
+    # The saved file holds four vectors; the refused one is saved before any step, without the average.
+    $bytes = (Get-Item $a.path).Length-4*[uint64]$first[0].params
     $a.path = "$dir/$Name-denied.btr"
     $kept = Invoke-Session @($tiny,$a,$step)
     if ($kept[1].error -ne 'snapshot_budget' -or $kept[2].step -ne 1) { throw 'Budget refusal failed' }
+    if ([uint64]$kept[1].bytes -ne $bytes -or [uint64]$kept[1].limit -ne 20) { throw "Budget refusal named $($kept[1].bytes) and $($kept[1].limit), expected $bytes and 20" }
     if (Test-Path $a.path) { throw 'Budget refusal left an output' }
 }
 Test-Restart cpu
+# The space reservation of every save (runtime/snapshot_file.blood) on this volume, in a package whose tests may use files.
+$suite = (New-Item -ItemType Directory "$dir/reserve").FullName
+'Package { name: "bloodtorch", test_caps: [.Fs] }' | Set-Content "$suite/package.blood" -Encoding ascii
+Copy-Item "$root/runtime/snapshot_file.blood","$root/runtime/snapshot_file_tests.blood" $suite
+. "$root/scripts/windows.ps1"
+$old = $env:Path,$env:BLOOD_CC,$env:LIB
+Push-Location $suite
+try {
+    $env:Path = "$root/.tools/bin;$root/.tools/llvm/bin;$env:Path"
+    $env:BLOOD_CC = "$root/.tools/llvm/bin/clang-23.exe"
+    $env:LIB = "$msvc\lib\x64;$sdk\ucrt\x64;$sdk\um\x64;$env:LIB"
+    $tests = @(& "$root/.tools/bin/blood.exe" test 2>&1)
+    if ($LASTEXITCODE) { throw "Reservation tests failed: $($tests -join '; ')" }
+    if ($tests[-1] -notmatch 'executed=2 passed=2 failed=0') { throw "Reservation tests did not both run: $($tests[-1])" }
+} finally {
+    Pop-Location
+    $env:Path,$env:BLOOD_CC,$env:LIB = $old
+}
+Write-Output "Reservation: $(($tests | Select-Object -Last 1))"
 if ($Large) {
     $limit = 560000000
     $largeConfig = @{docs=$docs;size='10x608';workers=1;seed=42;snapshot_budget_bytes=$limit}
@@ -119,9 +141,10 @@ if ($Large) {
         $proc.Kill($true)
         if (!$proc.WaitForExit(10000)) { throw 'Writer did not exit' }
         $partial.Refresh()
-        if (!$partial.Exists -or $partial.Length -le 0 -or $partial.Length -ge $file.Length -or (Test-Path $save.path) -or
+        # The writer reserves the whole file before its first byte, so the unreferenced temporary file has the final length.
+        if (!$partial.Exists -or $partial.Length -ne $file.Length -or (Test-Path $save.path) -or
             (Get-FileHash $file.FullName).Hash -ne $good) { throw 'Interrupted save damaged a checkpoint' }
-        Write-Output "Interrupted after $($partial.Length) staged bytes. Previous file unchanged."
+        Write-Output "Interrupted while staging into $($partial.Length) reserved bytes. No final file, previous file unchanged."
     } finally {
         if (!$proc.HasExited) { $proc.Kill($true) }
         $proc.Dispose()

@@ -30,9 +30,11 @@ fn reply(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out("$text\n")?
 }
 
-// Caller-selected file budget with a hard cap of 150M parameters,
-// four FP32 vectors, the maximum merge table, header and counters.
-const MAX_SNAPSHOT: u64 = 2400000068+8*MAX_MERGES
+// Caller-selected file budget. The hard cap is the largest continuation file the planner allows: MAX_PARAMS
+// parameters in four FP32 vectors, the maximum merge table, a 52-byte header and two counters.
+const MAX_SNAPSHOT: u64 = 16*MAX_PARAMS+68+8*MAX_MERGES
+// A BTP2 base keeps the earlier cap, sized for 150M parameters in four vectors, until its own change raises it.
+const MAX_BTP2_BASE: u64 = 2400000068+8*MAX_MERGES
 const DEFAULT_SNAPSHOT_BUDGET: u64 = 521000000
 
 // Reported in the opening reply. Keep equal to the package versions.
@@ -45,10 +47,10 @@ fn unmap_snapshot(move mapping: std.ReadMap) {
 }
 
 // A BTP2 base is read in chunks from `path`. The worker keeps its 128 positions: a table of fewer rows is refused.
-// `tokenizer` is the identity the caller names and the file must store; 0 is refused. The file is capped at MAX_SNAPSHOT
-// like the other formats. A refusal is named on stderr.
+// `tokenizer` is the identity the caller names and the file must store; 0 is refused. The file is capped by the
+// snapshot budget and by MAX_BTP2_BASE. A refusal is named on stderr.
 fn read_btp2(path: str, seed: u64, tokenizer: u64, limit: u64) -> TrainingState needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    try { btp2_frozen_state(path,tokenizer,std.num.min(limit,MAX_SNAPSHOT),seed)? } catch {
+    try { btp2_frozen_state(path,tokenizer,std.num.min(limit,MAX_BTP2_BASE),seed)? } catch {
         e => {
             std.sys.Stdio.eprintln("BTP2 refused: ${e.message()}")
             fail std.Malformed { at: 0 }
@@ -90,8 +92,8 @@ fn read_state(path: str, seed: u64, resume: bool, context: u64, rows: u64, worke
     restore_training(bytes,seed,resume)?
 }
 
-// Limit staging to 64 KiB of vector data per write.
-fn write_vector(fd: std.os.Fd, values: [f32], nonnegative: bool)
+// Limit staging to 64 KiB of vector data per write. Returns the bytes written.
+fn write_vector(fd: std.os.Fd, values: [f32], nonnegative: bool) -> u64
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let chunk = std.bytes.Bytes.with_capacity(65536)
     for v in values {
@@ -103,24 +105,27 @@ fn write_vector(fd: std.os.Fd, values: [f32], nonnegative: bool)
         }
     }
     if !chunk.is_empty() { std.sys.Fs.write_all(fd,chunk.view_of())? }
+    4*values.len()
 }
 
+// The file already has its reserved final length, so the bytes written are counted instead of read back as its size.
 fn stage_state(move fd: std.os.Fd, state: TrainingState, info: Snapshot)
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     defer std.sys.Fs.close(move fd)?
     let b = std.bytes.Bytes.new()
     snapshot_prefix(state,info,mut b)
     std.sys.Fs.write_all(fd,b.view_of())?
-    write_vector(fd,snapshot_weights(state,info.resume),false)?
+    let written = b.len()+write_vector(fd,snapshot_weights(state,info.resume),false)?
     if info.resume {
         b.clear()
         resume_counters(state,mut b)
         std.sys.Fs.write_all(fd,b.view_of())?
+        written = written+b.len()
         for part in resume_vectors(state) {
-            write_vector(fd,part.values,part.nonnegative)?
+            written = written+write_vector(fd,part.values,part.nonnegative)?
         }
     }
-    if std.sys.Fs.size(fd)? != info.length() { fail std.Malformed { at: 0 } }
+    if written != info.length() || std.sys.Fs.size(fd)? != info.length() { fail std.Malformed { at: 0 } }
     std.sys.Fs.sync(fd,.Stable)?
 }
 
@@ -132,13 +137,21 @@ fn write_state(path: str, state: TrainingState, full: bool, context: u64, rows: 
     }
     let info = state.snapshot(full,context,workers,versioned)
     if versioned && rows != default_rows(context) { info.rows = rows }
-    // Refusals before the first write leave the state and every file untouched.
-    if info.length() > std.num.min(limit,MAX_SNAPSHOT) { return "{\"error\":\"snapshot_budget\"}" }
+    // Refusals before the first write leave the state and every file untouched. They name the file's bytes.
+    let length = info.length()
+    let cap = std.num.min(limit,MAX_SNAPSHOT)
+    if length > cap { return "{\"error\":\"snapshot_budget\",\"bytes\":$length,\"limit\":$cap}" }
     if std.sys.Fs.exists(path)? { return "{\"error\":\"path_exists\"}" }
     let seed = std.sys.Fs.temp_seed(path)
     let temp = "$path.${seed.0}.${seed.1}.tmp"
     let fd = std.sys.Fs.open(temp,.CreateNew)?
     defer std.sys.Fs.remove(temp)?
+    // The whole file is reserved before its first byte, so a volume without the space refuses here.
+    let reserved = try { reserve_file(fd,length)? } catch { e => { std.sys.Fs.close_quiet(move fd); fail e } }
+    if !reserved {
+        std.sys.Fs.close(move fd)?
+        return "{\"error\":\"disk_space\",\"bytes\":$length}"
+    }
     stage_state(move fd,state,info)?
     // Creating the final hard link cannot replace a concurrent writer.
     std.sys.Fs.link_os(std.path.OsPath.from_str(temp),std.path.OsPath.from_str(path))?
