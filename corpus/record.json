@@ -4,7 +4,7 @@
   "corpus": {
     "name": "FineWeb-Edu, config sample-10BT",
     "chosen_by": "owner",
-    "choice_evidence": {"source": "Owner instruction for the delivery of issue 137, 2026-12-31. The issue thread has no comment with the choice.", "link": "pending"},
+    "choice_evidence": {"source": "Owner decision of 2026-12-31, recorded in a comment on the issue thread on 2027-01-01.", "link": "https://github.com/tribaxat/blood-torch/issues/137#issuecomment-8280254779"},
     "repository": "HuggingFaceFW/fineweb-edu",
     "source": "https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu",
     "config": "sample-10BT",
@@ -39,10 +39,10 @@
     {"path": "sample/10BT/002_00000.parquet to sample/10BT/013_00000.parquet", "terms": "ODC-By 1.0 and Common Crawl Terms of Use", "status": "not_used", "reason": "Not needed for 1,000,000,000 tokens. The terms are the same as above."}
   ],
   "excluded": [
-    {"what": "Rights of the individual web pages", "reason": "Neither ODC-By nor the card grants or clears them, and the corpus carries no licence per document. Exact terms of each page are unknown. The owner must accept this residual risk before a model is published; see the record text."},
+    {"what": "Rights of the individual web pages", "reason": "Neither ODC-By nor the card grants or clears them, and the corpus carries no licence per document. Exact terms of each page are unknown. The owner accepted this residual risk on 2027-01-01; see risk_acceptance."},
     {"what": "Any other corpus, config or Common Crawl dump", "reason": "Not read. Not part of this choice."}
   ],
-  "risk_acceptance": {"what": "Unclear rights of individual web pages; no part is excluded for them", "status": "pending", "needed_before": "publishing trained weights"},
+  "risk_acceptance": {"what": "Unclear rights of individual web pages; no part is excluded for them", "status": "accepted", "date": "2027-01-01", "by": "owner", "link": "https://github.com/tribaxat/blood-torch/issues/137#issuecomment-8280254779", "needed_before": "publishing trained weights"},
   "split": {
     "unit": "document, identified by the id column",
     "heldout_rule": "SHA-256 of the UTF-8 id; the first 8 bytes as a big-endian unsigned integer, modulo 1000, equal to 0",
