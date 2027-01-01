@@ -1,0 +1,7 @@
+model,12,768,50257,123751680,24
+stress,stream_max,536.8680126995874
+stress,sigma_min,102.0190088257083
+stress,wte_norm_max,0.7222135914302629
+stress,tape_vs_f64,5.8716248076073896e-5
+stress,frozen_vs_f64,8.80887195582325e-5
+stress,tape_vs_frozen,0.00013184547
