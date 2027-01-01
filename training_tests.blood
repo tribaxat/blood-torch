@@ -335,6 +335,24 @@ test "BT03 and BTR3 preserve custom geometry, tokenizer, average and next update
     }
 }
 
+test "a 24x2048 continuation file at vocabulary 32,768 is longer than four times 2^32 bytes and its header stores the exact parameter count" {
+    let g = GPT { layers: 24, width: 2048, vocab: MAX_VOCAB }
+    let count = g.count()
+    let averaged = Snapshot { g, resume: true, averaged: true, versioned: true, context: 128, workers: 1 }
+    let plain = Snapshot { g, resume: true, averaged: false, versioned: true, context: 128, workers: 1 }
+    assert count == 1275711488 && count < MAX_PARAMS
+    assert averaged.length() == 48+8*MAX_MERGES+16*count+16 && plain.length() == 48+8*MAX_MERGES+12*count+16
+    assert plain.length() > 3*4294967296 && averaged.length() > 4*4294967296
+    let b = std.bytes.Bytes.new()
+    averaged.header(mut b)
+    assert b.len() == 48
+    let r = std.bytes.Reader.new(b.view_of()[40..48])
+    assert (r.u64_le() ?? 0) == count
+    // The counterexample: a small shape stays below 2^32 bytes.
+    let small = Snapshot { g: GPT { layers: 2, width: 64 }, resume: true, averaged: true, versioned: true }
+    assert small.length() < 4294967296
+}
+
 test "FP32 plan matches aligned training arenas and rejects impossible sizes" {
     let g = model("small")?
     let m = memory_plan(g,16,128,8,false)?
