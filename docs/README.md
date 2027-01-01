@@ -15,6 +15,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Layers](layers.md) | Build a model from layers and compute its loss (0.5.0) |
 | [CUDA tensors](cuda-tensors.md) | Keep tensors on the GPU and run backward there (0.5.0) |
 | [Backend contract](backend.md) | Open the CPU or CUDA adapter by explicit device request, see where each operation ran and what a refusal leaves behind ([#54](https://github.com/tribaxat/blood-torch/issues/54)) |
+| [Conformance suite](conformance.md) | Check that a CPU or CUDA candidate gives the same loss, gradient, clip, moments, replay and reloaded state on a pinned fixture with answer masks, repeated inputs and padding ([#55](https://github.com/tribaxat/blood-torch/issues/55)) |
 | [Vulkan backend](vulkan.md) | Check the Vulkan kernels and training update that are to bring GPU training to AMD, Intel and Apple, or time the matrix product ([#107](https://github.com/tribaxat/blood-torch/issues/107)) |
 | [Composable GPT](composable-gpt.md) | Build the GPT from public layers or compare it with the specialized trainer (0.5.0) |
 | [Classifier](classifier.md) | Train, save and reload a non-GPT model from its own package (0.5.0) |
