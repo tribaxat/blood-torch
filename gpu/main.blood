@@ -168,6 +168,56 @@ priv fn precision_trial(size: str, dtype: str, path: str)
     std.sys.Stdio.write_out("free_before=$before free_prepared=$prepared free_first=$first free_last=$last\n")?
 }
 
+// Plain and recompute graphs take the same batches. Compare gradients, the update and the next loss, then
+// check the recompute graph against the CPU reference. The recompute plan is asserted equal to its allocation.
+priv fn recompute_trial(size: str, rows_text: str, context_text: str)
+    needs { Cuda, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let g = model(size)?
+    let rows = std.num.parse_u64(rows_text) ?? 0
+    let context = std.num.parse_u64(context_text) ?? 0
+    let problem = g.batch_error(rows,context,true)
+    if !problem.is_empty() {
+        std.sys.Stdio.eprintln(problem)
+        fail std.Malformed { at: 1 }
+    }
+    let seen = Map.new<str,bool>()
+    let train = corpus(mut seen,51037,2048)
+    let p = g.init(42)
+    let opt = AdamW.new(g.count())
+    let rng = Random { state: 42 }
+    let first = batch_at(train,mut rng,rows,context)
+    let second = batch_at(train,mut rng,rows,context)
+    let name = device_name()?
+    let plain = GpuTrainer.open_recompute(g,p,opt,rows,context,false,Precision {},false)?
+    let kept = GpuTrainer.open_recompute(g,p,opt,rows,context,false,Precision {},true)?
+    let m = memory_plan(g,rows,context,1,false)?
+    let r = m.recomputing(g,tiled_attention(context))
+    std.sys.Stdio.write_out("device=$name size=$size rows=$rows context=$context plain_workspace=${plain.workspace} recompute_workspace=${kept.workspace} plain_activations=${m.activations} recompute_activations=${r.activations}\n")?
+    if plain.workspace != m.workspace() || kept.workspace != r.workspace() { fail std.Malformed { at: 2 } }
+    let losses = zeros(rows)
+    let a = plain.update(first,0.003,0.05,false,mut losses)?
+    let b = kept.update(first,0.003,0.05,false,mut losses)?
+    let grad_a = zeros(g.count())
+    let grad_b = zeros(g.count())
+    plain.d.get(plain.buffers.grad,mut grad_a)?
+    kept.d.get(kept.buffers.grad,mut grad_b)?
+    let weights_a = zeros(g.count())
+    let weights_b = zeros(g.count())
+    plain.d.get(0,mut weights_a)?
+    kept.d.get(0,mut weights_b)?
+    let grad_diff = max_diff(grad_a,grad_b)
+    let weight_diff = max_diff(weights_a,weights_b)
+    verify_step(kept.d,kept.buffers,g,p,first,b,context)?
+    let next_a = plain.update(second,0.003,0.05,false,mut losses)?
+    let next_b = kept.update(second,0.003,0.05,false,mut losses)?
+    std.sys.Stdio.write_out("loss=$a recompute_loss=$b max_grad_diff=$grad_diff max_weight_diff=$weight_diff next_loss=$next_a recompute_next_loss=$next_b\n")?
+    plain.close()?
+    kept.close()?
+    if !(std.f32.abs(a-b) < 0.0001 && grad_diff < 0.00005 && weight_diff < 0.0005 && std.f32.abs(next_a-next_b) < 0.0001) {
+        fail std.Malformed { at: 3 }
+    }
+}
+
 fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
     if args.len() == 1 && args[0] == "check-underflow" {
         let _ = device_name()?
@@ -179,8 +229,9 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
         return
     }
     if args.len() == 4 && args[0] == "precision" { return precision_trial(args[1],args[2],args[3])? }
+    if args.len() == 4 && args[0] == "check-recompute" { return recompute_trial(args[1],args[2],args[3])? }
     if args.len() < 2 {
-        std.sys.Stdio.write_out("bloodtorch-gpu check SIZE [VOCAB CONTEXT] | check-batch SIZE ROWS CONTEXT [MEMORY_VOCAB] | check-underflow | precision SIZE fp32|bf16|fp16 NEW.bin | attention SIZE ROWS CONTEXT square|tiled [NEW.bin] | train SIZE STEPS NEW.bt [SEED] | bench SIZE NEW.bt NEW.bin\n")?
+        std.sys.Stdio.write_out("bloodtorch-gpu check SIZE [VOCAB CONTEXT] | check-batch SIZE ROWS CONTEXT [MEMORY_VOCAB] | check-recompute SIZE ROWS CONTEXT | check-underflow | precision SIZE fp32|bf16|fp16 NEW.bin | attention SIZE ROWS CONTEXT square|tiled [NEW.bin] | train SIZE STEPS NEW.bt [SEED] | bench SIZE NEW.bt NEW.bin\n")?
         return
     }
     let profile = args[0] == "attention" && (args.len() == 5 || args.len() == 6) && (args[4] == "square" || args[4] == "tiled")

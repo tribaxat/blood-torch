@@ -43,7 +43,7 @@ it already owns the behavior. The last column names extra scripts under `verify/
 | layers, attention_ops, gpt_tape | Embeddings, tied weights, causal masking, composed versus specialized GPT updates, and batch splits with equal bits across scheduler widths and the refusals of one tape | layers_tests, gpt_tape_tests | examples.ps1 -Local |
 | params, optimizers, adamw | Shared and frozen parameters, clipping, schedules, malformed state and replay | params_tests, optimizers_tests, checks | classifier.ps1, optimizers.ps1 |
 | gpt, attention, kernels, memory | Shape limits, bit-exact projection gradients across tiles and tails, residual gradients, recomputation, batch isolation, causal memory and loss stability | checks, training_tests, gpt_tape_tests | config.ps1, attention.ps1, batches.ps1 |
-| budget, training | Precision limits, memory estimates, weighted gradients, averaging, refusal and replay | training_tests | memory.ps1, precision.ps1, accumulation.ps1 |
+| budget, training | Precision limits, memory estimates, weighted gradients, averaging, refusal and replay | training_tests | memory.ps1, precision.ps1, accumulation.ps1, recompute.ps1 |
 | random, stories, tokenizer | Seeded draws, shifted targets, distinct documents, Unicode, merge order and external word boundaries by letter and number category | stories, training_tests, tokenizer_tests | vocabulary.ps1, stream.ps1, worker-boundaries.ps1 |
 | checkpoint, model_io | BT01–BT03, BTR1–BTR3, BTP1, invalid headers, writer agreement and exact CPU resume | checks, training_tests | resume.ps1, snapshots.ps1, snapshot-writers.ps1, v040-checkpoints.ps1, worker-boundaries.ps1 |
 | adapter, translation | Rank-four and recall gradients, target-only writes, history reset, BTA1 round trip and malformed data | training_tests, translation_tests | adapters.ps1 |
@@ -93,6 +93,7 @@ A missing reply or failed process in a successful session fails the check.
   exercise main, train, plan, session, cuda, emit, ops, attention_gpu, tiled,
   recall and vocabulary against a CPU update. Test the three presets, both
   learned-memory shapes and `check-batch 8x320 4 128`.
+  `check-recompute 4x128 16 128` and `8x256 8 256` compare the recompute graph with the default one and the CPU.
 - Build the CUDA worker and run the starred scripts in the verification guide
   with `-Gpu`, except the large ladder. These cover distill and precision.
   Run `decode.ps1` for cached decoding and batched scoring, and `cuda-tensors.ps1` for tensor_cuda

@@ -3,6 +3,11 @@ namespace bloodtorch
 // Projections have row-major [out,in] weights. One token per matrix row.
 fn dense(mut plan: Plan, x: u64, d: Dense, residual: u64) -> u64 {
     let y = plan.reserve(plan.targets*d.outputs)
+    dense_to(mut plan,x,d,residual,y)
+    y
+}
+
+fn dense_to(mut plan: Plan, x: u64, d: Dense, residual: u64, y: u64) {
     plan.project(d.bias,Matmul { a: x, b: d.offset, c: y, m: plan.targets, n: d.outputs, k: d.inputs, tb: true })
     if d.bias {
         let op = Kernel {}
@@ -17,7 +22,6 @@ fn dense(mut plan: Plan, x: u64, d: Dense, residual: u64) -> u64 {
         op.store(y,"%i",value)
         op.finish(mut plan,plan.targets*d.outputs)
     }
-    y
 }
 
 fn dense_back(mut plan: Plan, x: u64, d: Dense, dy: u64, dp: u64) -> u64 {

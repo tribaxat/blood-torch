@@ -15,7 +15,7 @@ struct Plan {
     precision: Precision = Precision {}, dispatch: u64 = 0, products: u64 = 0,
     softmax_base: u64 = 0, derivative_base: u64 = 0,
     tile: u64 = 0, tile_grad: u64 = 0, force_tiled: bool = false, force_square: bool = false,
-    accumulating: bool = false, targets: u64 = 2048, slots: u64 = 0, source: str = "", commands: Vec<Command>, kernels: u64 = 0
+    accumulating: bool = false, recompute: bool = false, targets: u64 = 2048, slots: u64 = 0, source: str = "", commands: Vec<Command>, kernels: u64 = 0
 }
 
 fn Plan.reserve(mut plan: Plan, n: u64) -> u64 {

@@ -35,6 +35,17 @@ fn MemoryPlan.accumulating(m: MemoryPlan) -> MemoryPlan {
         scratch: m.scratch+extra+aligned_bytes(m.parameters/4)-m.parameters, ..m }
 }
 
+// Stores one input per layer and rebuilds the rest of a layer in shared buffers before its backward.
+// That is 4 + layers + 39 hidden-width buffers: 23 forward and 16 backward are shared by all layers.
+// Square attention also shares its probability and derivative matrices.
+fn MemoryPlan.recomputing(m: MemoryPlan, g: GPT, tiled: bool) -> MemoryPlan {
+    let l = g.layers
+    let x = aligned_bytes(m.rows*m.context*g.width)
+    let scores = aligned_bytes(m.rows*m.context*(g.width/32)*m.context)
+    MemoryPlan { activations: m.activations+(43+l)*x-(4+40*l)*x,
+        attention: if tiled { m.attention } else { m.attention-2*(l-1)*scores }, ..m }
+}
+
 fn MemoryPlan.workspace(m: MemoryPlan) -> u64 {
     m.parameters+m.gradient+m.optimizer+m.activations+m.attention+m.logits+m.scratch
 }

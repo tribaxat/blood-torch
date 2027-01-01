@@ -60,7 +60,7 @@ fn read_state(path: str, seed: u64, resume: bool, context: u64, rows: u64, worke
     if resume && info.versioned && (info.context != context || info.workers != workers || stored_rows != rows) {
         fail std.Malformed { at: 32 }
     }
-    let plan = plan_job(info.g,context,rows,workers,false,false)?
+    let plan = plan_job(info.g,context,rows,workers,false,false,false)?
     let extra = if info.averaged { plan.parameters } else { 0 }
     if plan.host_bytes(cuda_backend())+extra > host { fail std.Malformed { at: 40 } }
     restore_training(bytes,seed,resume)?
@@ -122,13 +122,14 @@ fn write_state(path: str, state: TrainingState, full: bool, context: u64, rows: 
 
 struct Job {
     precision: Precision,
-    mt: Mt, teacher: Vec<f32>, rehearsal: Vec<u64>, index: Vec<u64>, state: TrainingState, backend: Backend, context: u64, rows: u64, workers: u64, host_budget: u64, device_budget: u64, snapshot_budget: u64, accumulating: bool, pending: Pending = Pending {}, ids: Vec<u64>, starts: Vec<u64>
+    mt: Mt, teacher: Vec<f32>, rehearsal: Vec<u64>, index: Vec<u64>, state: TrainingState, backend: Backend, context: u64, rows: u64, workers: u64, host_budget: u64, device_budget: u64, snapshot_budget: u64, accumulating: bool, recompute: bool, pending: Pending = Pending {}, ids: Vec<u64>, starts: Vec<u64>
 }
 
-fn plan_job(g: GPT, ctx: u64, rows: u64, workers: u64, teacher: bool, accumulating: bool) -> MemoryPlan fails { std.Malformed } {
+fn plan_job(g: GPT, ctx: u64, rows: u64, workers: u64, teacher: bool, accumulating: bool, recompute: bool) -> MemoryPlan fails { std.Malformed } {
     if !g.batch_error(rows,ctx,cuda_backend()).is_empty() { fail std.Malformed { at: ctx } }
     let m = memory_plan(g,rows,ctx,workers,teacher)?
-    if accumulating { m.accumulating() } else { m }
+    let planned = if accumulating { m.accumulating() } else { m }
+    if recompute { planned.recomputing(g,tiled_attention(ctx)) } else { planned }
 }
 
 fn require_budget(plan: MemoryPlan, host: u64, device: u64) needs { std.sys.Stdio } fails { std.Malformed } {
@@ -148,6 +149,11 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
     let host_budget = req.u64_or("host_budget_bytes",std.u64.MAX)?
     let device_budget = req.u64_or("device_budget_bytes",std.u64.MAX)?
     let accumulating = req.bool_or("accumulate",false)?
+    let recompute = req.bool_or("recompute",false)?
+    if recompute && !cuda_backend() {
+        std.sys.Stdio.eprintln("recompute requires the CUDA worker")
+        fail std.Malformed { at: 0 }
+    }
     let dtype = req.str_or("dtype","fp32")?
     let scale = req.u64_or("loss_scale",if dtype == "fp16" { 128 } else { 1 })?
     let precision = Precision { fp16: dtype == "fp16", bf16: dtype == "bf16", scale }
@@ -173,13 +179,13 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
             std.sys.Stdio.eprintln(problem)
             fail std.Malformed { at: 0 }
         }
-        require_budget(plan_job(g,context,rows,workers,false,accumulating)?,host_budget,device_budget)?
+        require_budget(plan_job(g,context,rows,workers,false,accumulating,recompute)?,host_budget,device_budget)?
         TrainingState.configured(g,move tok,seed)?
     }
     if state.g.absolute_head != 0 {
         if cuda_backend() || context != 128 || rows != 16 { fail std.Malformed { at: context } }
     } else {
-        require_budget(plan_job(state.g,context,rows,workers,false,accumulating)?,host_budget,device_budget)?
+        require_budget(plan_job(state.g,context,rows,workers,false,accumulating,recompute)?,host_budget,device_budget)?
     }
     let ids = state.tok.documents(docs)
     let starts = Vec.new<u64>()
@@ -187,8 +193,8 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
         if ids[i] == 256 { starts.push(i) }
     }
     starts.push(ids.len())
-    let backend = open_backend(state,context,rows,workers,accumulating,precision)?
-    Job { precision, mt: Mt.new(seed), teacher: Vec.new<f32>(), rehearsal: Vec.new<u64>(), index: Vec.new<u64>(), state, backend, context, rows, workers, host_budget, device_budget, snapshot_budget, accumulating, ids, starts }
+    let backend = open_backend(state,context,rows,workers,accumulating,precision,recompute)?
+    Job { precision, mt: Mt.new(seed), teacher: Vec.new<f32>(), rehearsal: Vec.new<u64>(), index: Vec.new<u64>(), state, backend, context, rows, workers, host_budget, device_budget, snapshot_budget, accumulating, recompute, ids, starts }
 }
 
 fn advance(mut job: Job, req: std.json.Cursor) -> str needs { TrainingHost } fails { std.Malformed, std.json.Bad } {
@@ -397,7 +403,7 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
     if j.accumulating && (op == "fit" || op == "teacher") { return "{\"error\":\"teacher_requires_single_step\"}" }
     if op == "prefill" || op == "decode" || ((op == "score" || op == "generate") && req.bool_or("cuda",false)?) {
         let used = if cuda_backend() {
-            plan_job(j.state.g,j.context,j.rows,j.workers,!j.teacher.is_empty(),j.accumulating)?.device_bytes()
+            plan_job(j.state.g,j.context,j.rows,j.workers,!j.teacher.is_empty(),j.accumulating,j.recompute)?.device_bytes()
         } else { 0u64 }
         let available = j.device_budget-std.num.min(used,j.device_budget)
         let result = j.backend.cached(j.state,j.index,op,req,available)?
@@ -433,11 +439,11 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         let rows = req.u64_or("rows",if ctx == j.context { j.rows } else { default_rows(ctx) })?
         if !j.state.g.config_error(ctx,cuda_backend()).is_empty() { return "{\"error\":\"unsupported_context\"}" }
         if !j.state.g.batch_error(rows,ctx,cuda_backend()).is_empty() { return "{\"error\":\"unsupported_rows\"}" }
-        let plan = plan_job(j.state.g,ctx,rows,j.workers,req.bool_or("teacher",!j.teacher.is_empty())?,j.accumulating)?
+        let plan = plan_job(j.state.g,ctx,rows,j.workers,req.bool_or("teacher",!j.teacher.is_empty())?,j.accumulating,j.recompute)?
         return plan.json()
     }
     if op == "teacher" {
-        let plan = plan_job(j.state.g,j.context,j.rows,j.workers,true,j.accumulating)?
+        let plan = plan_job(j.state.g,j.context,j.rows,j.workers,true,j.accumulating,j.recompute)?
         if !plan.fits(cuda_backend(),j.host_budget,j.device_budget) { return "{\"error\":\"memory_budget\"}" }
         let ref_model = read_state(req.field("path")?.as_str()?,1,false,j.context,j.rows,j.workers,j.snapshot_budget,j.host_budget)?
         // The teacher graph uses the student's offsets. Different shapes can have the same count.
@@ -461,7 +467,7 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         let rows = req.u64_or("rows",if ctx == j.context { j.rows } else { default_rows(ctx) })?
         if !j.state.g.config_error(ctx,cuda_backend()).is_empty() { return "{\"error\":\"unsupported_context\"}" }
         if !j.state.g.batch_error(rows,ctx,cuda_backend()).is_empty() { return "{\"error\":\"unsupported_rows\"}" }
-        let plan = plan_job(j.state.g,ctx,rows,j.workers,!j.teacher.is_empty(),j.accumulating)?
+        let plan = plan_job(j.state.g,ctx,rows,j.workers,!j.teacher.is_empty(),j.accumulating,j.recompute)?
         let host = std.num.min(j.host_budget,req.u64_or("host_budget_bytes",j.host_budget)?)
         let device = std.num.min(j.device_budget,req.u64_or("device_budget_bytes",j.device_budget)?)
         if !plan.fits(cuda_backend(),host,device) { return "{\"error\":\"memory_budget\"}" }
@@ -469,7 +475,7 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
             j.backend.download(mut j.state)?
             // Both trainers coexist while the next one opens. Leave it the scorer's memory.
             j.backend.drop_scorer()?
-            let next = open_backend(j.state,ctx,rows,j.workers,j.accumulating,j.precision) ?? { return "{\"error\":\"backend_unavailable\"}" }
+            let next = open_backend(j.state,ctx,rows,j.workers,j.accumulating,j.precision,j.recompute) ?? { return "{\"error\":\"backend_unavailable\"}" }
             j.backend.close()?
             j.backend = move next
             j.context = ctx
@@ -507,7 +513,7 @@ fn serve() needs { TrainingHost } fails { std.sys.IoError, std.Malformed, std.js
     let job = make_job(std.json.Cursor.new(init))?
     let g = job.state.g
     let device = backend_name()?
-    reply("{\"device\":${std.json.encode(device)},\"dtype\":\"${job.precision.name()}\",\"storage\":\"fp32\",\"loss_scale\":${job.precision.scale},\"params\":${g.count()},\"width\":${g.width},\"vocab\":${g.vocab},\"memory\":${g.memory},\"step\":${job.state.opt.step},\"rows\":${job.rows},\"targets\":${job.rows*job.context},\"config\":${g.describe(job.context)},\"starts\":${std.json.encode(job.starts)}}")?
+    reply("{\"device\":${std.json.encode(device)},\"dtype\":\"${job.precision.name()}\",\"storage\":\"fp32\",\"loss_scale\":${job.precision.scale},\"params\":${g.count()},\"width\":${g.width},\"vocab\":${g.vocab},\"memory\":${g.memory},\"recompute\":${job.recompute},\"step\":${job.state.opt.step},\"rows\":${job.rows},\"targets\":${job.rows*job.context},\"config\":${g.describe(job.context)},\"starts\":${std.json.encode(job.starts)}}")?
     loop {
         let line = r.line()?
         if line.is_empty() || line.trim() == "quit" { break }

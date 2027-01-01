@@ -12,6 +12,7 @@ fn training_graph_at(mut plan: Plan, g: GPT, context: u64) -> Buffers {
     let result = graph(mut plan,g,context,false)
     let expected = attention_plan(g,plan.targets/context,context,1,false,plan.tile != 0) ?? { assert false; return result }
     if plan.accumulating { expected = expected.accumulating() }
+    if plan.recompute { expected = expected.recomputing(g,plan.tile != 0) }
     assert expected.workspace() == 4*plan.slots
     result
 }
@@ -41,9 +42,19 @@ fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
     plan.clear(dp,g.count())
     plan.clear(loss,1)
     embedding(mut plan,w,input,x,dp,false)
+    // Recompute keeps only each layer input. One shared region of forward buffers is rebuilt
+    // before each layer's backward by replaying its recorded commands.
+    let recompute = plan.recompute && !frozen
+    let inputs = Vec.new<u64>()
+    if recompute { for _ in 0..g.layers { inputs.push(plan.reserve(plan.targets*w)) } }
+    let shared = plan.slots
+    let spans = Vec.new<(u64,u64,u64)>()
     let saved = Vec.new<Tape>()
     for i in 0..g.layers {
         let b = g.block(i)
+        let first = plan.commands.len()
+        let counted = plan.products
+        if recompute { plan.slots = shared }
         let n1 = layer_norm(mut plan,x,w,b.n1,0,dp,0)
         let qkv = dense(mut plan,n1,b.qkv,0)
         let heads = attend(mut plan,context,qkv,w,table)
@@ -53,7 +64,13 @@ fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
         let slope = plan.reserve(4*plan.targets*w)
         let hidden = activation(mut plan,pre,slope,4*plan.targets*w)
         saved.push(Tape { x, n1, heads, mid, n2, slope, hidden })
-        x = dense(mut plan,hidden,b.down,mid)
+        if recompute {
+            dense_to(mut plan,hidden,b.down,mid,inputs[i])
+            x = inputs[i]
+            spans.push((first,plan.commands.len(),plan.products-counted))
+        } else {
+            x = dense(mut plan,hidden,b.down,mid)
+        }
     }
     let final_base = g.start(g.layers)
     let last = layer_norm(mut plan,x,w,final_base,0,dp,0)
@@ -70,10 +87,20 @@ fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
     let dy = dense_back(mut plan,last,g.head(),logits,dp)
     if g.memory { gpu_memory_back(mut plan,g,context,cache,input,last,logits,dp,dy) }
     let dx = layer_norm(mut plan,x,w,final_base,dy,dp,0)
+    let rebuilt = plan.slots
     for r in 0..g.layers {
         let i = g.layers-1-r
         let b = g.block(i)
         let t = saved[i].clone()
+        if recompute {
+            plan.slots = rebuilt
+            let span = spans[i]
+            for k in span.0..span.1 {
+                let again = plan.commands[k].clone()
+                plan.commands.push(move again)
+            }
+            plan.products = plan.products+span.2
+        }
         let dh = dense_back(mut plan,t.hidden,b.down,dx,dp)
         times_in_place(mut plan,dh,t.slope,4*plan.targets*w)
         let dn2 = dense_back(mut plan,t.n2,b.up,dh,dp)

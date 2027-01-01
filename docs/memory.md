@@ -30,6 +30,26 @@ All fields are bytes except counts and flags. These are FP32 plans. The optimize
 
 See the [measured comparison and full sweep](../benchmarks/memory/README.md).
 
+## Recompute
+
+The CUDA graph normally keeps every layer's forward buffers for its backward pass, 40 hidden-width buffers per layer (24 forward, 16 backward). Send `"recompute":true` in the opening request of the CUDA worker, or call `GpuTrainer.open_recompute` with `recompute: true`, to keep only each layer input. The graph replays the recorded commands of a layer's forward pass into one shared set of buffers before that layer's backward, so the 23 forward and 16 backward buffers are shared by all layers. With `n` targets and width `w` the activations become `(4 + layers + 39) * n * w * 4` bytes instead of `(4 + 40 * layers) * n * w * 4`. With square attention (contexts 128, 256 and 512) the score and derivative matrices are also shared, and `attention` drops from `2 * layers` matrices to 2. Tiled attention already shares them. `MemoryPlan.recomputing(g,tiled)` gives the plan, the `plan` request reports it when the job was opened with recompute, and the graph builder asserts that it equals the allocation.
+
+| Shape, 1,024 targets | Activations, default | With recompute |
+| --- | --- | --- |
+| 24 layers of width 512 | 2,021,654,528 bytes (plan and allocation) | 140,509,184 bytes |
+| 24 layers of width 2048 | 8,086,618,112 bytes, computed | 562,036,736 bytes, computed |
+
+The first row was allocated on one RTX 3090. The second follows from the formula and could not be planned yet because the planner still refuses models above 150,000,000 parameters ([#133](https://github.com/tribaxat/blood-torch/issues/133)). This is one buffer smaller than the estimate `(4 + layers + 40)` of [#131](https://github.com/tribaxat/blood-torch/issues/131), because a layer's output goes straight into its stored input of the next layer.
+
+The cost is one extra forward pass per step, about a third more arithmetic. Its step time is not measured yet. Results match the default graph to the CUDA tolerance: in the check below the largest gradient difference was 7.7e-7 and the loss differed by 6e-6 or less. Because of floating-point atomics CUDA runs are not bit-exact, but without the flag the recorded commands and generated kernels are the same as in the previous release. With BF16 or FP16 the replay runs the Tensor Core products again, so `mma_products` is 16 per layer instead of 12. The CPU worker refuses recompute. There is no selective or attention-only recompute, and `"recompute":false` is the default.
+
+```powershell
+pwsh -NoProfile -File gpu/run.ps1 check-recompute 4x128 16 128
+pwsh -NoProfile -File verify/recompute.ps1 -Gpu
+```
+
+`check-recompute SIZE ROWS CONTEXT` opens both graphs, compares plans, gradients, updated weights and the next loss, and checks the recompute graph against the CPU model. `verify/recompute.ps1` without `-Gpu` checks the CPU refusal and a valid control.
+
 ## CUDA tensor cache
 
 The [CUDA tensor API](cuda-tensors.md#ownership-and-transfer) has its own

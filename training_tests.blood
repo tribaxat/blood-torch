@@ -541,3 +541,25 @@ test "resumable averages keep both predictors and inference uses the average" {
     assert saved.inference()[0] == predict.p[0]
     assert std.f32.abs(predict.p[0]-before-0.125) < 0.00001
 }
+
+test "recompute plan stores one input per layer and shares the other buffers" {
+    // 24x2048 exceeds the 150M parameter ceiling until #133, so check the same formula at 24x512.
+    let g = model("24x512")?
+    let plain = memory_plan(g,1,1024,1,false)?
+    let kept = plain.recomputing(g,tiled_attention(1024))
+    let x: u64 = 1024*512*4
+    assert plain.activations == (4+40*24)*x && kept.activations == (4+24+39)*x
+    assert plain.activations/1048576 == 1928 && kept.activations/1048576 == 134
+    assert kept.attention == plain.attention && kept.parameters == plain.parameters
+    assert plain.workspace()-kept.workspace() == plain.activations-kept.activations
+    // Counterexamples: one layer has nothing to share, and square attention shares its matrices.
+    let single = model("1x32")?
+    let one = memory_plan(single,16,128,1,false)?
+    assert one.recomputing(single,false).workspace() == one.workspace()
+    let small = model("4x128")?
+    let square = memory_plan(small,1,128,1,false)?
+    let shared = square.recomputing(small,false)
+    let scores = aligned_bytes(128*4*128)
+    assert square.attention == 2*4*scores && shared.attention == 2*scores
+    assert shared.activations == (4+4+39)*aligned_bytes(128*128) && shared.logits == square.logits
+}

@@ -32,7 +32,7 @@ pwsh -NoProfile -File gpu/run.ps1 train small 1000 stories.bt 42
 .\bloodtorch.exe score stories.bt
 ```
 
-The CPU scorer reads either backend's checkpoint. CUDA reductions can round differently across runs. See [precision](docs/precision.md) and [memory planning](docs/memory.md).
+The CPU scorer reads either backend's checkpoint. CUDA reductions can round differently across runs. See [precision](docs/precision.md) and [memory planning](docs/memory.md). The CUDA worker also accepts `"recompute":true`, which keeps only each layer input and replays the layer before its backward, so a 24-layer 512-wide model plans 14 times fewer activation bytes. See [recompute](docs/memory.md#recompute). Models above 150M parameters are still refused, so the 24 × 2048 case of [#131](https://github.com/tribaxat/blood-torch/issues/131) waits for the planner limit of [#133](https://github.com/tribaxat/blood-torch/issues/133).
 
 </details>
 

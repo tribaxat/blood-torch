@@ -8,7 +8,7 @@ FP32 is the default. The v0.4.0 CUDA worker accepts two additional values for `d
 {"op":"plan"}
 ```
 
-The opening reply reports the selected `dtype`, FP32 `storage` and `loss_scale`. A step or committed accumulation reports `mma_products`, the device count of completed Tensor Core projection kernels. It is zero in the default graph. The `plan` request reports storage costs. Changing context preserves the precision settings.
+The opening reply reports the selected `dtype`, FP32 `storage` and `loss_scale`. A step or committed accumulation reports `mma_products`, the device count of completed Tensor Core projection kernels. It is zero in the default graph. With `recompute` it counts the replayed products too, 16 per layer instead of 12. The `plan` request reports storage costs. Changing context preserves the precision settings.
 
 For a direct Blood consumer call `GpuTrainer.open_precision(g,p,opt,rows,context,accumulating,precision)` with `Precision { bf16: true }` or `Precision { fp16: true, scale: 128 }`. Explicit construction defaults to a scale of one. Existing constructors continue to select FP32.
 

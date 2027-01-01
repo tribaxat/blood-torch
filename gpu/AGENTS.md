@@ -15,7 +15,7 @@ pwsh -NoProfile -File gpu/run.ps1 check small 768 256
 pwsh -NoProfile -File gpu/run.ps1 check small 1024 512
 ```
 
-The last two cover learned memory. Use `check-batch 8x320 4 128` for a custom shape, row count and context. `gpu/build.ps1 -CheckOnly` type-checks without linking.
+The last two cover learned memory. Use `check-batch 8x320 4 128` for a custom shape, row count and context. `check-recompute 4x128 16 128` compares the recompute graph with the default one and the CPU, see [recompute](../docs/memory.md#recompute). After a change to a graph builder without recompute, confirm `check small` still reports the same `workspace_bytes` and `generated_kernels`. `gpu/build.ps1 -CheckOnly` type-checks without linking.
 
 ## Rules
 

@@ -35,6 +35,7 @@ See the [coverage map](../docs/test-coverage.md) for inputs, expectations and re
 | --- | --- |
 | Training arguments, file creation, evaluation and scoring | `cli.ps1` |
 | Rank-four, recall and translation readouts | `adapters.ps1` |
+| Recompute refusal on CPU, plan, gradients and next loss against the default graph on CUDA (`-Gpu`, outside CI) | `recompute.ps1` |
 | Reading, ablation, xray, quiz, projection and suffix index, including [moving averages](../runtime/README.md#batch-geometry) | `inspection.ps1` |
 | Worker errors, masked retries, generation, frozen models and their tokenizer | `worker-boundaries.ps1` |
 | CPU profiling refusal and exact sampler replay | `profile-replay.ps1` |
