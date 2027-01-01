@@ -1,0 +1,401 @@
+namespace bloodtorch
+
+// Low-rank adapters (LoRA) over the frozen GPT-2 of gpt2_tape.blood. See docs/lora.md.
+// A selected projection y = x.W + b becomes y = x.W + b + scale*(x.A).B with A [inputs, rank], B [rank, outputs] and
+// scale = alpha/rank. The entries h<i>.<qkv|out|up|down>.lora_a and lora_b of a ParamSet are the only trainable values.
+// The adapter file (BTL1) names the hash of its base and the identity of its tokenizer, and a load against any other is refused.
+
+const LORA_QKV: u64 = 1
+const LORA_OUT: u64 = 2
+const LORA_UP: u64 = 4
+const LORA_DOWN: u64 = 8
+const LORA_MAX_RANK: u64 = 256
+// BTL1, little endian, and the version of the layout that follows the magic.
+const LORA_MAGIC: u32 = 0x314c5442
+const LORA_VERSION: u32 = 1
+
+// Why a spec, an adapter file or an operation on one was refused.
+@derive(Copy, Eq, Show)
+enum LoraError {
+    // The spec does not fit the model: see LoraSpec.error.
+    Spec,
+    // The adapter was made over other weights: another shape or another base hash.
+    Base,
+    // The adapter was made with another tokenizer.
+    Tokenizer,
+    // Not a BTL1 file of this version, truncated, or its own hash does not match.
+    Malformed { at: u64 },
+    // Valid bytes for other entries, shapes or order than the spec names, or an optimizer made for other entries.
+    Mismatch,
+    // A value that is NaN or infinite.
+    NonFinite,
+    Tensor { error: TensorError },
+    Param { error: ParamError },
+    Bytes { error: ParamBytesError },
+    Optim { error: OptimError },
+    Train { error: Gpt2TapeError }
+}
+
+// Which projections of which layers carry an adapter, and its rank and scaling.
+// `projections` is a sum of LORA_QKV, LORA_OUT, LORA_UP and LORA_DOWN, the layers are first..last (last excluded).
+// The scale is alpha/rank, so that a change of the rank keeps the size of the update when alpha stays.
+@derive(Copy, Eq, Show)
+struct LoraSpec { rank: u64, alpha: f32, projections: u64, first: u64, last: u64 }
+
+// Empty when the spec fits the model, else the reason.
+fn LoraSpec.error(s: LoraSpec, g: GPT) -> str {
+    if s.rank == 0 || s.rank > LORA_MAX_RANK || s.rank > g.width { return "rank must be in 1..256 and not above the width" }
+    if !std.f32.is_finite(s.alpha) || s.alpha <= 0.0 { return "alpha must be positive and finite" }
+    if s.projections == 0 || s.projections > 15 { return "select projections with 1 qkv, 2 out, 4 up and 8 down" }
+    if s.first >= s.last || s.last > g.layers { return "layers must be a nonempty range inside the model" }
+    ""
+}
+
+fn LoraSpec.scale(s: LoraSpec) -> f32 { s.alpha/s.rank.to_f32() }
+
+// Name of the projection of index p: 0 qkv, 1 out, 2 up, 3 down.
+fn lora_projection(p: u64) -> str {
+    if p == 0 { "qkv" } else if p == 1 { "out" } else if p == 2 { "up" } else { "down" }
+}
+
+// Inputs and outputs of the projection p of a model of this width.
+fn lora_dims(g: GPT, p: u64) -> (u64,u64) {
+    let w = g.width
+    if p == 0 { (w,3*w) } else if p == 1 { (w,w) } else if p == 2 { (w,4*w) } else { (4*w,w) }
+}
+
+priv fn lora_dense(g: GPT, i: u64, p: u64) -> Dense {
+    let b = g.block(i)
+    if p == 0 { b.qkv } else if p == 1 { b.out } else if p == 2 { b.up } else { b.down }
+}
+
+priv fn lora_bad(e: TensorError) -> LoraError { LoraError.Tensor { error: e } }
+
+// Whether every entry the spec selects is in the set with its shape [inputs, rank] and [rank, outputs], and no other entry is, in any order.
+fn lora_shapes_ok(g: GPT, spec: LoraSpec, ps: ParamSet) -> bool {
+    if !spec.error(g).is_empty() { return false }
+    let found: u64 = 0
+    for i in spec.first..spec.last {
+        for p in 0..4 {
+            if (spec.projections >> p) & 1 == 1 {
+                let (n_in,n_out) = lora_dims(g,p)
+                let la = ps.find("h${i}.${lora_projection(p)}.lora_a")
+                let lb = ps.find("h${i}.${lora_projection(p)}.lora_b")
+                let .Some(a) = la else { return false }
+                let .Some(b) = lb else { return false }
+                let da = ps.value(a).layout().shape()
+                let db = ps.value(b).layout().shape()
+                if da.len() != 2 || db.len() != 2 || da[0] != n_in || da[1] != spec.rank || db[0] != spec.rank || db[1] != n_out { return false }
+                found = found+2
+            }
+        }
+    }
+    found == ps.len()
+}
+
+// A ParamSet with the entries of the spec and the initial values: A uniform in +-1/sqrt(inputs) from the seed, B zero.
+// With B zero the adapter changes nothing before the first update, and A still gets a gradient once B has moved.
+// The order is by layer, then projection (qkv, out, up, down), a before b. The seed is in 1..2147483646.
+fn lora_init(g: GPT, spec: LoraSpec, seed: u64) -> ParamSet fails { LoraError } {
+    if !spec.error(g).is_empty() || seed == 0 || seed >= 2147483647 { fail LoraError.Spec }
+    let ps = ParamSet.new()
+    let rng = Random { state: seed }
+    for i in spec.first..spec.last {
+        for p in 0..4 {
+            if (spec.projections >> p) & 1 == 1 {
+                let (n_in,n_out) = lora_dims(g,p)
+                let a = try { Tensor.zeros([n_in,spec.rank])? } catch { e => fail lora_bad(e) }
+                let bound: f32 = 1.0/std.f32.sqrt(n_in.to_f32())
+                let av = a.values_mut()
+                for k in 0..av.len() { av[k] = (2.0*rng.uniform()-1.0)*bound }
+                let b = try { Tensor.zeros([spec.rank,n_out])? } catch { e => fail lora_bad(e) }
+                let _ = try { ps.register("h${i}.${lora_projection(p)}.lora_a",move a)? } catch { e => fail LoraError.Param { error: e } }
+                let _ = try { ps.register("h${i}.${lora_projection(p)}.lora_b",move b)? } catch { e => fail LoraError.Param { error: e } }
+            }
+        }
+    }
+    ps
+}
+
+// Whether the set has exactly the entries of lora_init for this spec, in the same order, and nothing else.
+fn lora_fits(g: GPT, spec: LoraSpec, ps: ParamSet) -> bool {
+    if !spec.error(g).is_empty() { return false }
+    let at: u64 = 0
+    for i in spec.first..spec.last {
+        for p in 0..4 {
+            if (spec.projections >> p) & 1 == 1 {
+                let (n_in,n_out) = lora_dims(g,p)
+                for k in 0..2 {
+                    if at >= ps.len() { return false }
+                    let id = ParamId { at }
+                    let want = "h${i}.${lora_projection(p)}.lora_${if k == 0 { "a" } else { "b" }}"
+                    let dims = ps.value(id).layout().shape()
+                    let shape = if k == 0 { [n_in,spec.rank] } else { [spec.rank,n_out] }
+                    if (ps.name(id) ?? "") != want || dims.len() != 2 || dims[0] != shape[0] || dims[1] != shape[1] { return false }
+                    at = at+1
+                }
+            }
+        }
+    }
+    at == ps.len()
+}
+
+// The weights with the adapter added: W + scale*(A.B) in every selected projection, in the flat layout of the frozen
+// forward (GPT.count with absolute_head 64, each layer [outputs][inputs]). The result loads as a model of its own
+// (Gpt2Tape.new, lora_btp1) that computes the adapted forward without any adapter entry.
+fn lora_merge(g: GPT, flat: [f32], spec: LoraSpec, ps: ParamSet) -> Vec<f32> fails { LoraError } {
+    if !spec.error(g).is_empty() || flat.len() != g.count() { fail LoraError.Spec }
+    if !lora_fits(g,spec,ps) { fail LoraError.Mismatch }
+    let out = flat.to_vec()
+    let scale = spec.scale()
+    let at: u64 = 0
+    for i in spec.first..spec.last {
+        for p in 0..4 {
+            if (spec.projections >> p) & 1 == 1 {
+                let d = lora_dense(g,i,p)
+                let a = ps.value(ParamId { at }).values()
+                let b = ps.value(ParamId { at: at+1 }).values()
+                for j in 0..d.outputs {
+                    for k in 0..d.inputs {
+                        let acc: f32 = 0.0
+                        for r in 0..spec.rank { acc = acc+a[k*spec.rank+r]*b[r*d.outputs+j] }
+                        out[d.offset+j*d.inputs+k] = out[d.offset+j*d.inputs+k]+scale*acc
+                    }
+                }
+                at = at+2
+            }
+        }
+    }
+    for x in out { if !std.f32.is_finite(x) { fail LoraError.NonFinite } }
+    out
+}
+
+// The frozen BTP1 model file of `flat` and the merges of `tok`, the layout the frozen model reader takes (checkpoint.blood).
+fn lora_btp1(g: GPT, tok: Tokenizer, flat: [f32]) -> Vec<u8> fails { LoraError } {
+    if !Gpt2Tape.config_error(g).is_empty() || flat.len() != g.count() || tok.vocab() != g.vocab { fail LoraError.Spec }
+    let b = std.bytes.Bytes.with_capacity(28+8*tok.merges.len()+4*flat.len())
+    b.push_u32_le(0x31505442)
+    b.push_u32_le(g.layers.to_u32())
+    b.push_u32_le(g.width.to_u32())
+    b.push_u32_le(g.absolute_head.to_u32())
+    b.push_u32_le(g.epsilon.to_bits())
+    b.push_u32_le((g.vocab-257).to_u32())
+    for m in tok.merges {
+        b.push_u32_le(m.left.to_u32())
+        b.push_u32_le(m.right.to_u32())
+    }
+    for x in flat { b.push_u32_le(x.to_bits()) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn lora_feed(mut h: std.hash.Blake3, x: [f32]) {
+    let at: u64 = 0
+    while at < x.len() {
+        let n = std.num.min(16384,x.len()-at)
+        let b = std.bytes.Bytes.with_capacity(4*n)
+        for k in 0..n { b.push_u32_le(x[at+k].to_bits()) }
+        h.update(b.view_of())
+        at = at+n
+    }
+}
+
+fn lora_digest(h: std.hash.Blake3) -> Vec<u8> {
+    let d = h.finish()
+    let out = Vec.new<u8>()
+    for i in 0..32 { out.push(d[i]) }
+    out
+}
+
+// BLAKE3 of the model: a header of the shape and the positions, then every tensor as little endian FP32 bits, in the order
+// of the struct (embedding, positions, each block, final norm). It changes with any weight, so it shows that an operation
+// left the frozen base as it was.
+fn Gpt2Tape.hash(m: Gpt2Tape) -> Vec<u8> {
+    let h = std.hash.Blake3.new()
+    let head = std.bytes.Bytes.with_capacity(40)
+    head.push_str("BTG2")
+    head.push_u64_le(m.config.layers)
+    head.push_u64_le(m.config.width)
+    head.push_u64_le(m.config.vocab)
+    head.push_u64_le(m.positions())
+    h.update(head.view_of())
+    lora_feed(mut h,m.wte.values())
+    lora_feed(mut h,m.wpe.values())
+    for k in m.blocks {
+        lora_feed(mut h,k.ln1_g.values()); lora_feed(mut h,k.ln1_b.values())
+        lora_feed(mut h,k.qkv_w.values()); lora_feed(mut h,k.qkv_b.values())
+        lora_feed(mut h,k.out_w.values()); lora_feed(mut h,k.out_b.values())
+        lora_feed(mut h,k.ln2_g.values()); lora_feed(mut h,k.ln2_b.values())
+        lora_feed(mut h,k.up_w.values()); lora_feed(mut h,k.up_b.values())
+        lora_feed(mut h,k.down_w.values()); lora_feed(mut h,k.down_b.values())
+    }
+    lora_feed(mut h,m.lnf_g.values())
+    lora_feed(mut h,m.lnf_b.values())
+    lora_digest(h)
+}
+
+// BLAKE3 of the tokenizer: whether it is an external one (an imported vocabulary), then the merge pairs in rank order.
+fn Tokenizer.identity(tok: Tokenizer) -> Vec<u8> {
+    let h = std.hash.Blake3.new()
+    let b = std.bytes.Bytes.with_capacity(16+8*tok.merges.len())
+    b.push_str("BTTK")
+    b.push_byte(if tok.external { 1 } else { 0 })
+    b.push_u64_le(tok.merges.len())
+    for m in tok.merges {
+        b.push_u32_le(m.left.to_u32())
+        b.push_u32_le(m.right.to_u32())
+    }
+    h.update(b.view_of())
+    lora_digest(h)
+}
+
+// BLAKE3 of the bytes, as 32 bytes. For the records of verify/lora.ps1 and for comparing two saved files.
+fn lora_hash_bytes(data: [u8]) -> Vec<u8> {
+    let h = std.hash.Blake3.new()
+    h.update(data)
+    lora_digest(h)
+}
+
+// Lowercase hex of the first 8 bytes of a digest, for messages and records. Comparisons use all 32 bytes.
+fn lora_short(d: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let s = ""
+    for i in 0..std.num.min(8,d.len()) {
+        let hi = (d[i] >> 4).to_u64()
+        let lo = (d[i] & 15).to_u64()
+        s = "${s}${digits[hi..hi+1]}${digits[lo..lo+1]}"
+    }
+    s
+}
+
+// Layout of BTL1, little endian:
+//   u32 magic 'BTL1', u32 version 1, u32 flags (bit 0: optimizer state follows)
+//   u32 layers, width, vocab of the base, u32 projections, first, last, rank, f32 alpha, u64 seed of the initialization
+//   32 bytes hash of the base (Gpt2Tape.hash), 32 bytes identity of the tokenizer (Tokenizer.identity)
+//   u64 length and the bytes of ParamSet.save, u64 length and the bytes of Optimizer.save (0 without state)
+//   32 bytes BLAKE3 of everything before
+// The file without state is the adapter-only export, with state it is the checkpoint to resume from.
+fn lora_save(m: Gpt2Tape, tok: Tokenizer, spec: LoraSpec, seed: u64, ps: ParamSet) -> Vec<u8> fails { LoraError } {
+    lora_write(m,tok,spec,seed,ps,Vec.new<u8>(),false)?
+}
+
+// With the state of the optimizer, to resume from: the file of lora_save and the bytes of Optimizer.save.
+fn lora_checkpoint(m: Gpt2Tape, tok: Tokenizer, spec: LoraSpec, seed: u64, ps: ParamSet, o: Optimizer) -> Vec<u8> fails { LoraError } {
+    let state = try { o.save(ps)? } catch { e => fail LoraError.Optim { error: e } }
+    lora_write(m,tok,spec,seed,ps,state,true)?
+}
+
+priv fn lora_write(m: Gpt2Tape, tok: Tokenizer, spec: LoraSpec, seed: u64, ps: ParamSet, opt: Vec<u8>, has_state: bool) -> Vec<u8> fails { LoraError } {
+    let g = m.config
+    if !lora_fits(g,spec,ps) || tok.vocab() != g.vocab || seed == 0 || seed >= 2147483647 { fail LoraError.Spec }
+    let weights = try { ps.save()? } catch { e => fail if e == ParamBytesError.NonFinite { LoraError.NonFinite } else { LoraError.Bytes { error: e } } }
+    let b = std.bytes.Bytes.with_capacity(256+weights.len()+opt.len())
+    b.push_u32_le(LORA_MAGIC)
+    b.push_u32_le(LORA_VERSION)
+    b.push_u32_le(if has_state { 1 } else { 0 })
+    b.push_u32_le(g.layers.to_u32())
+    b.push_u32_le(g.width.to_u32())
+    b.push_u32_le(g.vocab.to_u32())
+    b.push_u32_le(spec.projections.to_u32())
+    b.push_u32_le(spec.first.to_u32())
+    b.push_u32_le(spec.last.to_u32())
+    b.push_u32_le(spec.rank.to_u32())
+    b.push_u32_le(spec.alpha.to_bits())
+    b.push_u64_le(seed)
+    for x in m.hash() { b.push_byte(x) }
+    for x in tok.identity() { b.push_byte(x) }
+    b.push_u64_le(weights.len())
+    for x in weights { b.push_byte(x) }
+    b.push_u64_le(opt.len())
+    for x in opt { b.push_byte(x) }
+    let h = std.hash.Blake3.new()
+    h.update(b.view_of())
+    for x in lora_digest(h) { b.push_byte(x) }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+// What a load returns: the spec, the adapter entries, and the optimizer bytes when the file has state (empty otherwise).
+struct LoraFile { spec: LoraSpec, seed: u64, ps: ParamSet, state: Vec<u8> }
+
+fn LoraFile.has_state(f: LoraFile) -> bool { f.state.len() > 0 }
+
+// Restores the optimizer of a file with state, for the entries of the file's set. Refused with Mismatch when the file has none.
+fn LoraFile.resume(f: LoraFile, mut o: Optimizer) fails { LoraError } {
+    if f.state.len() == 0 { fail LoraError.Mismatch }
+    try { o.load(f.ps,f.state)? } catch { e => fail LoraError.Optim { error: e } }
+}
+
+priv fn lora_eof(r: std.bytes.Reader) -> LoraError { LoraError.Malformed { at: r.pos() } }
+
+priv fn lora_u32(mut r: std.bytes.Reader) -> u32 fails { LoraError } {
+    let .Some(x) = r.u32_le() else { fail lora_eof(r) }
+    x
+}
+
+priv fn lora_u64(mut r: std.bytes.Reader) -> u64 fails { LoraError } {
+    let .Some(x) = r.u64_le() else { fail lora_eof(r) }
+    x
+}
+
+priv fn lora_same(r: [u8], a: [u8]) -> bool {
+    if r.len() != a.len() { return false }
+    for i in 0..a.len() { if r[i] != a[i] { return false } }
+    true
+}
+
+// Reads a BTL1 file for the model `m` and the tokenizer `tok`. The order of the refusals: Malformed (length, own hash,
+// magic, version, flags), Base (shape, then the hash of the weights), Tokenizer, Spec, Mismatch (entries). Nothing is
+// allocated from a count in the file before the base and tokenizer have matched, and sizes come from the spec.
+fn lora_load(bytes: [u8], m: Gpt2Tape, tok: Tokenizer) -> LoraFile fails { LoraError } {
+    let g = m.config
+    if bytes.len() < 32+44+64+16 { fail LoraError.Malformed { at: bytes.len() } }
+    let body = bytes[0..bytes.len()-32]
+    let h = std.hash.Blake3.new()
+    h.update(body)
+    if !lora_same(bytes[bytes.len()-32..bytes.len()],lora_digest(h)) { fail LoraError.Malformed { at: bytes.len()-32 } }
+    let r = std.bytes.Reader.new(body)
+    if lora_u32(mut r)? != LORA_MAGIC || lora_u32(mut r)? != LORA_VERSION { fail LoraError.Malformed { at: 0 } }
+    let flags = lora_u32(mut r)?
+    if flags > 1 { fail LoraError.Malformed { at: 8 } }
+    let layers = lora_u32(mut r)?.to_u64()
+    let width = lora_u32(mut r)?.to_u64()
+    let vocab = lora_u32(mut r)?.to_u64()
+    let spec = LoraSpec { projections: lora_u32(mut r)?.to_u64(), first: lora_u32(mut r)?.to_u64(), last: lora_u32(mut r)?.to_u64(), rank: lora_u32(mut r)?.to_u64(), alpha: std.f32.from_bits(lora_u32(mut r)?) }
+    let seed_at = r.pos()
+    let seed = lora_u64(mut r)?
+    if seed == 0 || seed >= 2147483647 { fail LoraError.Malformed { at: seed_at } }
+    let .Some(base) = r.take(32) else { fail lora_eof(r) }
+    let .Some(ident) = r.take(32) else { fail lora_eof(r) }
+    if layers != g.layers || width != g.width || vocab != g.vocab || !lora_same(base,m.hash()) { fail LoraError.Base }
+    if !lora_same(ident,tok.identity()) { fail LoraError.Tokenizer }
+    let ps = lora_init(g,spec,1)?
+    let n = lora_u64(mut r)?
+    if n > r.remaining() { fail lora_eof(r) }
+    let .Some(weights) = r.take(n) else { fail lora_eof(r) }
+    try { ps.load(weights)? } catch { e => fail if e == ParamBytesError.Mismatch { LoraError.Mismatch } else { LoraError.Bytes { error: e } } }
+    let k = lora_u64(mut r)?
+    if k > r.remaining() || (flags == 0) != (k == 0) { fail lora_eof(r) }
+    let .Some(state) = r.take(k) else { fail lora_eof(r) }
+    if r.remaining() != 0 { fail lora_eof(r) }
+    LoraFile { spec, seed, ps, state: state.to_vec() }
+}
+
+// One update of the adapter entries: the mean cross-entropy of the batch through forward_lora, gradients of the set
+// (zeroed first), the optimizer step. Returns the loss before the update. A loss that is NaN or infinite is refused
+// (NonFinite) before any gradient or update: the set and the optimizer are as they were. The model is not written.
+fn lora_step(m: Gpt2Tape, spec: LoraSpec, mut ps: ParamSet, mut o: Optimizer, ids: [u64], targets: [u64], time: u64) -> f32 fails { LoraError } {
+    let t = GradTape.new(true)
+    let loss = try { m.loss_lora(mut t,ps,spec,ids,targets,time)? } catch { e => fail LoraError.Train { error: Gpt2TapeError.Tape { error: e } } }
+    let value = t.value(ps,loss).values()[0]
+    if !std.f32.is_finite(value) { fail LoraError.NonFinite }
+    ps.zero_grad()
+    try { gpt2_backward(t,mut ps,loss)? } catch { e => fail LoraError.Train { error: e } }
+    let _ = try { gpt2_step(mut o,mut ps)? } catch { e => fail LoraError.Train { error: e } }
+    value
+}
+
+// The mean cross-entropy of the batch, with no recording. An empty set (and any spec) is the frozen base.
+fn lora_eval(m: Gpt2Tape, spec: LoraSpec, ps: ParamSet, ids: [u64], targets: [u64], time: u64) -> f32 fails { LoraError } {
+    let t = GradTape.new(false)
+    let loss = try { if ps.len() == 0 { m.loss(mut t,ps,ids,targets,time)? } else { m.loss_lora(mut t,ps,spec,ids,targets,time)? } } catch { e => fail LoraError.Train { error: Gpt2TapeError.Tape { error: e } } }
+    t.value(ps,loss).values()[0]
+}

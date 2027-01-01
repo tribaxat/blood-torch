@@ -3,6 +3,38 @@ namespace bloodtorch
 // All resume formats accept this last step. Refuse another update before sampling.
 priv const MAX_TRAINING_STEPS: u64 = 1000000000000
 
+// The worker describes the loaded predictor, independently of the container
+// version. No descriptor or external readout is written to a checkpoint.
+priv const PREDICTOR_VERSION: u64 = 1
+
+priv fn predictor_requested(req: std.json.Cursor, by_default: bool) -> bool fails { std.json.Bad, std.Malformed } {
+    let .Some(value) = req.get_field("predictor_version")? else { return by_default }
+    let version = value.as_u64()?
+    if version != PREDICTOR_VERSION { fail std.Malformed { at: version } }
+    true
+}
+
+priv fn predictor_descriptor(s: TrainingState, index: [u64], context: u64, precision: Precision, identity: u64) -> str {
+    let family = if s.g.absolute_head == 0 { "gpt" } else { "gpt2" }
+    let architecture = "{\"name\":\"$family\",\"version\":1,\"config\":${s.g.describe(context)},\"epsilon\":${s.g.epsilon},\"tied_weights\":true}"
+    let kind = if s.tok.external { "gpt2_bpe" } else if s.tok.merges.is_empty() { "byte" } else { "byte_bpe" }
+    let tokenizer = "{\"kind\":\"$kind\",\"identity\":\"$identity\",\"byte_first\":0,\"byte_last\":255,\"document_id\":256,\"eos_id\":256,\"merge_first\":257,\"merges\":${std.json.encode(s.tok.merges)}}"
+    let active = index_active(index)
+    let table = if index.len() == 0 { "{\"loaded\":false,\"active\":false}" } else {
+        "{\"loaded\":true,\"active\":$active,\"version\":${index[0]},\"depth\":${index[2]},\"crc32\":${index[5]}}"
+    }
+    let adapter = if s.adapter is .Some(a) {
+        if a.recall { "rank4_recall" } else { "rank4" }
+    } else { "absent" }
+    let translation = if s.translation is .None { "absent" } else { "BTA1" }
+    let adapted = s.adapter.is_some() || s.translation.is_some()
+    let mode = if active {
+        if adapted { "indexed_adapted" } else { "indexed" }
+    } else if adapted { "adapted" } else { "base" }
+    let components = "{\"average\":${!s.average.is_empty()},\"index\":$table,\"adapter\":\"$adapter\",\"translation\":\"$translation\"}"
+    "{\"version\":$PREDICTOR_VERSION,\"architecture\":$architecture,\"dtype\":\"${precision.name()}\",\"storage\":\"fp32\",\"tokenizer\":$tokenizer,\"components\":$components,\"prediction\":\"$mode\",\"logits\":\"base\"}"
+}
+
 fn TrainingState.snapshot(s: TrainingState, resume: bool, context: u64, workers: u64, versioned: bool) -> Snapshot {
     Snapshot { g: s.g, resume, averaged: resume && !s.average.is_empty(), versioned, context, workers }
 }
