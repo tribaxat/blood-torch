@@ -23,7 +23,7 @@ function Get-Rows([string[]]$Lines, [string]$Heading) {
 }
 
 # Returns the problems of one inventory against the facts of this machine. Empty means it agrees.
-function Test-Inventory([string[]]$Lines, [hashtable]$Named, [hashtable]$Beside, [string]$CublasVersion, [bool]$CheckCuda, [hashtable]$Files, [string]$BloodVersion) {
+function Test-Inventory([string[]]$Lines, [hashtable]$Named, [hashtable]$Beside, [string]$CublasVersion, [bool]$CheckCuda, [hashtable]$Files, [string]$BloodVersion, [string]$CublasLibrary) {
     $problems = @()
     $dlls = @(Get-Rows $Lines 'DLL names in the executables')
     foreach ($worker in 'cpu', 'cuda') {
@@ -58,6 +58,10 @@ function Test-Inventory([string[]]$Lines, [hashtable]$Named, [hashtable]$Beside,
     foreach ($row in $terms) { if ($row.Line -notmatch '\*\*unverified\*\*') { $problems += "term $($row.Key) is not marked unverified" } }
     $cudaRow = $build | Where-Object { $_.Key -eq 'CUDA' } | Select-Object -First 1
     if ($CheckCuda -and (!$cudaRow -or $cudaRow.Line -notmatch [regex]::Escape($CublasVersion))) { $problems += "cuBLAS file version $CublasVersion is not recorded" }
+    # The library version the DLL reports about itself, and a toolkit row that says what is known.
+    if ($CheckCuda -and (!$cudaRow -or $cudaRow.Line -notmatch ('Version ' + [regex]::Escape($CublasLibrary)))) { $problems += "cuBLAS library version $CublasLibrary is not recorded" }
+    $toolkit = $build | Where-Object { $_.Key -eq 'CUDA Toolkit' } | Select-Object -First 1
+    if ($CheckCuda -and (!$toolkit -or $toolkit.Line -notmatch '\*\*Unidentified\.\*\*|\d+\.\d+(\.\d+)? \(`nvcc`|toolkit release \d')) { $problems += 'CUDA Toolkit row is missing or neither identifies nor marks the toolkit unidentified' }
     $problems
 }
 
@@ -93,13 +97,17 @@ try {
         Write-Output "$worker bytes=$((Get-Item $exe).Length) sha256=$((Get-FileHash $exe).Hash)"
         Write-Output "$worker dlls=$($named[$worker] -join ',')"
     }
-    $version = ''
+    $version = ''; $library = ''
     if ($checkCuda) {
         foreach ($dll in 'cublas64_13.dll', 'cublasLt64_13.dll') {
             $file = Get-ChildItem -LiteralPath $Cuda -Recurse -Filter $dll | Select-Object -First 1
             $files[$dll] = @{ Hash = (Get-FileHash $file.FullName).Hash; Bytes = $file.Length }
             Write-Output "$dll file_version=$($file.VersionInfo.FileVersion) bytes=$($file.Length) sha256=$((Get-FileHash $file.FullName).Hash)"
-            if ($dll -eq 'cublas64_13.dll') { $version = $file.VersionInfo.FileVersion }
+            if ($dll -eq 'cublas64_13.dll') {
+                $version = $file.VersionInfo.FileVersion
+                $library = [regex]::Match($file.VersionInfo.FileDescription, 'Version (\d+(\.\d+)+)').Groups[1].Value
+                if (!$library) { throw "cublas64_13.dll reports no library version in its description: $($file.VersionInfo.FileDescription)" }
+            }
         }
     }
     $bloodOut = (& "$root/.tools/bin/blood.exe" --version | Out-String).Trim()
@@ -107,7 +115,7 @@ try {
     Write-Output "revision=$(git -C $root rev-parse HEAD) blood=$bloodOut"
 
     # Valid control: the committed inventory must agree with this machine.
-    $problems = @(Test-Inventory $lines $named $beside $version $checkCuda $files $bloodVersion)
+    $problems = @(Test-Inventory $lines $named $beside $version $checkCuda $files $bloodVersion $library)
     if ($problems) { $problems | ForEach-Object { Write-Output "problem: $_" }; throw "Inventory disagrees with the built workers ($($problems.Count) problems)" }
     Write-Output 'ok: inventory agrees with the built workers'
 
@@ -133,11 +141,16 @@ try {
         $cases += @{ Name = 'a changed cuBLAS hash'; Expect = 'cublas64_13.dll hash differs'
                      Lines = @($lines | ForEach-Object { if ($_ -match '^\| `cublas64_13\.dll` \|') { $_ -replace '[0-9A-F]{64}', ('0' * 64) } else { $_ } }) }
         $cases += @{ Name = 'a changed cuBLAS version'; Expect = 'cuBLAS file version'; Version = '1,2,3,4'; Lines = $lines }
+        $cases += @{ Name = 'another cuBLAS library version'; Expect = 'cuBLAS library version'; Library = '9.9.9'; Lines = $lines }
+        $cases += @{ Name = 'a CUDA Toolkit row removed'; Expect = 'CUDA Toolkit row is missing'
+                     Lines = @($lines | Where-Object { $_ -notmatch '^\| CUDA Toolkit \|' }) }
+        $cases += @{ Name = 'a CUDA Toolkit row that claims nothing'; Expect = 'CUDA Toolkit row is missing'
+                     Lines = @($lines | ForEach-Object { if ($_ -match '^\| CUDA Toolkit \|') { '| CUDA Toolkit | unknown |' } else { $_ } }) }
         $cases += @{ Name = 'cuBLAS missing from the CUDA worker'; Expect = 'not in the file'; Lines = $lines
                      Named = @{ cpu = $named.cpu; cuda = @($named.cuda | Where-Object { $_ -ne 'cublas64_13.dll' }) } }
     }
     foreach ($case in $cases) {
-        $found = @(Test-Inventory $case.Lines $(if ($case.Named) { $case.Named } else { $named }) $beside $(if ($case.Version) { $case.Version } else { $version }) $checkCuda $files $(if ($case.Blood) { $case.Blood } else { $bloodVersion }))
+        $found = @(Test-Inventory $case.Lines $(if ($case.Named) { $case.Named } else { $named }) $beside $(if ($case.Version) { $case.Version } else { $version }) $checkCuda $files $(if ($case.Blood) { $case.Blood } else { $bloodVersion }) $(if ($case.Library) { $case.Library } else { $library }))
         if (!($found | Where-Object { $_ -like "*$($case.Expect)*" })) { throw "Counterexample '$($case.Name)' was not refused with '$($case.Expect)'; got: $($found -join '; ')" }
         Write-Output "ok: refused $($case.Name)"
     }
@@ -146,3 +159,5 @@ try {
     Write-Output 'ok: refused a DLL beside the worker'
     if (!$checkCuda) { Write-Output 'not tested: the CUDA worker (-CpuOnly)' }
 } finally { Remove-Item -Recurse -Force $out }
+
+exit 0
