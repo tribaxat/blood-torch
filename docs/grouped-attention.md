@@ -1,0 +1,83 @@
+# Grouped-query attention with rotary positions
+
+[`grouped_attention.blood`](../grouped_attention.blood) computes causal attention with separate query and key/value head counts and the rotary layout pinned by the [Qwen3-4B descriptor](qwen3.md#conventions), forward and backward, in FP32 on the CPU ([#157](https://github.com/tribaxat/blood-torch/issues/157)). It is native Blood: no Python or PyTorch is used in it or in its tests.
+
+It is a building block. No model, trainer, worker or CUDA path calls it yet, and the [GPT attention](attention.md) and `GradTape.rotary` are unchanged.
+
+## Use
+
+```blood
+let s = bloodtorch.GqaShape.from_qwen3(bloodtorch.Qwen3Config.qwen3_4b())
+s.check()?
+let f = s.forward(q,k,v,start,rows)?   // GqaForward, with f.y
+let g = f.backward(dy)?                // GqaGrads: dq, dk, dv
+```
+
+| Field of `GqaShape` | Meaning |
+| --- | --- |
+| `heads` | Query heads |
+| `kv_heads` | Key and value heads. `heads` must be a whole multiple |
+| `head_dim` | Channels per head, even. `heads * head_dim` need not equal the model width |
+| `theta` | Rotary base, float64 |
+| `context` | Positions `0..context` that a window may use |
+
+`from_qwen3` copies these five from a `Qwen3Config`. For Qwen3-4B they are 32, 8, 128, 1,000,000 and 40,960.
+
+## Windows
+
+A call covers the queries of positions `start..start+rows` and the keys and values of positions `0..start+rows`. All are row-major: queries `[rows, heads, head_dim]`, keys and values `[start+rows, kv_heads, head_dim]`, the output `y` and its gradient `[rows, heads * head_dim]`. `start` 0 is a whole sequence. A larger `start` is a later window over stored keys and values, such as the last tokens of a prompt.
+
+- Queries and keys are the projections after any per-head norm and before the turn. The function turns them itself, keys from position 0 and queries from `start`. Values are not turned.
+- The query of position `p` sees the keys of positions `0..=p`. The first query of a sequence returns its own value.
+- The rows of a window equal the same rows of the whole sequence bit for bit, and so does every shorter sequence.
+- Gradients are those of the inputs before the turn. `dk` and `dv` add up every query head of a group, and only the queries of this window. For a sequence split into windows, `dq` is the windows' rows and `dk` and `dv` are the sum of the windows' gradients.
+
+## Conventions
+
+- **Groups.** Query head `h` reads key and value head `h / (heads / kv_heads)`, rounded down.
+- **Rotary positions.** In each head, channel `j` pairs with channel `j + head_dim / 2`, at the angle `position / theta^(2j / head_dim)`: `a' = a cos - b sin`, `b' = a sin + b cos`. The angle is computed in float64 and its cosine and sine are rounded to FP32 once. Backward turns by the negative angle, the transpose.
+- **Scores.** `q · k / sqrt(head_dim)` in FP32. The softmax subtracts the peak, sums the exponentials in float64 and leaves exact zeros past each query.
+- **Memory.** The forward keeps the turned queries and keys, the values, the output and the probabilities, `rows * heads * (start + rows)` FP32 values. At Qwen3-4B's 32 heads a 4,096-position window keeps 2 GiB of probabilities, so long windows need a tiled path that does not exist yet.
+
+## Refusals
+
+Each is a `GqaError` with a `message()`, raised before anything is computed. The head ratio is checked first, then the sizes, the window and the lengths.
+
+| Error | When |
+| --- | --- |
+| `HeadRatio { heads, kv_heads }` | Either count is zero or `heads` is not a whole multiple of `kv_heads` |
+| `Shape` | `head_dim` zero, odd or above 1,024, more than 1,024 heads, a context of zero or above 1,048,576, a theta that is not positive and finite |
+| `Positions { start, rows, limit }` | `rows` is zero, or `start + rows` is above `context`. A start near 2^64 does not wrap |
+| `Length { input, expected, actual }` | Queries (0), keys (1), values (2) or the output gradient (3) with another number of values, for example keys of the window only |
+
+## Check
+
+[`grouped_attention_tests.blood`](../grouped_attention_tests.blood) runs with `build.ps1`. After the [session setup](stack.md#commands), run the build and the focused tests with fresh verdicts.
+
+```powershell
+$env:BLOOD_NO_VERDICT_CACHE = '1'
+pwsh -NoProfile -File build.ps1
+if ($LASTEXITCODE) { throw 'Build failed' }
+.tools\bin\blood.exe test --list
+if ($LASTEXITCODE) { throw 'Test discovery failed' }
+.tools\bin\blood.exe test -k "grouped attention"
+if ($LASTEXITCODE) { throw 'Focused grouped attention tests failed' }
+```
+
+The inputs are generated: value `i` of input `s` (0 queries, 1 keys, 2 values, 3 output gradient) is `((37i + 13 floor(i/7) + 101s + 5) mod 127 - 63) / 64`, exact in FP32. Theta is 1,000,000 and the context 32. The test prints the BLAKE3 identity of the 4-over-2-head, `head_dim` 8, 12-position fixture as `measure gqa fixture v1`: the bytes `BTGQ`, heads, key heads, head width, context, start and rows as unsigned 64-bit little-endian, theta as eight IEEE 754 bytes, then the FP32 bits of queries, keys and values.
+
+| Comparison | Bound, set before the first run |
+| --- | --- |
+| FP32 forward against a dense float64 reference (repeated key heads, `rotate_half`, the whole masked score matrix) and against the attention of the [Qwen3 reference](qwen3.md), for 4 over 4, 2 and 1, 6 over 3 and 2, and 8 over 2 heads, `head_dim` 4 to 16, 1, 2, 5 and 12 positions | 1e-5 |
+| Offset windows from positions 1, 4 and 10 of 11 and a window in the middle, against the dense reference | 1e-5 |
+| The same rows of the whole sequence, and every shorter sequence | Equal bits |
+| `dq`, `dk` and `dv` of a whole sequence and of an offset window against central differences (step 1e-6) of the dense reference | 1e-4 |
+| Shared `dk` and `dv` against the sum of the copies in an attention with one key head per query head, and against the sum over two windows | 1e-5 |
+| Adjacent rotary pairs, theta 10,000, key heads dealt out in turn, queries of a window turned from position 0, no causal mask, and the gradients of such references | A value must move by more than 1e-3 |
+| Earlier outputs after a changed later key and value, gradients outside the causal cone | Equal bits, exact zeros |
+
+Both float64 references follow the conventions on this page and the descriptor, so they would share a wrong reading of the architecture. No comparison with PyTorch or with real Qwen3 weights has been made.
+
+## Build record
+
+No run of these tests is recorded yet. Record the commit, the commands with their exit codes, the fixture identity and the `measure gqa` lines of the first passing run here.
