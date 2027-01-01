@@ -1,6 +1,6 @@
 namespace btcli
 
-// Keep eager byte-model I/O bounded too. Custom models cannot exceed
+// Keep eager byte-model I/O bounded too. This reader takes at most
 // 150 million FP32 weights plus the fixed 48-byte header.
 fn read_weights(path: str) -> bloodtorch.Weights needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(path,600000048)?
@@ -8,6 +8,8 @@ fn read_weights(path: str) -> bloodtorch.Weights needs { std.sys.Fs } fails { st
 }
 
 fn write_weights(path: str, g: bloodtorch.GPT, p: [f32], versioned: bool) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    // Refuse a file that read_weights could not read back, which the raised training ceiling would otherwise allow.
+    if p.len() > 150000000 { fail std.Malformed { at: 0 } }
     for x in p { if !std.f32.is_finite(x) { fail std.Malformed { at: 0 } } }
     write_new(path,bloodtorch.encode_byte_model(g,p,versioned))?
 }

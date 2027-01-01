@@ -745,9 +745,9 @@ test "the named model limits are exactly where configurations stop being accepte
     assert refused
     assert GPT { vocab: MAX_VOCAB, ..g }.shape_error().is_empty()
     assert !GPT { vocab: MAX_VOCAB+1, ..g }.shape_error().is_empty()
-    // At width 1024 eleven layers fit under the parameter cap and twelve do not.
-    let fits = GPT { layers: 11, width: 1024, ..g }
-    let over = GPT { layers: 12, width: 1024, ..g }
+    // At width 1024 111 layers fit under the parameter cap and 112 do not.
+    let fits = GPT { layers: 111, width: 1024, ..g }
+    let over = GPT { layers: 112, width: 1024, ..g }
     assert fits.count() <= MAX_PARAMS && fits.planning_error().is_empty()
     assert over.count() > MAX_PARAMS && !over.planning_error().is_empty()
 }

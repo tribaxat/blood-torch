@@ -157,14 +157,13 @@ priv fn Job.predictor(j: Job) -> str {
 
 fn plan_job(g: GPT, ctx: u64, rows: u64, workers: u64, teacher: bool, accumulating: bool, recompute: bool) -> MemoryPlan fails { std.Malformed } {
     if !g.batch_error(rows,ctx,cuda_backend()).is_empty() { fail std.Malformed { at: ctx } }
-    let m = memory_plan(g,rows,ctx,workers,teacher)?
-    let planned = if accumulating { m.accumulating() } else { m }
-    if recompute { planned.recomputing(g,tiled_attention(ctx)) } else { planned }
+    training_plan(g,rows,ctx,workers,teacher,accumulating,recompute)?
 }
 
 fn require_budget(plan: MemoryPlan, host: u64, device: u64) needs { std.sys.Stdio } fails { std.Malformed } {
     if !plan.fits(cuda_backend(),host,device) {
-        std.sys.Stdio.eprintln("Insufficient memory budget for training plan")
+        let short = if cuda_backend() && plan.device_bytes() > device { ": the device plan needs ${plan.device_bytes()} bytes, the limit is $device, short by ${plan.device_bytes()-device} bytes" } else { "" }
+        std.sys.Stdio.eprintln("Insufficient memory budget for training plan$short")
         fail std.Malformed { at: 0 }
     }
 }
@@ -194,6 +193,9 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
     if workers < 1 || workers > 8 { fail std.Malformed { at: 0 } }
     let host_budget = req.u64_or("host_budget_bytes",std.u64.MAX)?
     let device_budget = req.u64_or("device_budget_bytes",std.u64.MAX)?
+    // The opening plan must also fit the free device memory less the driver headroom, before any host state is built.
+    let free = device_available()?
+    let open_budget = std.num.min(device_budget,free-std.num.min(free,DEVICE_HEADROOM))
     let accumulating = req.bool_or("accumulate",false)?
     let recompute = req.bool_or("recompute",false)?
     if recompute && !cuda_backend() {
@@ -227,13 +229,13 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
             std.sys.Stdio.eprintln(problem)
             fail std.Malformed { at: 0 }
         }
-        require_budget(plan_job(g,context,rows,workers,false,accumulating,recompute)?,host_budget,device_budget)?
+        require_budget(plan_job(g,context,rows,workers,false,accumulating,recompute)?,host_budget,open_budget)?
         TrainingState.configured(g,move tok,seed)?
     }
     if state.g.absolute_head != 0 {
         if cuda_backend() || context != 128 || rows != 16 { fail std.Malformed { at: context } }
     } else {
-        require_budget(plan_job(state.g,context,rows,workers,false,accumulating,recompute)?,host_budget,device_budget)?
+        require_budget(plan_job(state.g,context,rows,workers,false,accumulating,recompute)?,host_budget,open_budget)?
     }
     let ids = state.tok.documents(docs)
     let starts = Vec.new<u64>()

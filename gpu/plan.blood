@@ -81,8 +81,9 @@ fn prepare(plan: Plan) -> Device needs { Cuda, std.sys.Stdio } fails { std.Malfo
     let total = Vec.filled<u64>(1,0)
     check(Cuda.available(mut free,mut total),"memory info")?
     // Leave space for subsequent cuBLAS, module and graph allocations.
-    if free[0] < 268435456 || plan.slots > (free[0]-268435456)/4 {
-        std.sys.Stdio.eprintln("Insufficient device memory for graph and 256 MiB headroom")
+    let short = device_shortfall(4*plan.slots,free[0])
+    if short != 0 {
+        std.sys.Stdio.eprintln("Insufficient device memory for graph and 256 MiB headroom: the graph needs ${4*plan.slots} bytes, the device has ${free[0]} free: short by $short bytes")
         fail std.Malformed { at: plan.slots }
     }
     check(Cuda.stream(mut out,0),"stream")?
