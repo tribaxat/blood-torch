@@ -12,7 +12,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
-$expectedTests = 12
+$expectedTests = 16
 $expectedMeasures = 63
 $expectedCases = 50
 . "$root/scripts/windows.ps1"

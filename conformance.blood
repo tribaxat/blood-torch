@@ -58,11 +58,41 @@ fn measure_scalar(name: str, got: f64, want: f64, tol: Tolerance) -> Measure {
     Measure { name: name.clone(), tol, count: 1, worst_abs: d, scale: if finite { cf_abs(want) } else { 0.0 }, worst_at: 0, nonfinite: if finite { 0 } else { 1 }, same_length: true }
 }
 
+// The same comparison on the elements where keep is true. The others are not compared, so the caller says why
+// (for an AdamW step: the sign of the moment agrees, see agree_signs) and reports how many it left out.
+fn measure_where(name: str, got: [f32], want: [f32], tol: Tolerance, keep: [bool]) -> Measure {
+    let a = Vec.new<f32>()
+    let b = Vec.new<f32>()
+    let n = std.num.min(std.num.min(got.len(),want.len()),keep.len())
+    for i in 0..n { if keep[i] { a.push(got[i]); b.push(want[i]) } }
+    let m = measure(name,a,b,tol)
+    Measure { same_length: got.len() == want.len() && want.len() == keep.len(), ..m }
+}
+
+// True where two vectors have the same sign (zero only with zero). A first AdamW step moves each weight by rate times
+// the sign of its gradient, so an element whose sign differs between backends is an element a rounding error decided.
+fn agree_signs(a: [f32], b: [f32]) -> Vec<bool> {
+    let out = Vec.new<bool>()
+    for i in 0..std.num.min(a.len(),b.len()) {
+        out.push((a[i] > 0.0 && b[i] > 0.0) || (a[i] < 0.0 && b[i] < 0.0) || (a[i] == 0.0 && b[i] == 0.0))
+    }
+    out
+}
+
+fn count_true(x: [bool]) -> u64 {
+    let n: u64 = 0
+    for v in x { if v { n = n+1 } }
+    n
+}
+
 // Bounds pinned before the first comparison on hardware, by the error each stage can add in FP32.
 // Each is reported separately. See docs/conformance.md for the reasoning and the measured values.
+// first and second are the AdamW moments. update is the first step of a state and update_later any following
+// one. For FP32 both equal the bound pinned first. For BF16 and FP16 see Limits.for_dtype.
 struct Limits {
-    loss: Tolerance, norm: Tolerance, clip: Tolerance, gradient: Tolerance, second: Tolerance,
-    weights: Tolerance, update: Tolerance, logits: Tolerance, replay_loss: Tolerance, repeat: Tolerance
+    loss: Tolerance, norm: Tolerance, clip: Tolerance, gradient: Tolerance, first: Tolerance, second: Tolerance,
+    weights: Tolerance, update: Tolerance, update_later: Tolerance, logits: Tolerance, replay_loss: Tolerance, repeat: Tolerance,
+    mixed: bool
 }
 
 fn Limits.pinned() -> Limits {
@@ -71,12 +101,54 @@ fn Limits.pinned() -> Limits {
         norm: Tolerance { abs: 0.0, rel: 0.001 },
         clip: Tolerance { abs: 0.0, rel: 0.001 },
         gradient: Tolerance { abs: 0.0, rel: 0.001 },
+        first: Tolerance { abs: 0.0, rel: 0.001 },
         second: Tolerance { abs: 0.0, rel: 0.002 },
         weights: Tolerance { abs: 0.0, rel: 0.001 },
         update: Tolerance { abs: 0.0, rel: 0.01 },
+        update_later: Tolerance { abs: 0.0, rel: 0.01 },
         logits: Tolerance { abs: 0.0, rel: 0.0001 },
         replay_loss: Tolerance { abs: 0.0, rel: 0.0001 },
-        repeat: Tolerance { abs: 0.0, rel: 0.000001 }
+        repeat: Tolerance { abs: 0.0, rel: 0.000001 },
+        mixed: false
+    }
+}
+
+// Unit roundoff of rounding to nearest: 2^-8 for BF16 (8 significant bits) and 2^-11 for FP16 (11 significant bits).
+fn unit_roundoff(dtype: str) -> f64 {
+    if dtype == "bf16" { 0.00390625 } else if dtype == "fp16" { 0.00048828125 } else { 0.0 }
+}
+
+priv fn cf_wider(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+// Bounds for a model of `layers` blocks trained with mixed products at AdamW rate `rate`, derived in docs/conformance.md
+// (section "Limits for BF16 and FP16") before the first mixed comparison. "fp32" is Limits.pinned().
+//   eps = 2 u            two operands are rounded in each product
+//   e_fwd = 4 L eps      four mixed products on every forward path (qkv, out, up, down)
+//   e_grad = (8 L + 1) eps   the four forward and four backward products of a layer and the weight product itself
+// The inference graph (decoder and scorer) has no mixed product and keeps the FP32 bounds. A first AdamW step moves a
+// weight by rate * sign(g), so a sign flip of a near-zero gradient moves it by 2 rate: that is the absolute part of weights.
+fn Limits.for_dtype(dtype: str, layers: u64, rate: f64) -> Limits fails { std.Malformed } {
+    if dtype == "fp32" { return Limits.pinned() }
+    if !(dtype == "bf16" || dtype == "fp16") || layers == 0 || !(rate > 0.0) { fail std.Malformed { at: layers } }
+    let base = Limits.pinned()
+    let eps = 2.0*unit_roundoff(dtype)
+    let e_fwd = 4.0*layers.to_f64()*eps
+    let e_grad = (8.0*layers.to_f64()+1.0)*eps
+    let loss = Tolerance { abs: 0.0, rel: cf_wider(base.loss.rel,0.4*e_fwd) }
+    Limits {
+        loss,
+        norm: Tolerance { abs: 0.0, rel: cf_wider(base.norm.rel,e_grad) },
+        clip: Tolerance { abs: 0.0, rel: cf_wider(base.clip.rel,e_grad) },
+        gradient: Tolerance { abs: 0.0, rel: cf_wider(base.gradient.rel,e_grad) },
+        first: Tolerance { abs: 0.0, rel: cf_wider(base.first.rel,2.0*e_grad) },
+        second: Tolerance { abs: 0.0, rel: cf_wider(base.second.rel,4.0*e_grad) },
+        weights: Tolerance { abs: 2.0*rate, rel: base.weights.rel },
+        update: base.update,
+        update_later: Tolerance { abs: 0.0, rel: cf_wider(base.update.rel,4.0*e_grad) },
+        logits: base.logits,
+        replay_loss: loss,
+        repeat: base.repeat,
+        mixed: true
     }
 }
 
