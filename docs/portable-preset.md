@@ -173,16 +173,21 @@ build) and any failure. The `reference-check` results from the CPU run at
 | `507e1ae` | The coordinator's focused run of the `portable` tests | 0 | `ok listed=0 picked=8 executed=8 passed=8 failed=0 skipped=0 refused=0` |
 | `507e1ae` | `pwsh -NoProfile -File runtime/build.ps1` | 0 | `ok: check`; `ok: built bloodtorch.main -> runs\bloodtorch-cpu.exe` |
 | `507e1ae` | `pwsh -NoProfile -File verify/snapshots.ps1` | 0 | `step=1 train=5.542479 grad_norm=2.3148973`; `updates=1 tokens=2048 validation=5.3263383 [...] reload=verified`; `validation=5.3263383` |
+| `6a80d3a` | `pwsh -NoProfile -File build.ps1` | 0 | The same five lines as at `de37858` |
+| `6a80d3a` | The coordinator's focused run of the `portable` tests | 0 | `ok listed=0 picked=8 executed=8 passed=8 failed=0 skipped=0 refused=0` |
+| `6a80d3a` | `pwsh -NoProfile -File runtime/build.ps1` | 0 | The same two lines as at `507e1ae` |
+| `6a80d3a` | `pwsh -NoProfile -File verify/snapshots.ps1` | 0 | The same losses, gradient norm and `reload=verified` as at `507e1ae` |
+| `6a80d3a` | `pwsh -NoProfile -File verify/snapshot-writers.ps1` | 0 | `BT01 and BTR1 match the library byte for byte`; `BT02 and BTR2 match the library byte for byte`; `BT03 and BTR3 match the library byte for byte` |
 
 `build.ps1` stops with an error if `blood test` fails, but its records keep only
 the example output. The focused run names the tests it executed. None failed:
 
-| Passed test at `507e1ae` | Fixture and tolerance |
+| Passed test at `6a80d3a` | Fixture and tolerance |
 | --- | --- |
 | `portable training resumes one update exactly and the reloaded inference file repeats the reference trace` | Story corpus with seed 51037, 16 documents, state seed 42, rate 0.003, tolerance 0 |
 | `portable preset is the 257-ID rotary small layout and initializes deterministically from its seed` | State seed 42, equal bits. Seed 43 as the counterexample |
 | `portable files are versioned BT03 and BTR3 while preset checkpoints keep BT01 and BTR1` | State seed 42, equal bits |
-| `portable inference files store the average and resume files keep both weight vectors` | State seed 42, equal values of the changed weight and an equal trace |
+| `portable inference files store the average and resume files keep both weight vectors` | State seed 42, equal values of the changed weight and an equal trace. The BTR2 file of the same state restores both values and is refused as a preset file |
 | `portable headers leave 16 rows implicit and load accepts an explicit count of 16 only` | State seed 42, equal bytes |
 | `portable export refuses memory, readouts, imported positions, merges, other shapes and bad values by name` | State seed 42, exact error |
 | `portable load refuses memory, merged, resized, rebatched and damaged files by name` | State seed 42, exact error |
@@ -195,7 +200,12 @@ from its v0.3.1 hash or does not reload, so exit code 0 covers the existing pres
 checkpoints. Its BT01 case has the geometry of this preset. The other three use
 memory and 8 merges.
 
-Not covered by these records:
-
-- The BTR2 assertions in the averaged-file test were added after `507e1ae`.
-- No result of `verify/snapshot-writers.ps1` is recorded for this change, so the byte comparison of the library and worker writers is open.
+At `6a80d3a` the library and worker writers agreed byte for byte in all three
+checkpoint generations, for inference and resume files. Each
+`verify/snapshot-writers.ps1` case trains two updates from seed 42 at rate 0.002
+with 8 groups on one synthetic document, `A little tree. ` repeated 64 times. The
+comparison allows no difference. BT01 and BTR1 use `small` without memory, which
+is the geometry of this preset. BT02 and BTR2 use `small`, and BT03 and BTR3 use
+`1x32`, both with memory, 8 merges and averaged weights. The script calls
+`checkpoint()`, not `portable_file`, so it does not compare a BT03 or BTR3 file
+of the preset itself with the worker.
