@@ -83,12 +83,12 @@ try {
     $r = Invoke-Session @($open + @{context=[int]$lim.max_context})
     if ($r.Code -or (ConvertFrom-Json $r.Lines[0]).config.context -ne $lim.max_context) { throw 'Maximum context refused' }
     $r = Invoke-Session @($open + @{context=[int]$lim.max_context+32})
-    if ($r.Code -ne 1 -or $r.Message -notlike '*blood failure: std.Malformed*' -or $r.Lines.Count) { throw "Context above the limit: $($r.Code) $($r.Message)" }
+    if ($r.Code -ne 1 -or $r.Message -notlike '*blood failure: std.Malformed*' -or $r.Lines.Count -ne 1 -or (ConvertFrom-Json $r.Lines[0]).error -cne 'open_failed') { throw "Context above the limit: $($r.Code) $($r.Message)" }
     # Width 1024, vocabulary 257: the smallest depth over the parameter limit.
     $fixed = 1024*(257+2)
     $layers = [int][math]::Floor(($lim.max_params-$fixed)/(12*1024*1024+13*1024))+1
     $r = Invoke-Session @(@{size="${layers}x1024";docs=@('A');seed=1})
-    if ($r.Code -ne 1 -or $r.Message -notlike '*blood failure: std.Malformed*' -or $r.Lines.Count) { throw "Model above the limit: $($r.Code) $($r.Message)" }
+    if ($r.Code -ne 1 -or $r.Message -notlike '*blood failure: std.Malformed*' -or $r.Lines.Count -ne 1 -or (ConvertFrom-Json $r.Lines[0]).error -cne 'open_failed') { throw "Model above the limit: $($r.Code) $($r.Message)" }
     Write-Output "Context $($lim.max_context) opens, $($lim.max_context+32) and ${layers}x1024 are refused"
 
     # The device.
