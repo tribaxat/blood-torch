@@ -87,7 +87,7 @@ A rule over 16 symbols (token `100 + x`): the next token is `(5x + 3) mod 16`, i
 
 [`verify/lora.ps1`](../verify/lora.ps1) runs GPT-2 small (12 layers, 768 channels, 50257 tokens, 123,751,680 parameters, generated weights) with a rank 8 adapter (`alpha` 16) on all four projections of all 12 layers (1,179,648 values), in three processes that share a folder, so that the reloads are new sessions: `train` (40 steps of AdamW at 0.01 on 8 rows of 8 tokens), `reload` (adapter-only and merged files, refusals) and `resume` (the checkpoint of step 20 with its state, 20 more steps). It is outside CI and needs several GB (the run peaked at 1.9 GB and 2.3 GB resident in the two larger processes, with 0.5 GB files that it deletes). No PyTorch or Python is involved.
 
-Measured at revision `HEAD` of the work branch (raw output in the run folder, not committed):
+Measured at revision `ce3244d` with a clean tree and Blood 0.0.25, one run (the same values came out of an earlier run on the same code with a dirty tree; the raw output stays in the ignored `runs/` folder):
 
 | Check | Bound (fixed before the run) | Measured |
 | --- | --- | --- |
@@ -100,7 +100,7 @@ Measured at revision `HEAD` of the work branch (raw output in the run folder, no
 | Another base, another tokenizer, a truncated file, a flipped byte | `Base`, `Tokenizer`, `Malformed`, `Malformed`; the unchanged file loads | as required |
 | Resume from the step 20 checkpoint in a new process | adapter bytes equal those of the run that did not stop | equal (`0dfbdc4a460dcdbc`), 20 steps restored, 40 at the end |
 
-**The merged logits do not agree to 2e-5 at GPT-2 small.** The check asserts the bound of imports (2e-5) on the logits of the merged model against the adapter forward, as the unit tests do on the tiny model (there 1e-6). At this size it fails: 7.4e-4, for adapted logits up to the value printed by the check as `adapter_logits_max_abs`. The bound was written without a derivation for a trained adapter, and the run that fails is the result; it was not widened. The loss agrees to 6.6e-6, inside the 4e-5 that 2e-5 on the logits would imply, so the merge gives the same predictions in the sense of the held-out loss, and the logits differ by an amount that fits a rounding accumulated through 12 layers of an adapted model, like the stress fixture of [#141](gpt2-tape.md#tolerances). That is an explanation, not a proof: no float64 reference of the adapted forward was run. The owner decides whether the script should bound this difference against a float64 reference, as for #141, or only record it.
+**The merged logits do not agree to 2e-5 at GPT-2 small.** The check asserts the bound of imports (2e-5) on the logits of the merged model against the adapter forward, as the unit tests do on the tiny model (there 1e-6). At this size it fails: 7.4e-4, for adapted logits up to 12.0 (a relative 6e-5). The bound was written without a derivation for a trained adapter, and the run that fails is the result; it was not widened. The loss agrees to 6.6e-6, inside the 4e-5 that 2e-5 on the logits would imply, so the merge gives the same predictions in the sense of the held-out loss, and the logits differ by an amount that fits a rounding accumulated through 12 layers of an adapted model, like the stress fixture of [#141](gpt2-tape.md#tolerances). That is an explanation, not a proof: no float64 reference of the adapted forward was run. The owner decides whether the script should bound this difference against a float64 reference, as for #141, or only record it.
 
 ## Limits
 
