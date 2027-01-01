@@ -29,6 +29,7 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | Operator and dtype rules of the [compatibility matrix](../docs/compatibility.md) | `compatibility.ps1` |
 | Accumulation into the single gradient buffer: plan bytes, eight micro-batches against one batch, refusal of an overwriting backward product | `accumulate_in_place.ps1`*, whose planner part needs the CPU worker build and runs in CI. `-Gpu` needs the CUDA builds and the GPU alone and takes `-Before <previous cuda worker>` |
 | Opening reply fields and reported limits | `worker_handshake.ps1`*, which needs the CPU worker build |
+| Optional `device` of the opening request, its refusals and `requested` in the reply | `worker_device.ps1`*, which needs the CPU worker build. `-Gpu` needs the CUDA worker and the GPU |
 | CPU `generate` with the key and value cache against uncached `logits`, with `-Reference <older worker>` for seeded sampling | `decode_cpu.ps1` |
 | Paired image and text inputs: pinned fixture hashes and refusals from an outside package | `vision_inputs.ps1`, which needs no worker and runs in CI |
 

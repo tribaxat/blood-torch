@@ -13,8 +13,8 @@ Check it with `pwsh -NoProfile -File verify/worker_notices.ps1`. It builds both 
 | C compiler and linker | LLVM-MinGW 20261215 (clang 23, lld), pinned in `bootstrap.ps1` |
 | MSVC libraries and SDK | MSVC 14.44.35207, Windows SDK 10.0.26100.0 (link inputs, found by `scripts/windows.ps1`) |
 | CUDA | cuBLAS 13, file version `6,14,11,1341` for both DLLs, from `.tools/cu13` (placed by hand, not by `bootstrap.ps1`). The CUDA Toolkit version is **not recorded**: `.tools/cu13` holds only the two DLLs, `cuda.lib` and the licence text, with no version file. |
-| `bloodtorch-cpu.exe` | 1,081,856 bytes, SHA-256 `E8481A4CD6869E41C2E281623DEA70D9C115E9BD8213C6EBDBD95517196A92DC` |
-| `bloodtorch-cuda.exe` | 1,379,840 bytes, SHA-256 `D9AAAC4ED245E790B6D6D0375410D82767396BD27C22B5BB04094C481D73DC2E` |
+| `bloodtorch-cpu.exe` | 1,084,928 bytes, SHA-256 `58EE6C9209051F7409006A358E4D677FF524F00201BD78F047731E1233E749DB` |
+| `bloodtorch-cuda.exe` | 1,383,936 bytes, SHA-256 `9B67C51A1C3E9FA176B9804F2048C4EC6080AA829F62F6C556C9B8DF700A4281` |
 | `cublas64_13.dll` | 51,572,848 bytes, SHA-256 `91200C2FF57B8477E94254A4501030D75E1BB35A2DE3A476E7AB66DF897CB046` |
 | `cublasLt64_13.dll` | 455,685,232 bytes, SHA-256 `8F54D7B3E5173BF2659F45BAD6AE789FFEF8218AB6254F10C0CC0CC5E3EC874C` |
 | `cuda.lib` (link input only) | 824,626 bytes, SHA-256 `A04F39CC51CFF314ED64892E5DCF49D9DC7601D50B6538A981AE74E787233AA9` |
