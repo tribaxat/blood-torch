@@ -8,7 +8,7 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 
 | Changed behavior | Script |
 | --- | --- |
-| Save, restore and replay | `resume.ps1`, `snapshots.ps1`* |
+| Save, restore and replay, and the space reservation of every save (`snapshots.ps1` runs `runtime/snapshot_file_tests.blood`) | `resume.ps1`, `snapshots.ps1`* |
 | CLI or worker configuration | `config.ps1`* |
 | Tensor and tape ownership, aliasing and index traps | `tensor.ps1` |
 | Optimizer and schedule state in a new process | `optimizers.ps1` |
@@ -53,6 +53,7 @@ See the [coverage map](../docs/test-coverage.md) for inputs, expectations and re
 | A frozen GPT-2 on the tape at 128 and 1024 positions ([guide](../docs/gpt2-tape.md)) | `gpt2_tape.ps1` runs GPT-2 small with generated weights and peaks near 4 GB of memory, so run it alone; `-Small` checks only the script |
 | LoRA adapters over the frozen GPT-2 ([guide](../docs/lora.md)): held-out loss, base hash after each operation, unloading, merged and adapter-only reload, refusals and resume in new processes | `lora.ps1` runs GPT-2 small with generated weights in three processes and peaks near 4 GB of memory, so run it alone; `-Small` checks only the script |
 | Library and streamed [snapshot writers](../docs/snapshots.md#verification) | `snapshot-writers.ps1` |
+| A large continuation file: a `24x2048` model (19,346,063,428 bytes) saved, reloaded in a new process and saved again byte-identically, with the logits and the [memory bounds](../docs/snapshots.md#verification) stated before the first run | `snapshot_large.ps1`, which needs the CPU worker build, about 43 GB of free disk and 26 GB of free memory; hold the bigmem lock and run it alone |
 | Backend contract and its CPU and CUDA adapters, see the [backend contract](../docs/backend.md#check) | `backend.ps1`, and with `-Gpu` the CUDA cases alone on an idle GPU |
 | Conformance of a backend candidate with the CPU reference, see [conformance](../docs/conformance.md#check) | `conformance.ps1`, and with `-Gpu` the CUDA measures for FP32, BF16 and FP16 alone on an idle GPU ([hardware record](../benchmarks/conformance-55-update/README.md): every measure passes for FP32, BF16 and FP16, 20 counterexamples of BF16 and FP16 do not refuse and fail, so the script exits with an error; the [first record](../benchmarks/conformance-55/README.md) is superseded) |
 | Root scratch exclusion and invalid UTF-8 in an archive | `build-inputs.ps1` with Git and the pinned compiler, then `candidate.ps1` after commit |
@@ -65,7 +66,7 @@ runner records its output.
 
 `large_workspace.ps1` runs the planner boundary tests on the CPU, which `build.ps1` also runs. With `-Gpu` it loads, captures and replays a [20 GiB workspace](../docs/large-workspace.md) on the GPU and checks the gradient norm against FP64. Run that part alone, with 22 GiB free VRAM. CI has no GPU and does not run the script.
 
-CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `cuda-tensors.ps1`, `cuda-tensors-benchmark.ps1`, `decode.ps1`, `gemm_bench.ps1`, `gpt-benchmark.ps1`, `gpt2_tape.ps1`, `lora.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1`, `pytorch-comparison.ps1`, `pytorch-comparison-report.ps1`, `recompute_timing.ps1`, `v040-checkpoints.ps1`, `vulkan-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one. `v040-checkpoints.ps1` builds the v0.4.0 tag in a scratch worktree below `runs/`, so the tag must exist locally. `pytorch-comparison.ps1` follows the [PyTorch comparison protocol](../docs/pytorch-comparison.md), needs the optional PyTorch environment, and its `-Smoke` run is never evidence. `pytorch-comparison-report.ps1` makes the table from its run folder.
+CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `cuda-tensors.ps1`, `cuda-tensors-benchmark.ps1`, `decode.ps1`, `gemm_bench.ps1`, `gpt-benchmark.ps1`, `gpt2_tape.ps1`, `lora.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1`, `pytorch-comparison.ps1`, `pytorch-comparison-report.ps1`, `recompute_timing.ps1`, `snapshot_large.ps1`, `v040-checkpoints.ps1`, `vulkan-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one. `v040-checkpoints.ps1` builds the v0.4.0 tag in a scratch worktree below `runs/`, so the tag must exist locally. `pytorch-comparison.ps1` follows the [PyTorch comparison protocol](../docs/pytorch-comparison.md), needs the optional PyTorch environment, and its `-Smoke` run is never evidence. `pytorch-comparison-report.ps1` makes the table from its run folder.
 
 ## Rules
 

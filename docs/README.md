@@ -64,6 +64,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [BF16 matrix product timing](gemm-bench.md) | Time `cublasGemmEx` with BF16 against `cublasSgemm` at 1B shapes ([#135](https://github.com/tribaxat/blood-torch/issues/135)). [Record](../benchmarks/gemm/README.md) |
 | [Recompute step time](../benchmarks/recompute-cost-131/README.md) | Time the CUDA step at 24x512 with and without recompute with `verify/recompute_timing.ps1` ([#131](https://github.com/tribaxat/blood-torch/issues/131)). Recompute took 1.322 times the device time of the plain step |
 | [Default graph identity of recompute](../benchmarks/default-identity-131/README.md) | See the 36 generated files of the 18 default graphs of v0.6.2 and this release compared byte for byte with `verify/default_identity.ps1` ([#131](https://github.com/tribaxat/blood-torch/issues/131)) |
+| [Large continuation file](../benchmarks/snapshot-large-134/README.md) | Write, reload and write again a 19,346,063,428-byte `24x2048` file on the CPU worker within stated memory bounds with `verify/snapshot_large.ps1` ([#134](https://github.com/tribaxat/blood-torch/issues/134)) |
 | [GPU comparison](../GPU.md) | Set up CUDA or repeat the v0.2 comparison |
 
 ## Project
