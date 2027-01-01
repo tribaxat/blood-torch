@@ -1,0 +1,59 @@
+namespace gpt2_probe
+
+fn ids(n: u64, vocab: u64, salt: u64) -> Vec<u64> {
+    let v = Vec.new<u64>()
+    for i in 0..n { v.push((i*i*7+i*13+salt*5+3)%vocab) }
+    v
+}
+
+fn weights(g: bloodtorch.GPT, plain: bool) -> Vec<f32> {
+    let p = bloodtorch.Gpt2Tape.init_flat(g,7)
+    if !plain { for i in 0..p.len() { p[i] = p[i]+(((i*37)%11).to_f32()-5.0)*0.004 } }
+    p
+}
+
+pub fn main() fails { std.sys.IoError, bloodtorch.Gpt2TapeError, bloodtorch.TapeError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let layers = if args.len() >= 3 { std.num.parse_u64(args[0]) ?? 12 } else { 12 }
+        let width = if args.len() >= 3 { std.num.parse_u64(args[1]) ?? 768 } else { 768 }
+        let vocab = if args.len() >= 3 { std.num.parse_u64(args[2]) ?? 50257 } else { 50257 }
+        let time: u64 = 128
+        let g = bloodtorch.GPT { layers, width, vocab, absolute_head: 64 }
+        let flat = weights(g,args.len() >= 4)
+        let m = bloodtorch.Gpt2Tape.new(g,flat)?
+        let x = ids(time,vocab,time)
+        let tape = bloodtorch.probe_tape(m,x,time)?
+        let ref64 = Vec.new<f64>()
+        let hist = bloodtorch.probe_ref(g,flat,x,time,mut ref64)
+        let base = g.start(g.layers)
+        for d in 0..layers+1 {
+            let rx = bloodtorch.probe_lnf32(tape[d],flat,base,width)
+            let rr = bloodtorch.probe_ln(hist[d],flat,base,width)
+            let fz = g.forward_prefix(flat,x,time,d,false)
+            let fl = Vec.filled<f64>(fz.last.y.len(),0.0)
+            for i in 0..fl.len() { fl[i] = fz.last.y[i].to_f64() }
+            let xs: f64 = 0.0
+            for v in hist[d] { xs = std.f64.max(xs,std.f64.abs(v)) }
+            let xd: f64 = 0.0
+            for i in 0..tape[d].len() { xd = std.f64.max(xd,std.f64.abs(tape[d][i].to_f64()-hist[d][i])) }
+            std.sys.Stdio.write_out("depth,$d,x_abs_max,$xs,tape_x_vs_f64,$xd,tape_ln_vs_f64,${bloodtorch.probe_maxdiff(rx,rr)},frozen_ln_vs_f64,${bloodtorch.probe_maxdiff(fl,rr)},tape_ln_vs_frozen,${bloodtorch.probe_maxdiff(rx,fl)}\n")?
+        }
+        let fz = g.forward(flat,x,time)
+        let tp = bloodtorch.GradTape.new(false)
+        let ps = bloodtorch.ParamSet.new()
+        let lg = m.forward(mut tp,ps,x,time)?
+        let tl = tp.value(ps,lg).values()
+        let top: f64 = 0.0
+        let dt: f64 = 0.0
+        let df: f64 = 0.0
+        let dtf: f64 = 0.0
+        for i in 0..ref64.len() {
+            top = std.f64.max(top,std.f64.abs(ref64[i]))
+            dt = std.f64.max(dt,std.f64.abs(tl[i].to_f64()-ref64[i]))
+            df = std.f64.max(df,std.f64.abs(fz.logits[i].to_f64()-ref64[i]))
+            dtf = std.f64.max(dtf,std.f64.abs(tl[i].to_f64()-fz.logits[i].to_f64()))
+        }
+        std.sys.Stdio.write_out("logits,max_abs,$top,tape_vs_f64,$dt,frozen_vs_f64,$df,tape_vs_frozen,$dtf\n")?
+    }
+}

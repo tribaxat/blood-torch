@@ -45,6 +45,7 @@ See the [coverage map](../docs/test-coverage.md) for inputs, expectations and re
 | Worker errors, masked retries, generation, frozen models and their tokenizer | `worker-boundaries.ps1` |
 | Typed refusals that keep the worker and its state alive | `worker_errors.ps1` |
 | CPU profiling refusal and exact sampler replay | `profile-replay.ps1` |
+| A frozen GPT-2 on the tape at 128 and 1024 positions ([guide](../docs/gpt2-tape.md)) | `gpt2_tape.ps1` runs GPT-2 small with generated weights and peaks near 4 GB of memory, so run it alone; `-Small` checks only the script |
 | Library and streamed [snapshot writers](../docs/snapshots.md#verification) | `snapshot-writers.ps1` |
 | Backend contract and its CPU and CUDA adapters, see the [backend contract](../docs/backend.md#check) | `backend.ps1`, and with `-Gpu` the CUDA cases alone on an idle GPU |
 | Root scratch exclusion and invalid UTF-8 in an archive | `build-inputs.ps1` with Git and the pinned compiler, then `candidate.ps1` after commit |
@@ -57,7 +58,7 @@ runner records its output.
 
 `large_workspace.ps1` runs the planner boundary tests on the CPU, which `build.ps1` also runs. With `-Gpu` it loads, captures and replays a [20 GiB workspace](../docs/large-workspace.md) on the GPU and checks the gradient norm against FP64. Run that part alone, with 22 GiB free VRAM. CI has no GPU and does not run the script.
 
-CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `cuda-tensors.ps1`, `cuda-tensors-benchmark.ps1`, `decode.ps1`, `gemm_bench.ps1`, `gpt-benchmark.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1`, `pytorch-comparison.ps1`, `pytorch-comparison-report.ps1`, `v040-checkpoints.ps1`, `vulkan-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one. `v040-checkpoints.ps1` builds the v0.4.0 tag in a scratch worktree below `runs/`, so the tag must exist locally. `pytorch-comparison.ps1` follows the [PyTorch comparison protocol](../docs/pytorch-comparison.md), needs the optional PyTorch environment, and its `-Smoke` run is never evidence. `pytorch-comparison-report.ps1` makes the table from its run folder.
+CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `cuda-tensors.ps1`, `cuda-tensors-benchmark.ps1`, `decode.ps1`, `gemm_bench.ps1`, `gpt-benchmark.ps1`, `gpt2_tape.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1`, `pytorch-comparison.ps1`, `pytorch-comparison-report.ps1`, `v040-checkpoints.ps1`, `vulkan-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one. `v040-checkpoints.ps1` builds the v0.4.0 tag in a scratch worktree below `runs/`, so the tag must exist locally. `pytorch-comparison.ps1` follows the [PyTorch comparison protocol](../docs/pytorch-comparison.md), needs the optional PyTorch environment, and its `-Smoke` run is never evidence. `pytorch-comparison-report.ps1` makes the table from its run folder.
 
 ## Rules
 
