@@ -1,0 +1,472 @@
+namespace bloodtorch
+
+// Tests of grouped-query attention with the pinned rotary layout (grouped_attention.blood). Bounds, fixed before the first run:
+// the FP32 forward against the float64 references 1e-5, the FP32 gradients against central differences of the float64 dense
+// reference 1e-4, sums of shared key and value gradients in another order 1e-5, and a broken convention must move a value by
+// more than 1e-3. Outputs that the same code computes from the same inputs must have equal bits.
+const GA_FORWARD: f64 = 0.00001
+const GA_GRADIENT: f64 = 0.0001
+const GA_ORDER: f64 = 0.00001
+const GA_MOVED: f64 = 0.001
+
+// Input `salt`, value i: ((37i + 13 floor(i/7) + 101 salt + 5) mod 127 - 63)/64. Exact in FP32, in -63/64..63/64.
+priv fn ga_values(n: u64, salt: u64) -> Vec<f32> {
+    let v = zeros(n)
+    for i in 0..n { v[i] = (((i*37+(i/7)*13+salt*101+5)%127).to_f32()-63.0)/64.0 }
+    v
+}
+
+priv fn ga_wide(x: [f32]) -> Vec<f64> {
+    let y = Vec.new<f64>()
+    for v in x { y.push(v.to_f64()) }
+    y
+}
+
+priv fn ga_gap(a: [f32], b: [f64]) -> f64 {
+    assert a.len() == b.len()
+    let d: f64 = 0.0
+    for i in 0..a.len() {
+        assert std.f32.is_finite(a[i]) && std.f64.is_finite(b[i])
+        d = std.f64.max(d,std.f64.abs(a[i].to_f64()-b[i]))
+    }
+    d
+}
+
+priv fn ga_far(a: [f32], b: [f32]) -> f64 { ga_gap(a,ga_wide(b)) }
+
+priv fn ga_same(a: [f32], b: [f32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].to_bits() != b[i].to_bits() { return false } }
+    true
+}
+
+priv fn ga_shape(heads: u64, kv_heads: u64, head_dim: u64) -> GqaShape {
+    GqaShape { heads, kv_heads, head_dim, theta: 1000000.0, context: 32 }
+}
+
+// Queries of `rows` positions and keys and values of `keys` positions, salts 0, 1 and 2.
+struct GaInputs { q: Vec<f32>, k: Vec<f32>, v: Vec<f32> }
+
+priv fn ga_inputs(s: GqaShape, rows: u64, keys: u64) -> GaInputs {
+    GaInputs { q: ga_values(rows*s.heads*s.head_dim,0), k: ga_values(keys*s.kv_heads*s.head_dim,1), v: ga_values(keys*s.kv_heads*s.head_dim,2) }
+}
+
+priv fn ga_forward_error(s: GqaShape, q: [f32], k: [f32], v: [f32], start: u64, rows: u64) -> Option<GqaError> {
+    try { let _ = s.forward(q,k,v,start,rows)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn ga_check_error(s: GqaShape) -> Option<GqaError> { try { s.check()?; Option.None } catch { e => .Some(e) } }
+
+// x*cos + rotate_half(x)*sin at `position`, or with adjacent pairs (2j, 2j+1) when `adjacent`.
+priv fn ga_turn(x: [f64], position: u64, theta: f64, adjacent: bool) -> Vec<f64> {
+    let half = x.len()/2
+    let y = Vec.new<f64>()
+    for j in 0..x.len() {
+        let pair = if adjacent { j/2 } else { j%half }
+        let angle = position.to_f64()/std.f64.exp(std.f64.ln(theta)*pair.to_f64()/half.to_f64())
+        let other = if adjacent { if j%2 == 0 { -x[j+1] } else { x[j-1] } } else if j < half { -x[j+half] } else { x[j-half] }
+        y.push(x[j]*std.f64.cos(angle)+other*std.f64.sin(angle))
+    }
+    y
+}
+
+// The dense reference in float64, written apart from the native path: key and value heads repeated to one per query head,
+// each turned at its absolute position, the whole [rows, keys] score matrix with a mask above the diagonal, and a softmax per
+// row. `mode` breaks one convention: 1 turns adjacent pairs, 2 deals the key heads out in turn, 3 puts the queries at positions
+// from 0 instead of `start`, 4 drops the causal mask.
+priv fn ga_dense(s: GqaShape, q: [f64], k: [f64], v: [f64], start: u64, rows: u64, mode: u64) -> Vec<f64> {
+    let hd = s.head_dim
+    let keys = start+rows
+    let y = Vec.filled<f64>(rows*s.heads*hd,0.0)
+    for h in 0..s.heads {
+        let g = if mode == 2 { h%s.kv_heads } else { h*s.kv_heads/s.heads }
+        let kh = Vec.new<f64>()
+        let vh = Vec.new<f64>()
+        for j in 0..keys {
+            let at = (j*s.kv_heads+g)*hd
+            for e in ga_turn(k[at..at+hd],j,s.theta,mode == 1) { kh.push(e) }
+            for e in 0..hd { vh.push(v[at+e]) }
+        }
+        let scores = Vec.filled<f64>(rows*keys,0.0)
+        let visible = Vec.filled<bool>(rows*keys,false)
+        for i in 0..rows {
+            let at = (i*s.heads+h)*hd
+            let position = if mode == 3 { i } else { start+i }
+            let qh = ga_turn(q[at..at+hd],position,s.theta,mode == 1)
+            for j in 0..keys {
+                let d: f64 = 0.0
+                for e in 0..hd { d = d+qh[e]*kh[j*hd+e] }
+                scores[i*keys+j] = d/std.f64.sqrt(hd.to_f64())
+                visible[i*keys+j] = mode == 4 || j <= start+i
+            }
+        }
+        for i in 0..rows {
+            let peak: f64 = -1.0e300
+            for j in 0..keys { if visible[i*keys+j] && scores[i*keys+j] > peak { peak = scores[i*keys+j] } }
+            let sum: f64 = 0.0
+            for j in 0..keys { if visible[i*keys+j] { sum = sum+std.f64.exp(scores[i*keys+j]-peak) } }
+            for j in 0..keys {
+                if visible[i*keys+j] {
+                    let p = std.f64.exp(scores[i*keys+j]-peak)/sum
+                    for e in 0..hd { y[(i*s.heads+h)*hd+e] = y[(i*s.heads+h)*hd+e]+p*vh[j*hd+e] }
+                }
+            }
+        }
+    }
+    y
+}
+
+priv fn ga_dense_of(s: GqaShape, x: GaInputs, start: u64, rows: u64, mode: u64) -> Vec<f64> {
+    ga_dense(s,ga_wide(x.q),ga_wide(x.k),ga_wide(x.v),start,rows,mode)
+}
+
+// sum(dy*y) of the dense reference with value i of input `which` (0 q, 1 k, 2 v) moved by `by`.
+priv fn ga_shifted(s: GqaShape, q: [f64], k: [f64], v: [f64], dy: [f64], start: u64, rows: u64, mode: u64, which: u64, i: u64, by: f64) -> f64 {
+    let a = q.to_vec()
+    let b = k.to_vec()
+    let c = v.to_vec()
+    if which == 0 { a[i] = a[i]+by } else if which == 1 { b[i] = b[i]+by } else { c[i] = c[i]+by }
+    let y = ga_dense(s,a,b,c,start,rows,mode)
+    let l: f64 = 0.0
+    for j in 0..y.len() { l = l+dy[j]*y[j] }
+    l
+}
+
+// Central differences of the dense reference with a step of 1e-6, for every value of input `which`.
+priv fn ga_numeric(s: GqaShape, x: GaInputs, dy: [f32], start: u64, rows: u64, mode: u64, which: u64) -> Vec<f64> {
+    let q = ga_wide(x.q)
+    let k = ga_wide(x.k)
+    let v = ga_wide(x.v)
+    let d = ga_wide(dy)
+    let step: f64 = 0.000001
+    let n = if which == 0 { q.len() } else if which == 1 { k.len() } else { v.len() }
+    let out = Vec.new<f64>()
+    for i in 0..n {
+        let up = ga_shifted(s,q,k,v,d,start,rows,mode,which,i,step)
+        let down = ga_shifted(s,q,k,v,d,start,rows,mode,which,i,-step)
+        out.push((up-down)/(2.0*step))
+    }
+    out
+}
+
+// BLAKE3 of the fixture: the shape, the window and the FP32 bits of the inputs, what a recorded result names as its input.
+priv fn ga_identity(s: GqaShape, x: GaInputs, start: u64, rows: u64) -> str {
+    let h = std.hash.Blake3.new()
+    let b = std.bytes.Bytes.new()
+    b.push_str("BTGQ")
+    let sizes: [u64] = [s.heads,s.kv_heads,s.head_dim,s.context,start,rows]
+    for n in sizes { b.push_u64_le(n) }
+    b.push_u64_le(s.theta.to_bits())
+    for x0 in x.q { b.push_u32_le(x0.to_bits()) }
+    for x1 in x.k { b.push_u32_le(x1.to_bits()) }
+    for x2 in x.v { b.push_u32_le(x2.to_bits()) }
+    h.update(b.view_of())
+    let id = lora_digest(h)
+    "${lora_short(id[0..8])}${lora_short(id[8..16])}${lora_short(id[16..24])}${lora_short(id[24..32])}"
+}
+
+test "grouped attention turns channel j with channel j plus half the head at the absolute position and turns back" {
+    // One head of four at position 1: channel 0 turns with channel 2 by 1 radian, channel 1 with channel 3 by 1/1000.
+    let s = ga_shape(1,1,4)
+    let ones: [f32] = [1.0,1.0,0.0,0.0]
+    let x = ones.to_vec()
+    gqa_rotate(mut x,1,4,s.theta,1,false)
+    let turned: [f64] = [0.5403023058681398,0.9999995000000417,0.8414709848078965,0.0009999998333333417]
+    assert ga_gap(x,turned) <= 0.0000001
+    // Adjacent pairs would turn channel 1 with channel 0 by 1 radian.
+    let adjacent = ga_turn(ga_wide(ones),1,s.theta,true)
+    assert ga_gap(x,adjacent) > GA_MOVED
+    // Position 0 leaves the values as they are, and the inverse turn is the transpose.
+    let first = ones.to_vec()
+    gqa_rotate(mut first,1,4,s.theta,0,false)
+    assert ga_same(first,ones)
+    let many = ga_values(9*3*8,4)
+    let back = many.clone()
+    gqa_rotate(mut back,3,8,s.theta,5,false)
+    assert ga_far(back,many) > GA_MOVED
+    gqa_rotate(mut back,3,8,s.theta,5,true)
+    assert ga_far(back,many) <= 0.000001
+}
+
+test "grouped attention matches a dense float64 reference for each query grouping and length, and a wrong rotation does not" {
+    let heads: [u64] = [4,4,4,6,6,8]
+    let kv: [u64] = [4,2,1,3,2,2]
+    let dims: [u64] = [8,8,4,4,8,16]
+    let lengths: [u64] = [1,2,5,12]
+    let worst: f64 = 0.0
+    let descriptor: f64 = 0.0
+    let tiny = Qwen3Config.tiny()
+    for c in 0..heads.len() {
+        let s = ga_shape(heads[c],kv[c],dims[c])
+        for rows in lengths {
+            let x = ga_inputs(s,rows,rows)
+            let f = s.forward(x.q,x.k,x.v,0,rows)?
+            assert f.y.len() == rows*s.heads*s.head_dim && f.probs.len() == rows*s.heads*rows
+            let dense = ga_dense_of(s,x,0,rows,0)
+            let gap = ga_gap(f.y,dense)
+            worst = std.f64.max(worst,gap)
+            assert gap <= GA_FORWARD
+            // The float64 attention of the Qwen3 reference, with its own rotation, on the same inputs.
+            let c3 = Qwen3Config { heads: s.heads, kv_heads: s.kv_heads, head_dim: s.head_dim, theta: s.theta, ..tiny }
+            let q = ga_wide(x.q)
+            let k = ga_wide(x.k)
+            qwen3_rotate(mut q,s.heads,s.head_dim,s.theta)
+            qwen3_rotate(mut k,s.kv_heads,s.head_dim,s.theta)
+            let other = ga_gap(f.y,qwen3_attend(c3,q,k,ga_wide(x.v),rows))
+            descriptor = std.f64.max(descriptor,other)
+            assert other <= GA_FORWARD
+            if rows >= 2 {
+                // Adjacent pairs, a dropped causal mask and the key heads dealt out in turn each move the output.
+                assert ga_gap(f.y,ga_dense_of(s,x,0,rows,1)) > GA_MOVED
+                assert ga_gap(f.y,ga_dense_of(s,x,0,rows,4)) > GA_MOVED
+                if s.kv_heads >= 2 && s.heads > s.kv_heads { assert ga_gap(f.y,ga_dense_of(s,x,0,rows,2)) > GA_MOVED }
+            }
+            // So does theta 10000, the value of GradTape.rotary. Pair 0 turns by the position at any theta, so this needs a
+            // head of eight or more and late positions.
+            if rows == 12 && s.head_dim >= 8 {
+                let small = GqaShape { theta: 10000.0, ..s }
+                assert ga_gap(small.forward(x.q,x.k,x.v,0,rows)?.y,dense) > GA_MOVED
+            }
+        }
+    }
+    let s = ga_shape(4,2,8)
+    let id = ga_identity(s,ga_inputs(s,12,12),0,12)
+    provide { std.sys.Host } {
+        std.sys.Stdio.write_out("measure gqa fixture v1 blake3=$id\n")?
+        std.sys.Stdio.write_out("measure gqa forward max_abs dense=$worst qwen3=$descriptor bound=$GA_FORWARD\n")?
+    }
+}
+
+test "grouped attention on every window and prefix equals those rows of the whole sequence, and queries counted from zero do not" {
+    let s = ga_shape(6,2,8)
+    let time: u64 = 11
+    let wq = s.heads*s.head_dim
+    let wk = s.kv_heads*s.head_dim
+    let x = ga_inputs(s,time,time)
+    let full = s.forward(x.q,x.k,x.v,0,time)?
+    let worst: f64 = 0.0
+    let windows: u64 = 0
+    // Every window start..end of the sequence, with the keys and values of positions 0..end only: start 0 is a prefix, end
+    // `time` a suffix, the rest windows in the middle. 66 windows, the whole sequence among them.
+    for start in 0..time {
+        let last = time+1
+        for end in (start+1)..last {
+            let rows = end-start
+            let w = GaInputs { q: x.q[start*wq..end*wq].to_vec(), k: x.k[0..end*wk].to_vec(), v: x.v[0..end*wk].to_vec() }
+            let f = s.forward(w.q,w.k,w.v,start,rows)?
+            assert f.y.len() == rows*wq && f.probs.len() == rows*s.heads*end
+            assert ga_same(f.y,full.y[start*wq..end*wq])
+            let gap = ga_gap(f.y,ga_dense_of(s,w,start,rows,0))
+            worst = std.f64.max(worst,gap)
+            assert gap <= GA_FORWARD
+            windows = windows+1
+            if start > 0 && end == time {
+                // Queries turned from position 0 see the keys at the wrong distance.
+                assert ga_gap(f.y,ga_dense_of(s,w,start,rows,3)) > GA_MOVED
+                // The window does not equal the whole sequence's first rows either.
+                assert ga_far(f.y,full.y[0..rows*wq]) > GA_MOVED
+            }
+        }
+    }
+    assert windows == time*(time+1)/2
+    provide { std.sys.Host } { std.sys.Stdio.write_out("measure gqa window max_abs dense=$worst windows=$windows bound=$GA_FORWARD\n")? }
+}
+
+test "grouped attention gradients match finite differences of the dense reference, and a wrong grouping or rotation does not" {
+    let s = ga_shape(4,2,4)
+    let worst: f64 = 0.0
+    // A whole sequence and an offset window of three queries over six keys.
+    let starts: [u64] = [0,3]
+    let counts: [u64] = [5,3]
+    for c in 0..starts.len() {
+        let start = starts[c]
+        let rows = counts[c]
+        let x = ga_inputs(s,rows,start+rows)
+        let dy = ga_values(rows*s.heads*s.head_dim,3)
+        let f = s.forward(x.q,x.k,x.v,start,rows)?
+        let g = f.backward(dy)?
+        assert g.dq.len() == x.q.len() && g.dk.len() == x.k.len() && g.dv.len() == x.v.len()
+        let dq = ga_gap(g.dq,ga_numeric(s,x,dy,start,rows,0,0))
+        let dk = ga_gap(g.dk,ga_numeric(s,x,dy,start,rows,0,1))
+        let dv = ga_gap(g.dv,ga_numeric(s,x,dy,start,rows,0,2))
+        worst = std.f64.max(worst,std.f64.max(dq,std.f64.max(dk,dv)))
+        assert dq <= GA_GRADIENT && dk <= GA_GRADIENT && dv <= GA_GRADIENT
+        // The gradients of a reference with adjacent pairs or key heads dealt out in turn are other gradients.
+        assert ga_gap(g.dk,ga_numeric(s,x,dy,start,rows,1,1)) > GA_MOVED
+        assert ga_gap(g.dk,ga_numeric(s,x,dy,start,rows,2,1)) > GA_MOVED
+        assert ga_gap(g.dv,ga_numeric(s,x,dy,start,rows,2,2)) > GA_MOVED
+        if start > 0 { assert ga_gap(g.dq,ga_numeric(s,x,dy,start,rows,3,0)) > GA_MOVED }
+    }
+    provide { std.sys.Host } { std.sys.Stdio.write_out("measure gqa gradient max_abs finite_difference=$worst bound=$GA_GRADIENT\n")? }
+}
+
+test "grouped attention adds the gradients of every query head of a group into the shared keys and values, and of every window" {
+    let s = ga_shape(6,2,8)
+    let group = s.heads/s.kv_heads
+    let hd = s.head_dim
+    let time: u64 = 9
+    let x = ga_inputs(s,time,time)
+    let dy = ga_values(time*s.heads*hd,3)
+    let f = s.forward(x.q,x.k,x.v,0,time)?
+    let g = f.backward(dy)?
+    // The same attention with one key and value head per query head, each a copy of the head it shares.
+    let wide = GqaShape { kv_heads: s.heads, ..s }
+    let k = zeros(time*s.heads*hd)
+    let v = zeros(time*s.heads*hd)
+    for t in 0..time { for h in 0..s.heads { for e in 0..hd {
+        k[(t*s.heads+h)*hd+e] = x.k[(t*s.kv_heads+h/group)*hd+e]
+        v[(t*s.heads+h)*hd+e] = x.v[(t*s.kv_heads+h/group)*hd+e]
+    } } }
+    let mf = wide.forward(x.q,k,v,0,time)?
+    let mg = mf.backward(dy)?
+    assert ga_same(mf.y,f.y) && ga_same(mg.dq,g.dq)
+    // A shared head's gradient is the sum over its copies, and not the gradient of one copy.
+    let dk = Vec.filled<f64>(g.dk.len(),0.0)
+    let dv = Vec.filled<f64>(g.dv.len(),0.0)
+    let one = zeros(g.dk.len())
+    for t in 0..time { for h in 0..s.heads { for e in 0..hd {
+        let at = (t*s.kv_heads+h/group)*hd+e
+        dk[at] = dk[at]+mg.dk[(t*s.heads+h)*hd+e].to_f64()
+        dv[at] = dv[at]+mg.dv[(t*s.heads+h)*hd+e].to_f64()
+        if h%group == 0 { one[at] = mg.dk[(t*s.heads+h)*hd+e] }
+    } } }
+    let shared = std.f64.max(ga_gap(g.dk,dk),ga_gap(g.dv,dv))
+    assert shared <= GA_ORDER
+    assert ga_far(g.dk,one) > GA_MOVED
+    // Two windows that split the sequence: their query gradients are the rows of the whole one and their key and value
+    // gradients add up to it.
+    let split: u64 = 4
+    let wq = s.heads*hd
+    let wk = s.kv_heads*hd
+    let a = s.forward(x.q[0..split*wq],x.k[0..split*wk],x.v[0..split*wk],0,split)?.backward(dy[0..split*wq])?
+    let b = s.forward(x.q[split*wq..time*wq],x.k,x.v,split,time-split)?.backward(dy[split*wq..time*wq])?
+    assert ga_same(a.dq,g.dq[0..split*wq]) && ga_same(b.dq,g.dq[split*wq..time*wq])
+    let sk = ga_wide(b.dk)
+    let sv = ga_wide(b.dv)
+    for i in 0..a.dk.len() {
+        sk[i] = sk[i]+a.dk[i].to_f64()
+        sv[i] = sv[i]+a.dv[i].to_f64()
+    }
+    let windows = std.f64.max(ga_gap(g.dk,sk),ga_gap(g.dv,sv))
+    assert windows <= GA_ORDER
+    // The later window alone misses the earlier queries' part of the early keys.
+    assert ga_far(g.dk,b.dk) > GA_MOVED
+    provide { std.sys.Host } { std.sys.Stdio.write_out("measure gqa shared max_abs heads=$shared windows=$windows bound=$GA_ORDER\n")? }
+}
+
+test "grouped attention is causal, a later key or value leaves earlier outputs and gradients alone, the first query returns its value" {
+    let s = ga_shape(4,2,8)
+    let hd = s.head_dim
+    let wq = s.heads*hd
+    let wk = s.kv_heads*hd
+    let time: u64 = 7
+    let x = ga_inputs(s,time,time)
+    let f = s.forward(x.q,x.k,x.v,0,time)?
+    // Every row of probabilities sums to 1, with exact zeros past its query.
+    for i in 0..time { for h in 0..s.heads {
+        let sum: f64 = 0.0
+        for j in 0..time {
+            let p = f.probs[(i*s.heads+h)*time+j]
+            if j > i { assert p == 0.0 } else { sum = sum+p.to_f64() }
+        }
+        assert std.f64.abs(sum-1.0) <= 0.000001
+    } }
+    // The first query sees only itself: each head returns the value of its key head, bit for bit.
+    for h in 0..s.heads { assert ga_same(f.y[h*hd..(h+1)*hd],x.v[(h/2)*hd..(h/2+1)*hd]) }
+    // A changed key and value at position 4 leave positions 0 to 3 as they were and move position 4.
+    let k = x.k.clone()
+    let v = x.v.clone()
+    for e in 0..wk {
+        k[4*wk+e] = k[4*wk+e]+0.5
+        v[4*wk+e] = v[4*wk+e]-0.5
+    }
+    let moved = s.forward(x.q,k,v,0,time)?
+    assert ga_same(moved.y[0..4*wq],f.y[0..4*wq])
+    assert ga_far(moved.y[4*wq..5*wq],f.y[4*wq..5*wq]) > GA_MOVED
+    // An output gradient on position 2 alone reaches the query of position 2 and the keys and values of positions 0 to 2.
+    let dy = zeros(time*wq)
+    for e in 0..wq { dy[2*wq+e] = 1.0-(e%3).to_f32() }
+    let g = f.backward(dy)?
+    for i in 0..g.dq.len() { if i/wq != 2 { assert g.dq[i] == 0.0 } }
+    for i in 3*wk..time*wk { assert g.dk[i] == 0.0 && g.dv[i] == 0.0 }
+    assert ga_far(g.dv[0..wk],zeros(wk)) > GA_MOVED && ga_far(g.dk[0..3*wk],zeros(3*wk)) > GA_MOVED
+}
+
+test "grouped attention refuses an invalid head ratio, a window past the context and inputs of the wrong length" {
+    let s = ga_shape(4,2,8)
+    assert ga_check_error(s) == Option.None
+    let heads: [u64] = [6,4,0,3,4]
+    let kv: [u64] = [4,0,2,6,3]
+    for c in 0..heads.len() {
+        assert ga_check_error(ga_shape(heads[c],kv[c],8)) == Option.Some(GqaError.HeadRatio { heads: heads[c], kv_heads: kv[c] })
+    }
+    assert ga_check_error(ga_shape(4,4,8)) == Option.None && ga_check_error(ga_shape(4,1,8)) == Option.None
+    for bad in [ga_shape(4,2,0),ga_shape(4,2,7),ga_shape(4,2,2048),ga_shape(2048,2,8),GqaShape { theta: 0.0, ..s },
+            GqaShape { theta: -1.0, ..s },GqaShape { context: 0, ..s },GqaShape { context: QWEN3_MAX_SIZE+1, ..s }] {
+        assert ga_check_error(bad) == Option.Some(GqaError.Shape)
+    }
+    // The descriptor's shapes: Qwen3-4B fits, a configuration with a wrong ratio does not.
+    let big = GqaShape.from_qwen3(Qwen3Config.qwen3_4b())
+    assert big == GqaShape { heads: 32, kv_heads: 8, head_dim: 128, theta: 1000000.0, context: 40960 }
+    assert ga_check_error(big) == Option.None
+    let tiny = Qwen3Config.tiny()
+    assert ga_check_error(GqaShape.from_qwen3(tiny)) == Option.None
+    assert ga_check_error(GqaShape.from_qwen3(Qwen3Config { kv_heads: 3, ..tiny })) == Option.Some(GqaError.HeadRatio { heads: 4, kv_heads: 3 })
+    // The last position of the context is allowed, the one after it is not, and a huge start does not wrap.
+    let x = ga_inputs(s,2,32)
+    assert ga_forward_error(s,x.q,x.k,x.v,30,2) == Option.None
+    let over = ga_inputs(s,2,33)
+    assert ga_forward_error(s,over.q,over.k,over.v,31,2) == Option.Some(GqaError.Positions { start: 31, rows: 2, limit: 32 })
+    assert ga_forward_error(s,x.q,x.k,x.v,std.u64.MAX,2) == Option.Some(GqaError.Positions { start: std.u64.MAX, rows: 2, limit: 32 })
+    let none: [f32] = []
+    assert ga_forward_error(s,none,x.k[0..0],x.v[0..0],0,0) == Option.Some(GqaError.Positions { start: 0, rows: 0, limit: 32 })
+    // The ratio is checked before the window and the window before the lengths.
+    assert ga_forward_error(ga_shape(6,4,8),x.q,x.k,x.v,99,0) == Option.Some(GqaError.HeadRatio { heads: 6, kv_heads: 4 })
+    assert ga_forward_error(s,none,none,none,40,1) == Option.Some(GqaError.Positions { start: 40, rows: 1, limit: 32 })
+    // Queries of another head count, keys of the window only instead of every earlier position, values one short.
+    assert ga_forward_error(s,x.q[0..48],x.k,x.v,30,2) == Option.Some(GqaError.Length { input: 0, expected: 64, actual: 48 })
+    assert ga_forward_error(s,x.q,x.k[0..32],x.v,30,2) == Option.Some(GqaError.Length { input: 1, expected: 512, actual: 32 })
+    assert ga_forward_error(s,x.q,x.k,x.v[0..511],30,2) == Option.Some(GqaError.Length { input: 2, expected: 512, actual: 511 })
+    let f = s.forward(x.q,x.k,x.v,30,2)?
+    let short: Option<GqaError> = try { let _ = f.backward(x.q[0..63])?; Option.None } catch { e => .Some(e) }
+    assert short == Option.Some(GqaError.Length { input: 3, expected: 64, actual: 63 })
+    let _ = f.backward(x.q)?
+    assert (GqaError.HeadRatio { heads: 6, kv_heads: 4 }).message() == "6 query heads do not fit 4 key and value heads"
+}
+
+priv fn ga_finite(x: [f32]) -> bool {
+    for e in x { if !std.f32.is_finite(e) { return false } }
+    true
+}
+
+test "grouped attention refuses a theta below 1, whose rotary angles overflow, and stays finite from theta 1 at the last position" {
+    // The reviewed case: theta 1e-307 and head width 1024. The last pair's angle overflows float64 at position 128.
+    let wide = GqaShape { heads: 1, kv_heads: 1, head_dim: 1024, theta: 1e-307, context: 129 }
+    let turned = ga_values(1024,0)
+    gqa_rotate(mut turned,1,1024,wide.theta,128,false)
+    assert !ga_finite(turned)
+    assert ga_check_error(wide) == Option.Some(GqaError.Shape)
+    let x = ga_inputs(wide,2,129)
+    assert ga_forward_error(wide,x.q,x.k,x.v,127,2) == Option.Some(GqaError.Shape)
+    // Every theta below 1 is refused, also at a narrow head and a short context where the angles would stay finite.
+    let s = ga_shape(4,2,8)
+    let below: [f64] = [0.999999,0.5,1e-300]
+    for theta in below { assert ga_check_error(GqaShape { theta, ..s }) == Option.Some(GqaError.Shape) }
+    // From theta 1 every inverse frequency is at most 1. Theta 1 and theta 1e308 pass the check, and the widest head turns
+    // finitely at the last position of the largest context and turns back.
+    let allowed: [f64] = [1.0,1e308]
+    for theta in allowed {
+        let edge = GqaShape { heads: 1, kv_heads: 1, head_dim: 1024, theta, context: QWEN3_MAX_SIZE }
+        assert ga_check_error(edge) == Option.None
+        let values = ga_values(1024,1)
+        let back = values.clone()
+        gqa_rotate(mut back,1,1024,theta,QWEN3_MAX_SIZE-1,false)
+        assert ga_finite(back)
+        gqa_rotate(mut back,1,1024,theta,QWEN3_MAX_SIZE-1,true)
+        assert ga_far(back,values) <= 0.00001
+        // The reviewed geometry at theta 1 gives a finite attention at positions 127 and 128.
+        let at = GqaShape { theta, ..wide }
+        let f = at.forward(x.q,x.k,x.v,127,2)?
+        assert ga_finite(f.y) && ga_finite(f.backward(ga_values(2048,3))?.dk)
+    }
+}

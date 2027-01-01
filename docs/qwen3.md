@@ -68,7 +68,7 @@ For a sequence of tokens, with `x` starting as the embedding rows and no embeddi
 2. **Norm.** `x / sqrt(mean(x^2) + epsilon) * gain`. No mean is subtracted and there is no bias.
 3. **Heads.** `heads * head_dim` is 4,096 and not `hidden`. Use `head_dim`, never `hidden / heads`.
 4. **Query and key norms.** After the projection, each head of `head_dim` values gets its own norm with the shared `q_norm` or `k_norm` gain, before the rotation. Values have no norm.
-5. **Rotary positions.** In each head, channel `j` pairs with channel `j + head_dim / 2`, at the angle `position / theta^(2j / head_dim)`, with positions from 0: `a' = a cos - b sin`, `b' = a sin + b cos`. Queries and keys are rotated, values are not. [`GradTape.rotary`](composable-gpt.md) pairs adjacent channels with a theta of 10,000, so it cannot be used unchanged.
+5. **Rotary positions.** In each head, channel `j` pairs with channel `j + head_dim / 2`, at the angle `position / theta^(2j / head_dim)`, with positions from 0: `a' = a cos - b sin`, `b' = a sin + b cos`. Queries and keys are rotated, values are not. [`GradTape.rotary`](composable-gpt.md) pairs adjacent channels with a theta of 10,000, so it cannot be used unchanged. [Grouped-query attention](grouped-attention.md) implements this layout and the shared key heads in FP32, forward and backward.
 6. **Shared key heads.** Query head `h` reads key and value head `h / (heads / kv_heads)`, rounded down. In Qwen3-4B heads 0 to 3 share head 0.
 7. **Scores.** `q · k / sqrt(head_dim)` and a softmax over the token itself and the earlier ones.
 8. **MLP.** `down(silu(gate(x)) * up(x))` with `silu(z) = z / (1 + exp(-z))`.
