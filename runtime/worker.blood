@@ -146,8 +146,13 @@ fn write_state(path: str, state: TrainingState, full: bool, context: u64, rows: 
 }
 
 struct Job {
+    report_predictor: bool, tokenizer_identity: u64,
     precision: Precision,
     mt: Mt, teacher: Vec<f32>, rehearsal: Vec<u64>, index: Vec<u64>, state: TrainingState, backend: Backend, context: u64, rows: u64, workers: u64, host_budget: u64, device_budget: u64, snapshot_budget: u64, accumulating: bool, recompute: bool, pending: Pending = Pending {}, ids: Vec<u64>, starts: Vec<u64>
+}
+
+priv fn Job.predictor(j: Job) -> str {
+    predictor_descriptor(j.state,j.index,j.context,j.precision,j.tokenizer_identity)
 }
 
 fn plan_job(g: GPT, ctx: u64, rows: u64, workers: u64, teacher: bool, accumulating: bool, recompute: bool) -> MemoryPlan fails { std.Malformed } {
@@ -164,7 +169,23 @@ fn require_budget(plan: MemoryPlan, host: u64, device: u64) needs { std.sys.Stdi
     }
 }
 
+// The optional `device` of the opening request. Checked before anything is opened, read or allocated.
+fn check_device(req: std.json.Cursor) needs { std.sys.Stdio } fails { std.Malformed, std.json.Bad } {
+    if req.get_field("device")? is .None { return }
+    let name = req.str_or("device","")?
+    let r = try { DeviceRequest.parse(name)? } catch { _ => {
+        std.sys.Stdio.eprintln("Use device auto, cpu, cuda or cuda:N.")
+        fail std.Malformed { at: 0 }
+    } }
+    if !device_served(r) {
+        std.sys.Stdio.eprintln("Device $name is unavailable in the ${if cuda_backend() { "cuda" } else { "cpu" }} worker.")
+        fail std.Malformed { at: 0 }
+    }
+}
+
 fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    check_device(req)?
+    let report_predictor = predictor_requested(req,false)?
     let docs = req.field("docs")?.decode<Vec<str>>()?
     let seed = req.u64_or("seed",42)?
     let context = req.u64_or("context",128)?
@@ -188,9 +209,10 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
     }
     let snapshot_budget = req.u64_or("snapshot_budget_bytes",DEFAULT_SNAPSHOT_BUDGET)?
     let path = req.str_or("base","")?
+    let resume = path != "" && req.bool_or("resume",false)?
+    let tokenizer_identity = base_identity(path,resume,req)?
     let state = if path != "" {
-        let resume = req.bool_or("resume",false)?
-        read_state(path,seed,resume,context,rows,workers,snapshot_budget,host_budget,base_identity(path,resume,req)?)?
+        read_state(path,seed,resume,context,rows,workers,snapshot_budget,host_budget,tokenizer_identity)?
     } else {
         let n = req.u64_or("merges",0)?
         let tok = if n == 0 { Tokenizer.restore([])? } else { Tokenizer.learn(docs,n)? }
@@ -220,7 +242,7 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
     }
     starts.push(ids.len())
     let backend = open_backend(state,context,rows,workers,accumulating,precision,recompute)?
-    Job { precision, mt: Mt.new(seed), teacher: Vec.new<f32>(), rehearsal: Vec.new<u64>(), index: Vec.new<u64>(), state, backend, context, rows, workers, host_budget, device_budget, snapshot_budget, accumulating, recompute, ids, starts }
+    Job { report_predictor, tokenizer_identity, precision, mt: Mt.new(seed), teacher: Vec.new<f32>(), rehearsal: Vec.new<u64>(), index: Vec.new<u64>(), state, backend, context, rows, workers, host_budget, device_budget, snapshot_budget, accumulating, recompute, ids, starts }
 }
 
 fn advance(mut job: Job, req: std.json.Cursor) -> str needs { TrainingHost } fails { std.Malformed, std.json.Bad } {
@@ -366,7 +388,7 @@ fn generate_text(s: TrainingState, index: [u64], ctx: u64, prompt: str, length: 
     // Plain models decode incrementally. Readouts and auxiliary memory need the whole forward pass.
     // The decoder lives for this call only, so it never sees other weights.
     // Other models never use `dec`; capacity 1 only satisfies the constructor.
-    let plain = !s.g.memory && s.g.absolute_head == 0 && (index.len() == 0 || index[2] == 0) && s.adapter is .None && s.translation is .None
+    let plain = !s.g.memory && s.g.absolute_head == 0 && !index_active(index) && s.adapter is .None && s.translation is .None
     let dec = CachedDecoder.new(s.g,if plain { ctx } else { 1 })
     for _ in 0..length {
         let n = std.num.min(ctx,ids.len())
@@ -445,6 +467,10 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         return accumulate_request(mut j,req,op)?
     }
     if j.pending.total != 0 { return "{\"error\":\"update_pending\"}" }
+    if op == "describe" {
+        let _ = predictor_requested(req,true)?
+        return "{\"predictor\":${j.predictor()}}"
+    }
     if j.precision.mixed() && (op == "fit" || op == "teacher") { return "{\"error\":\"teacher_requires_fp32\"}" }
     if j.accumulating && (op == "fit" || op == "teacher") { return "{\"error\":\"teacher_requires_single_step\"}" }
     if op == "generate" {
@@ -575,7 +601,8 @@ fn serve() needs { TrainingHost } fails { std.sys.IoError, std.Malformed, std.js
     } }
     let g = job.state.g
     let device = backend_name()?
-    reply("{\"device\":${std.json.encode(device)},\"dtype\":\"${job.precision.name()}\",\"storage\":\"fp32\",\"loss_scale\":${job.precision.scale},\"params\":${g.count()},\"width\":${g.width},\"vocab\":${g.vocab},\"memory\":${g.memory},\"step\":${job.state.opt.step},\"rows\":${job.rows},\"targets\":${job.rows*job.context},\"config\":${g.describe(job.context)},\"starts\":${std.json.encode(job.starts)},\"worker_version\":\"$WORKER_VERSION\",\"protocol\":$WORKER_PROTOCOL,\"limits\":{\"max_params\":$MAX_PARAMS,\"max_context\":$MAX_CONTEXT,\"max_vocab\":$MAX_VOCAB,\"snapshot_budget\":${std.num.min(job.snapshot_budget,MAX_SNAPSHOT)},\"snapshot_max\":$MAX_SNAPSHOT},\"device_info\":${device_info()?},\"recompute\":${job.recompute}}")?
+    let extra = if job.report_predictor { ",\"predictor\":${job.predictor()}" } else { "" }
+    reply("{\"device\":${std.json.encode(device)},\"dtype\":\"${job.precision.name()}\",\"storage\":\"fp32\",\"loss_scale\":${job.precision.scale},\"params\":${g.count()},\"width\":${g.width},\"vocab\":${g.vocab},\"memory\":${g.memory},\"step\":${job.state.opt.step},\"rows\":${job.rows},\"targets\":${job.rows*job.context},\"config\":${g.describe(job.context)},\"starts\":${std.json.encode(job.starts)},\"worker_version\":\"$WORKER_VERSION\",\"protocol\":$WORKER_PROTOCOL,\"limits\":{\"max_params\":$MAX_PARAMS,\"max_context\":$MAX_CONTEXT,\"max_vocab\":$MAX_VOCAB,\"snapshot_budget\":${std.num.min(job.snapshot_budget,MAX_SNAPSHOT)},\"snapshot_max\":$MAX_SNAPSHOT},\"device_info\":${device_info()?},\"recompute\":${job.recompute},\"requested\":${std.json.encode(std.json.Cursor.new(init).str_or("device","default")?)}$extra}")?
     loop {
         let line = r.line()?
         if line.is_empty() || line.trim() == "quit" { break }

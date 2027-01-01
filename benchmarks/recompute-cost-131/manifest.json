@@ -1,0 +1,23 @@
+{
+  "revision": "4a352b27acba085088af02700061b16f7a4e6bc1",
+  "tree_clean": true,
+  "started_utc": "2027-01-01T06:27:13.4833935Z",
+  "blood": "blood 0.0.25 (#02fef4fd, store vintage #e480e909)",
+  "cpu": "AMD Ryzen 7 5700X 8-Core Processor",
+  "gpu": "NVIDIA GeForce RTX 3090, 621.14, 24576 MiB, 2130 MHz, 9751 MHz, 350.00 W",
+  "worker_sha256": "321F6C31A76DA3772BA7DA513402FE8EFCE6B6E4C6190B0718CEA3DB63CC404E",
+  "size": "24x512",
+  "rows": 2,
+  "context": 512,
+  "targets": 1024,
+  "seed": 42,
+  "dtype": "fp32",
+  "rate": 0.002,
+  "warmups": 5,
+  "windows": 3,
+  "steps_per_window": 20,
+  "rounds": 3,
+  "smoke": false,
+  "idle_guard_retries": 3,
+  "finished_utc": "2027-01-01T06:28:49.6056366Z"
+}
