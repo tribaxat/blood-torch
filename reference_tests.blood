@@ -39,6 +39,7 @@ test "reference fixture records exact ids for empty, multilingual and whitespace
 test "reference fixture restarts positions after a full context and not one token earlier" {
     let s = reference_model()?
     let cases = ref_cases(s,128)?
+    assert cases[3].text == ref_digits(127) && cases[4].text == ref_digits(130)
     assert cases[3].ids.len() == 128 && cases[3].positions[127] == 127
     let c = cases[4]
     assert c.ids.len() == 131 && c.positions[127] == 127 && c.positions[128] == 0 && c.positions[130] == 2
@@ -50,6 +51,33 @@ test "reference fixture restarts positions after a full context and not one toke
     let id = draw_token(mut recent.logits,127*s.g.vocab,s.g.vocab,0.0,mut Random { state: 9 })
     let first = if c.greedy.is_empty() { 256u64 } else { c.greedy[0] }
     assert id == first
+}
+
+test "reference fixture counts encoded ids at both boundaries when digits merge" {
+    let s = reference_model()?
+    let pairs = s.tok.merges.clone()
+    pairs[6] = Merge { left: 48, right: 49 } // 263 is now "01".
+    s.tok = Tokenizer.restore(pairs)?
+    let cases = ref_cases(s,128)?
+    for i in 3..5 {
+        let c = cases[i]
+        assert c.ids[0] == 256 && c.ids[1] == 263
+        assert s.tok.documents([c.text.clone()]) == c.ids
+        assert c.positions[127] == 127 && c.logits.len() == c.ids.len()
+    }
+    assert cases[3].ids.len() == 128 && cases[4].ids.len() == 131
+    assert cases[4].positions[128] == 0 && cases[4].positions[130] == 2
+    assert rf_file_refusal(ref_json(s,128,cases),checkpoint(s,false),0.0) is .None
+
+    // The old digit counts miss both boundaries. Even consistent rows for
+    // those shorter texts must not be accepted as the reference corpus.
+    let short = cases.clone()
+    short[3] = reference_case(s,128,"context_full",ref_digits(127))?
+    short[4] = reference_case(s,128,"context_crossed",ref_digits(130))?
+    assert short[3].ids.len() == 115 && short[4].ids.len() == 118
+    assert rf_refusal(ref_json(s,128,short),s,0.0) == .Some(ReferenceError.Case { item: 3 })
+    short[3] = cases[3].clone()
+    assert rf_refusal(ref_json(s,128,short),s,0.0) == .Some(ReferenceError.Case { item: 4 })
 }
 
 test "reference rows and greedy continuations equal the cached decoder bit for bit" {

@@ -79,7 +79,6 @@ priv fn ref_supported(s: TrainingState, context: u64) fails { ReferenceError } {
         !s.g.config_error(context,false).is_empty() { fail ReferenceError.Unsupported }
 }
 
-// Digits never merge, so n characters give n IDs.
 priv fn ref_digits(n: u64) -> str {
     let b = std.bytes.Bytes.with_capacity(n)
     for i in 0..n { b.push_byte((48+i%10).to_u8()) }
@@ -132,13 +131,29 @@ fn reference_case(s: TrainingState, context: u64, name: str, text: str) -> Refer
     ReferenceCase { name: name.clone(), text: text.clone(), ids, positions, logits, greedy, stop }
 }
 
+// Count the document marker and any digit merges. After a digit, alternating
+// punctuation and digits start separate words, so each extra byte adds one ID.
+priv fn ref_boundary(s: TrainingState, context: u64, name: str, target: u64) -> ReferenceCase fails { ReferenceError } {
+    let text = ref_digits(target-1)
+    let count = s.tok.documents([text.clone()]).len()
+    if count < target {
+        let b = std.bytes.Bytes.with_capacity(text.len()+target-count)
+        b.push_str(text)
+        for i in 0..(target-count) { b.push_byte(if i%2 == 0 { 33 } else { 48 }) }
+        text = std.bytes.Bytes.into_str_lossy(move b)
+    }
+    let c = reference_case(s,context,name,text)?
+    if c.ids.len() != target { fail ReferenceError.Tokenizer }
+    c
+}
+
 priv fn ref_cases(s: TrainingState, context: u64) -> Vec<ReferenceCase> fails { ReferenceError } {
     let out = Vec.new<ReferenceCase>()
     out.push(reference_case(s,context,"empty","")?)
     out.push(reference_case(s,context,"multilingual","the caf\u{e9} \u{4f60}\u{597d} \u{41f}\u{440}\u{438}\u{432}\u{435}\u{442} \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{1f469}\u{200d}\u{1f52c}")?)
     out.push(reference_case(s,context,"whitespace","  \u{9} a\u{d}\n\n\u{3000}  b  ")?)
-    out.push(reference_case(s,context,"context_full",ref_digits(context-1))?)
-    out.push(reference_case(s,context,"context_crossed",ref_digits(context+2))?)
+    out.push(ref_boundary(s,context,"context_full",context)?)
+    out.push(ref_boundary(s,context,"context_crossed",context+3)?)
     out
 }
 

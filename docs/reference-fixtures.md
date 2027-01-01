@@ -33,13 +33,23 @@ the logits.
 
 ## Cases
 
+The CLI uses the synthetic tokenizer and a context of 128 tokens.
+
 | Name | Text | Checks |
 | --- | --- | --- |
 | `empty` | No bytes | The document marker 256 alone gives one row |
 | `multilingual` | English, French, Chinese, Russian, Hebrew and a joined emoji | Multi-byte characters, with and without merges |
-| `whitespace` | Repeated spaces, tab, CR, LF and U+3000 | Whitespace is kept, one token per character unless a single space joins the next word |
+| `whitespace` | Repeated spaces, tab, CR, LF and U+3000 | The space before `a` merges with it. U+3000 keeps all three UTF-8 bytes as separate IDs |
 | `context_full` | 127 digits | Exactly 128 IDs, one full window |
 | `context_crossed` | 130 digits | 131 IDs, so a second window of 3 starts again at position 0 |
+
+For a custom tokenizer, the two boundary cases still require exactly `context`
+and `context + 3` IDs, including the leading 256. Each starts with the repeating
+digits `0123456789` up to one byte fewer than its target count. If merges shorten
+the encoding, capture appends one character per missing ID from the repeating
+sequence `!0`. Each change between a digit and punctuation starts a new word,
+so merges cannot cross it. Capture checks the final ID count and returns
+`Tokenizer` if it differs. Regenerate older fixtures that missed a boundary.
 
 ## Layout
 
@@ -80,7 +90,7 @@ returns a `ReferenceError` naming the first mismatch. `reference_check(text, sta
 checks a state already in memory. It hashes `checkpoint(state, false)`, so it
 cannot notice a header field that loading discards. Use the first for files.
 
-`reference_fixture(state, context)` captures the same texts for your own model.
+`reference_fixture(state, context)` captures these five cases for your own model.
 Its `model_blake3` is that of `checkpoint(state, false)`, so write the model file
 with that function. A worker snapshot of the same weights can have another header
 and is then refused. For a state with averaged weights, the fixture and that file
@@ -93,7 +103,8 @@ translation readouts and imported GPT-2 models. See [reference.blood](../referen
 `reference_positioned` is a second forward pass with an explicit position for
 each token. With the recorded positions it must reproduce every first window bit
 for bit. The check then makes one change at a time in each case that has two
-different neighbouring tokens (all but `empty`):
+different neighbouring tokens after the marker in its first window. For the
+synthetic model this includes all cases except `empty`.
 
 - **Token order.** Swap the two tokens and keep the positions.
 - **Position mapping.** Swap the two positions and keep the tokens.
@@ -108,7 +119,8 @@ rounding.
 ## Tests and record
 
 [reference_tests.blood](../reference_tests.blood) checks hand-written IDs, both
-context boundaries, bit equality with the [cached decoder](library.md#cached-cpu-decoding),
+context boundaries with and without a merge for `01`, rejection of the shortened
+115- and 118-ID cases, bit equality with the [cached decoder](library.md#cached-cpu-decoding),
 a byte-identical repeat after a reload, a round trip of an averaged state through
 its exported file, both controls fed to the checker as
 fixtures, a refusal for each damaged field, and a refusal of model files whose
@@ -125,7 +137,27 @@ header, weights or length changed. After the
 When recording a run, keep the build revision, both BLAKE3 values, the commands,
 the tolerance and the full output of `reference-check`, including any failure.
 
-One run is recorded, of commit `711bd7de0ec0ba2ef485693c568fb7bbe3b441e4` on the CPU:
+### CPU run at `39b8422f5b3007ee8f94ba775350cd3dd598c347`
+
+The coordinator recorded exit code 0 for both `pwsh -NoProfile -File build.ps1`
+and `pwsh -NoProfile -File coordinator:blood-torch-153.ps1`. The latter ran
+the separate capture and check processes and reported the following results.
+
+```text
+reference reference model_blake3=d5785f862a24b0e5b4f0323b11d629d34c9b836a3b236ce62927618298df0414 fixture_blake3=27ffd21499de8c7c567945b5f03e35cbcb3e08b49c2bd7206605066b34e7ffa3
+reference-check reference verified model_blake3=d5785f862a24b0e5b4f0323b11d629d34c9b836a3b236ce62927618298df0414 fixture_blake3=27ffd21499de8c7c567945b5f03e35cbcb3e08b49c2bd7206605066b34e7ffa3 cases=5
+reference-check negative controls refused=4 margin=0.001 order_distance=3.0983653 position_distance=0.18850803 rows=322 tolerance=0
+focused tests passed: reference fixture
+focused tests passed: reference check
+focused tests passed: reference rows
+focused tests passed: reference capture
+```
+
+No unexpected failures were reported. Both perturbations exceeded the margin
+in each of the four eligible cases. This run used the synthetic tokenizer and
+predates the regression test for the `01` merge.
+
+### Earlier CPU run at `711bd7de0ec0ba2ef485693c568fb7bbe3b441e4`
 
 | Item | Result |
 | --- | --- |
