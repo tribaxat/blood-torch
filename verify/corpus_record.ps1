@@ -13,10 +13,11 @@ $manifest=Get-Content -Raw "$root/corpus/manifest.json" | ConvertFrom-Json
 function Test-Record($record,$manifest) {
     $e=@()
     if ($record.corpus.chosen_by -ne 'owner' -or !$record.corpus.choice_evidence.source) { $e+='corpus choice has no stated evidence' }
-    $comment='^https://github\.com/[\w.-]+/[\w.-]+/issues/\d+#issuecomment-\d+$'
-    if ($record.corpus.choice_evidence.link -notmatch $comment) { $e+='corpus choice link is not a GitHub issue comment URL' }
+    $comment='^https://github\.com/tribaxat/blood-torch/issues/137#issuecomment-\d+$'
+    $day={ param($d) $t=[datetime]::MinValue; [datetime]::TryParseExact([string]$d,'yyyy-MM-dd',[cultureinfo]::InvariantCulture,'None',[ref]$t) }
+    if ($record.corpus.choice_evidence.link -notmatch $comment) { $e+='corpus choice link is not a comment on issue 137' }
     if ($record.risk_acceptance.status -ne 'accepted') { $e+='risk_acceptance is not accepted' }
-    elseif ($record.risk_acceptance.link -notmatch $comment -or $record.risk_acceptance.date -notmatch '^\d{4}-\d{2}-\d{2}$' -or $record.risk_acceptance.by -ne 'owner') { $e+='accepted risk has no owner, date or GitHub comment link' }
+    elseif ($record.risk_acceptance.link -notmatch $comment -or !(& $day $record.risk_acceptance.date) -or $record.risk_acceptance.by -ne 'owner') { $e+='accepted risk has no owner, date or GitHub comment link' }
     if ($record.corpus.revision -notmatch '^[0-9a-f]{40}$') { $e+='revision is not a commit' }
     if ($manifest.revision -ne $record.corpus.revision) { $e+='manifest revision differs from record' }
     if ($manifest.config -ne $record.corpus.config) { $e+='manifest config differs from record' }
@@ -207,6 +208,10 @@ $r=Copy-Deep $record; $r.risk_acceptance.link=''
 Assert-Fails (Test-Record $r $manifest) 'accepted risk' 'an accepted risk without a link passed'
 $r=Copy-Deep $record; $r.risk_acceptance.date=''
 Assert-Fails (Test-Record $r $manifest) 'accepted risk' 'an accepted risk without a date passed'
+$r=Copy-Deep $record; $r.risk_acceptance.date='2027-13-45'
+Assert-Fails (Test-Record $r $manifest) 'accepted risk' 'an accepted risk with an impossible date passed'
+$r=Copy-Deep $record; $r.risk_acceptance.link='https://github.com/tribaxat/other/issues/137#issuecomment-1'
+Assert-Fails (Test-Record $r $manifest) 'accepted risk' 'an accepted risk linking another repository passed'
 $r=Copy-Deep $record; $r.risk_acceptance.by='agent'
 Assert-Fails (Test-Record $r $manifest) 'accepted risk' 'an accepted risk not by the owner passed'
 $r=Copy-Deep $record; $r.isolation_check.planted[0].found='kept'
