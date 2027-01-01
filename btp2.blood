@@ -1,11 +1,11 @@
 namespace bloodtorch
 
 // BTP2: the frozen GPT-2 interchange for bases too large for BTP1 (docs/btp2.md). Little endian.
+// A 56-byte header, the merge pairs, then FP32 values: the tensors of the BTP1 layout in the order of GPT.count, but with
+// `positions` rows of the position table (1 to 1024) in place of its 128 rows. The file is read by path in chunks, so the
+// only large allocation is the parameter buffer. BTP1 is unchanged; its reader refuses BTP2 on the magic.
 // This module works on bytes and holds no file access, so that a package that installs BloodTorch with only the Scheduler
-// grant can check it. The functions that open, read and write files are in runtime/btp2_file.blood, for the worker. A 56-byte header, the merge
-// pairs, then FP32 values: the tensors of the BTP1 layout in the order of GPT.count, but with `positions` rows of the position
-// table (1 to 1024) in place of its 128 rows. The file is read by path in chunks, so the only large allocation is the parameter
-// buffer. BTP1 is unchanged; its reader refuses BTP2 on the magic.
+// grant can check it. The functions that open, read and write files are in runtime/btp2_file.blood, for the worker.
 //   0 "BTP2"  4 layers  8 width  12 head width  16 epsilon (f32)  20 merges  24 positions  28 dtype (1 = F32)
 //   32 tokenizer identity (u64)  40 stored values (u64)  48 file length (u64)
 
