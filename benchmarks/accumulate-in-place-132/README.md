@@ -20,8 +20,8 @@ Record for the open criteria of issue [#132](https://github.com/tribaxat/blood-t
 | Item | Value |
 | --- | --- |
 | GPU, driver | NVIDIA GeForce RTX 3090, 24,576 MiB, driver 621.14, CUDA 13 toolchain in `.tools/cu13` |
-| Older revision | `b79715f` plus the `dump-plans` function of `gpu/main.blood` and its dispatch line, as [`default-path/dump-plans-b79715f.diff`](default-path/dump-plans-b79715f.diff). The function reads only `Plan`, `graph` and `Matmul`, which exist unchanged there. The script reports the tracked file as modified for this reason (`modified_tracked_files=True`). The head run used a checkout built from this diff, which was reconstructed from the branch for this record. The earlier runs used a hand copy of the same function |
-| Current main | `5313f6f` with the same function ([`dump-plans-5313f6f.diff`](default-path/dump-plans-5313f6f.diff), applies to `gpu/main.blood` there). The earlier runs used a hand copy. The diff of `5313f6f` was not rebuilt |
+| Older revision | `b79715f` plus the `dump-plans` function of `gpu/main.blood` and its dispatch line, as [`default-path/dump-plans-b79715f.diff.txt`](default-path/dump-plans-b79715f.diff.txt). The function reads only `Plan`, `graph` and `Matmul`, which exist unchanged there. The script reports the tracked file as modified for this reason (`modified_tracked_files=True`). The head run used a checkout built from this diff, which was reconstructed from the branch for this record. The earlier runs used a hand copy of the same function |
+| Current main | `5313f6f` with the same function ([`dump-plans-5313f6f.diff.txt`](default-path/dump-plans-5313f6f.diff.txt), applies to `gpu/main.blood` there). The earlier runs used a hand copy. The diff of `5313f6f` was not rebuilt |
 | This branch | Head runs: commit `5ab2d0ef54fd1381be67087c5f53c942b6e26b4f`, tree `803d0a1e8f031a8acc922269c40b0d665ad17d64`, no modified tracked file. Later commits of the branch change only documents, benchmark files and one comment of `verify/accumulate_in_place.ps1`. The earlier runs used `5313f6f` plus this change before the documents were added |
 | Workers | `runtime/build.ps1 -Gpu`, `gpu/build.ps1` and `runtime/build.ps1` in each checkout. The GPU was used alone (lock `gpu`) |
 
@@ -29,7 +29,7 @@ Record for the open criteria of issue [#132](https://github.com/tribaxat/blood-t
 
 ```powershell
 # in a checkout of b79715f
-git apply <this checkout>/benchmarks/accumulate-in-place-132/default-path/dump-plans-b79715f.diff
+git apply <this checkout>/benchmarks/accumulate-in-place-132/default-path/dump-plans-b79715f.diff.txt
 pwsh -NoProfile -File gpu/build.ps1; pwsh -NoProfile -File runtime/build.ps1 -Gpu
 # in this checkout
 pwsh -NoProfile -File gpu/build.ps1; pwsh -NoProfile -File runtime/build.ps1 -Gpu; pwsh -NoProfile -File runtime/build.ps1
