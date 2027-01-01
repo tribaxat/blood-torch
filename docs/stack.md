@@ -76,6 +76,7 @@ No single local command matches CI. `build.ps1` covers its library step. Select 
 | --- | --- |
 | Model files BT01, BT02 and BT03, resumable files BTR1, BTR2 and BTR3 | [Snapshots](snapshots.md) and the [library guide](library.md#bt01-file-format) |
 | Frozen GPT-2 bases BTP1 and BTP2 | [Worker guide](../runtime/README.md#files-and-recovery) and the [BTP2 guide](btp2.md) |
+| Dense Qwen3-4B tensor names, shapes and conventions | [Qwen3-4B descriptor](qwen3.md) |
 | Worker requests and replies | [Session protocol](../runtime/README.md#session-protocol), [predictor descriptor](../runtime/README.md#predictor-descriptor) and [worker.blood](../runtime/worker.blood) |
 | Correctness thresholds against the CPU reference | [Baseline](baseline.md#what-must-match) |
 | Library API | [Library guide](library.md) |
