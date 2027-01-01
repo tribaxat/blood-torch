@@ -12,6 +12,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Autograd](autograd.md) | Record operations and compute gradients (0.5.0) |
 | [Parameters](parameters.md) | Name, find and share trainable tensors (0.5.0) |
 | [Paired inputs](paired-inputs.md) | Give a host normalized pixels with text, a target mask and a stable example identity, or split such examples by scene |
+| [Patch embedding](patch-embedding.md) | Turn an image into one embedding per patch with learned row and column positions, and check its gradients |
 | [Layers](layers.md) | Build a model from layers and compute its loss (0.5.0) |
 | [CUDA tensors](cuda-tensors.md) | Keep tensors on the GPU and run backward there (0.5.0) |
 | [Backend contract](backend.md) | Open the CPU or CUDA adapter by explicit device request, see where each operation ran and what a refusal leaves behind ([#54](https://github.com/tribaxat/blood-torch/issues/54)) |

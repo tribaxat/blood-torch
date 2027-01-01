@@ -1,0 +1,133 @@
+namespace patches_demo
+
+// Patch projection from outside the library. `fixture` prints the reproducible
+// values for the reference 64 by 64 scene, `refuse <case>` makes one input with
+// a single fault. `refuse control` is the valid base. See docs/patch-embedding.md.
+@derive(Copy, Eq, Show)
+enum Outcome { Refused, BadArgs, Broken { at: u64 } }
+
+fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${line}\n")?
+}
+
+// FNV-1a over the names' count, every shape and every value's bits.
+fn params_digest(ps: bloodtorch.ParamSet) -> u64 {
+    let h = bloodtorch.paired_hash(bloodtorch.PAIRED_BASIS,ps.len())
+    for id in ps.ids() {
+        for d in ps.value(id).layout().shape() { h = bloodtorch.paired_hash(h,d) }
+        for x in ps.value(id).values() { h = bloodtorch.paired_hash(h,x.to_bits().to_u64()) }
+    }
+    h
+}
+
+fn values_digest(v: [f32]) -> u64 {
+    let h = bloodtorch.paired_hash(bloodtorch.PAIRED_BASIS,v.len())
+    for x in v { h = bloodtorch.paired_hash(h,x.to_bits().to_u64()) }
+    h
+}
+
+fn image(mut ps: bloodtorch.ParamSet, width: u64, height: u64) fails { bloodtorch.TensorError, bloodtorch.ParamError } {
+    let t = bloodtorch.Tensor.zeros([3,height,width])?
+    let w = t.values_mut()
+    for i in 0..w.len() { w[i] = 0.5 }
+    let _ = ps.register("image",move t)?
+}
+
+// A wrong shape for the forward pass. Returns whether it was refused, with the report.
+fn shape_attempt(shape: [u64]) -> (bool, str) fails { bloodtorch.TensorError, bloodtorch.ParamError, bloodtorch.PatchError } {
+    let ps = bloodtorch.ParamSet.new()
+    let rng = bloodtorch.Random { state: 3 }
+    let e = bloodtorch.PatchEmbed.new(mut ps,"p",8,8,4,5,mut rng)?
+    let before = params_digest(ps)
+    let t = bloodtorch.GradTape.new(true)
+    let x = t.input(bloodtorch.Tensor.zeros(shape)?)
+    let nodes = t.len()
+    let r = try { let _ = e.forward(mut t,ps,x)?; (false, "accepted nodes ${t.len()-nodes}") } catch { err => (true, "refused ${err}") }
+    if params_digest(ps) != before || (r.0 && t.len() != nodes) { (true, "CHANGED") } else { r }
+}
+
+// A size for new. The existing entry must come through a refusal unchanged.
+fn size_attempt(kind: str) -> (bool, str) fails { bloodtorch.TensorError, bloodtorch.ParamError } {
+    let ps = bloodtorch.ParamSet.new()
+    image(mut ps,8,8)?
+    if kind == "name-taken" { let _ = ps.register("p.rows",bloodtorch.Tensor.zeros([1])?)? }
+    let before = params_digest(ps)
+    let count = ps.len()
+    let rng = bloodtorch.Random { state: 3 }
+    let width: u64 = 8
+    let height: u64 = 8
+    let patch: u64 = 4
+    let outputs: u64 = 5
+    if kind == "control" { }
+    else if kind == "patch-zero" { patch = 0 }
+    else if kind == "zero-width" { width = 0 }
+    else if kind == "wide" { width = 257 }
+    else if kind == "huge-width" { width = std.u64.MAX }
+    else if kind == "grid" { width = 10 }
+    else if kind == "patch-huge" { patch = std.u64.MAX }
+    else if kind == "outputs-zero" { outputs = 0 }
+    else if kind == "outputs-big" { outputs = 16385 }
+    else if kind == "outputs-max" { outputs = std.u64.MAX }
+    else if kind == "oversized" { width = 256; height = 256; patch = 256; outputs = 16384 }
+    else if kind == "name-taken" { }
+    else { }
+    let r = try {
+        let e = bloodtorch.PatchEmbed.new(mut ps,"p",width,height,patch,outputs,mut rng)?
+        (false, "accepted entries ${ps.len()-count} trainable ${e.trainable()}")
+    } catch { e => (true, "refused ${e}") }
+    if r.0 && (params_digest(ps) != before || ps.len() != count) { (true, "CHANGED") } else { r }
+}
+
+fn known(kind: str) -> bool {
+    let names = ["control","patch-zero","zero-width","wide","huge-width","grid","patch-huge","outputs-zero","outputs-big","outputs-max","oversized","name-taken"]
+    let found = false
+    for n in names { if n == kind { found = true } }
+    found
+}
+
+pub fn main() fails { bloodtorch.PatchError, bloodtorch.PairedError, bloodtorch.TensorError, bloodtorch.ParamError, bloodtorch.TapeError, std.sys.IoError, Outcome } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 0 { fail Outcome.BadArgs }
+        if args[0] == "fixture" {
+            let scene = bloodtorch.paired_scenes(1)?
+            let ps = bloodtorch.ParamSet.new()
+            let img = ps.register("image",scene[0].pixels().to_tensor()?)?
+            let rng = bloodtorch.Random { state: 9 }
+            let e = bloodtorch.PatchEmbed.new(mut ps,"p",64,64,8,192,mut rng)?
+            // Identity weight and zero positions, so every output is a pixel copied and the digest needs no float rounding.
+            for i in 0..192 { for k in 0..192 { ps.set(e.weight,[i,k],if i == k { 1.0 } else { 0.0 }) } }
+            for r in 0..8 { for k in 0..192 { ps.set(e.rows,[r,k],0.0); ps.set(e.cols,[r,k],0.0) } }
+            say("scene digest ${scene[0].digest()}")?
+            say("patches ${e.count()} values ${e.inputs()}")?
+            let t = bloodtorch.GradTape.new(true)
+            let x = t.param(ps,img)?
+            let y = e.forward(mut t,ps,x)?
+            say("output digest ${values_digest(t.value(ps,y).values())}")?
+            let s = t.sum(ps,y,[0,1],false)?
+            t.backward(mut ps,s)?
+            let ones: u64 = 0
+            for g in ps.grad(img).values() { if g == 1.0 { ones = ones+1 } }
+            if ones != 12288 { fail Outcome.Broken { at: 0 } }
+            say("pixel gradients of a sum all 1: ${ones}")?
+            let sized = bloodtorch.ParamSet.new()
+            let r2 = bloodtorch.Random { state: 9 }
+            let d = bloodtorch.PatchEmbed.new(mut sized,"p",64,64,8,64,mut r2)?
+            say("trainable ${d.trainable()} workspace elements ${d.workspace()} bytes ${d.workspace()*4}")?
+            if d.trainable() != sized.element_count() { fail Outcome.Broken { at: 1 } }
+        } else if args[0] == "refuse" {
+            if args.len() != 2 { fail Outcome.BadArgs }
+            let result = if args[1] == "wrong-rank" { shape_attempt([3,8])? }
+                else if args[1] == "wrong-channels" { shape_attempt([1,8,8])? }
+                else if args[1] == "wrong-height" { shape_attempt([3,4,8])? }
+                else if args[1] == "wrong-width" { shape_attempt([3,8,4])? }
+                else if args[1] == "shape-control" { shape_attempt([3,8,8])? }
+                else {
+                    if !known(args[1]) { fail Outcome.BadArgs }
+                    size_attempt(args[1])?
+                }
+            say(result.1)?
+            if result.0 { fail Outcome.Refused }
+        } else { fail Outcome.BadArgs }
+    }
+}

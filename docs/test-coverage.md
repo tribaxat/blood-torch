@@ -17,13 +17,13 @@ if ($LASTEXITCODE) { throw 'Workspace check failed' }
 .tools/bin/blood.exe test -k translation
 pwsh -NoProfile -File build.ps1
 pwsh -NoProfile -File runtime/build.ps1
-foreach ($test in 'cli','adapters','inspection','worker-boundaries','worker_errors','profile-replay','snapshot-writers','vision_inputs') {
+foreach ($test in 'cli','adapters','inspection','worker-boundaries','worker_errors','profile-replay','snapshot-writers','vision_inputs','vision_patches') {
     pwsh -NoProfile -File "verify/$test.ps1"
     if ($LASTEXITCODE) { throw "$test failed" }
 }
 ```
 
-The seven scripts above are local checks. Run the additional checks from the
+The eight scripts above are local checks. Run the additional checks from the
 [CPU workflow](../.github/workflows/cpu.yml) and [verification guide](../verify/AGENTS.md)
 for the areas touched. A zero-match Blood filter exits with code 2.
 Use a fresh folder under `runs/` for generated models and fixtures.
@@ -51,6 +51,7 @@ it already owns the behavior. The last column names extra scripts under `verify/
 | adapter, translation | Rank-four and recall gradients, target-only writes, history reset, BTA1 round trip and malformed data | training_tests, translation_tests | adapters.ps1 |
 | concordance, inspect | Suffix backoff, local repetition, row isolation, index checksum and context truncation | concordance_tests, training_tests | inspection.ps1 |
 | paired, paired_scenes | Channel order, 0 to 1 normalization, UTF-8 ids and target masks, identity and digest, refusals of nonfinite, out-of-range, mismatched and oversized input before allocation, the deterministic scene fixture, whole-composition splits and shared-scene refusals | paired_tests | vision_inputs.ps1 |
+| patches | Patch order and channel-first flattening against hand values and the whole reference scene, positions and bias, the trainable count and workspace, gradients of pixels, weights and positions against finite differences with a wrong gradient as the counterexample, and refusals of sizes, overflow and shapes that leave parameters and tape unchanged | patches_tests | vision_patches.ps1 |
 
 For example, when editing [Translation.apply](../translation.blood), extend
 [translation_tests.blood](../translation_tests.blood) using the [root conventions](../AGENTS.md#files-and-tests).

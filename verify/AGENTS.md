@@ -31,6 +31,7 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | Opening reply fields and reported limits | `worker_handshake.ps1`*, which needs the CPU worker build |
 | CPU `generate` with the key and value cache against uncached `logits`, with `-Reference <older worker>` for seeded sampling | `decode_cpu.ps1` |
 | Paired image and text inputs: pinned fixture hashes and refusals from an outside package | `vision_inputs.ps1`, which needs no worker and runs in CI |
+| Patch embedding: pinned digests of the reference scene and its patches, counts, and refusals of sizes and shapes that leave parameters unchanged, from an outside package | `vision_patches.ps1`, which needs no worker and can run in CI once the owner agrees |
 
 Run these CPU checks locally after the CLI and worker builds. They are outside CI.
 See the [coverage map](../docs/test-coverage.md) for inputs, expectations and remaining gaps.

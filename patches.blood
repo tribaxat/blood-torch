@@ -1,0 +1,99 @@
+namespace bloodtorch
+
+// Patch projection for pictures: a [3, height, width] image becomes one
+// embedding per square patch, in row-major patch order, with a learned row
+// and column position added. It is built from the tape's reshape, permute,
+// matmul, add and embedding, so it needs no new kernel and the gradients of
+// the weights, the positions and the pixels come from the existing rules.
+// Contract: docs/patch-embedding.md.
+const PATCH_CHANNELS: u64 = 3
+// Output width limit, and the limit of the projection's weight in elements.
+const MAX_PATCH_OUTPUTS: u64 = 16384
+const MAX_PATCH_WEIGHT: u64 = 268435456
+
+@derive(Copy, Eq, Show)
+enum PatchError {
+    // A patch side of zero.
+    Patch { patch: u64 },
+    // An image side of zero or above MAX_PAIRED_SIDE.
+    Size { width: u64, height: u64 },
+    // Each side must be a multiple of the patch.
+    Grid { width: u64, height: u64, patch: u64 },
+    // An output width of zero or above MAX_PATCH_OUTPUTS.
+    Outputs { outputs: u64 },
+    // The weight would hold more than MAX_PATCH_WEIGHT elements.
+    Oversized,
+    Param { error: ParamError }
+}
+
+// y = patches*weight + bias + row position + column position. weight is
+// [3*patch*patch, outputs], bias [outputs], rows [height/patch, outputs] and
+// cols [width/patch, outputs]. A patch is flattened channel first, then row,
+// then column, like the image itself.
+@derive(Copy)
+struct PatchEmbed {
+    weight: ParamId, bias: ParamId, rows: ParamId, cols: ParamId,
+    width: u64, height: u64, patch: u64, outputs: u64
+}
+
+priv fn patches_param(e: TensorError) -> PatchError { PatchError.Param { error: layers_tensor(e) } }
+
+// Everything is checked before a name is taken or a tensor allocated, so a
+// refusal leaves `ps` as it was. Weight starts uniform in +-1/sqrt(inputs),
+// the bias at 0 and both position tables uniform in +-0.02.
+fn PatchEmbed.new(mut ps: ParamSet, name: str, width: u64, height: u64, patch: u64, outputs: u64, mut rng: Random) -> PatchEmbed fails { PatchError } {
+    if patch == 0 { fail PatchError.Patch { patch } }
+    if width == 0 || height == 0 || width > MAX_PAIRED_SIDE || height > MAX_PAIRED_SIDE { fail PatchError.Size { width, height } }
+    if width%patch != 0 || height%patch != 0 { fail PatchError.Grid { width, height, patch } }
+    if outputs == 0 || outputs > MAX_PATCH_OUTPUTS { fail PatchError.Outputs { outputs } }
+    // patch divides a side of at most 256, so inputs cannot overflow. The division cannot either.
+    let inputs = PATCH_CHANNELS*patch*patch
+    if outputs > MAX_PATCH_WEIGHT/inputs { fail PatchError.Oversized }
+    for part in ["weight","bias","rows","cols"] {
+        try { layers_free(ps,name,part)? } catch { e => fail PatchError.Param { error: e } }
+    }
+    let w = try { layers_uniform([inputs,outputs],1.0/std.f32.sqrt(inputs.to_f32()),mut rng)? } catch { e => fail patches_param(e) }
+    let b = try { layers_filled([outputs],0.0)? } catch { e => fail patches_param(e) }
+    let r = try { layers_uniform([height/patch,outputs],0.02,mut rng)? } catch { e => fail patches_param(e) }
+    let c = try { layers_uniform([width/patch,outputs],0.02,mut rng)? } catch { e => fail patches_param(e) }
+    try {
+        let weight = layers_register(mut ps,name,"weight",move w)?
+        let bias = layers_register(mut ps,name,"bias",move b)?
+        let rows = layers_register(mut ps,name,"rows",move r)?
+        let cols = layers_register(mut ps,name,"cols",move c)?
+        PatchEmbed { weight, bias, rows, cols, width, height, patch, outputs }
+    } catch { e => fail PatchError.Param { error: e } }
+}
+
+fn PatchEmbed.count(p: PatchEmbed) -> u64 { (p.height/p.patch)*(p.width/p.patch) }
+fn PatchEmbed.inputs(p: PatchEmbed) -> u64 { PATCH_CHANNELS*p.patch*p.patch }
+
+// Elements of the four parameters.
+fn PatchEmbed.trainable(p: PatchEmbed) -> u64 { p.inputs()*p.outputs+p.outputs+(p.height/p.patch+p.width/p.patch)*p.outputs }
+
+// Elements the tape holds for one forward pass, beyond the parameters. Three
+// copies of the pixels (reshape, permute, reshape), then six results of
+// [count, outputs]: the product, the bias, both positions, their sum and the total.
+fn PatchEmbed.workspace(p: PatchEmbed) -> u64 { 3*PATCH_CHANNELS*p.width*p.height+6*p.count()*p.outputs }
+
+// x is [3, height, width] with the sizes given to new. Returns [count, outputs],
+// patch (0, 0), (0, 1), ... row by row. A wrong shape is refused before the tape changes.
+fn PatchEmbed.forward(p: PatchEmbed, mut t: GradTape, ps: ParamSet, x: Var) -> Var fails { TapeError } {
+    tape_check(t,ps,x)?
+    let l = tape_operand(t,ps,x).layout()
+    if l.rank != 3 { fail TapeError.Tensor { error: TensorError.Rank { rank: l.rank } } }
+    let want: [u64; 3] = [PATCH_CHANNELS,p.height,p.width]
+    for k in 0..3 {
+        if l.dims[k] != want[k] { fail TapeError.Tensor { error: TensorError.Length { expected: want[k], actual: l.dims[k] } } }
+    }
+    let gy = p.height/p.patch
+    let gx = p.width/p.patch
+    let grid = t.reshape(ps,x,[PATCH_CHANNELS,gy,p.patch,gx,p.patch])?
+    let flat = t.reshape(ps,t.permute(ps,grid,[1,3,0,2,4])?,[gy*gx,p.inputs()])?
+    let y = t.add(ps,t.matmul(ps,flat,t.param(ps,p.weight)?)?,t.param(ps,p.bias)?)?
+    let up = Vec.new<u64>()
+    let left = Vec.new<u64>()
+    for i in 0..gy*gx { up.push(i/gx); left.push(i%gx) }
+    let pos = t.add(ps,t.embedding(ps,t.param(ps,p.rows)?,up.view_of())?,t.embedding(ps,t.param(ps,p.cols)?,left.view_of())?)?
+    t.add(ps,y,pos)?
+}
