@@ -38,10 +38,12 @@ A first attempt at `0d1043e` stopped on a script error (`OrderedDictionary` has 
 
 ## Limits
 
+- The issue's target of host memory "under two vectors" is not met if it means the whole process: the reload holds all four vectors of the file, as the reader materializes every vector it loads. What is bounded is the memory beyond them (75.6 MiB measured on reload, none added by the save). A reader that streams the file without mapping it is not part of this change.
 - Vocabulary 257, not the 32,768 planned for [#139](https://github.com/tribaxat/blood-torch/issues/139). That shape has 1,275,711,488 parameters and a file of 20,411,643,960 bytes with the average. Its lengths are checked by a Blood test, not by a run.
 - CPU worker only. The CUDA worker shares the save and reload code, but its download of a 24x2048 state to the host was not run.
 - No next update after the reload at this size. The identical second file covers the whole saved state (weights, moments, average, step and random state). A replay at scale belongs to [#138](https://github.com/tribaxat/blood-torch/issues/138) and [#139](https://github.com/tribaxat/blood-torch/issues/139).
 - No full volume was produced, so the worker's `disk_space` reply is covered only by the [reservation tests](../../runtime/snapshot_file_tests.blood).
+- The run used the writer of `de40c49`. After the review, the writer stages the four magic bytes as zeros and writes them last, so an interrupted file is refused by every reader. The finished file has the same bytes, which `verify/snapshot-writers.ps1` checks against the library byte for byte; this large run was not repeated with that writer.
 - One machine, one run, one seed.
 
 ## Repeat

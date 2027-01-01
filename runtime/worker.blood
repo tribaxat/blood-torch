@@ -109,13 +109,18 @@ fn write_vector(fd: std.os.Fd, values: [f32], nonnegative: bool) -> u64
 }
 
 // The file already has its reserved final length, so the bytes written are counted instead of read back as its size.
+// The four magic bytes stay zero until everything else is written, so an interrupted file of that length is refused by
+// every reader.
 fn stage_state(move fd: std.os.Fd, state: TrainingState, info: Snapshot)
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     defer std.sys.Fs.close(move fd)?
+    let head = std.bytes.Bytes.new()
+    snapshot_prefix(state,info,mut head)
     let b = std.bytes.Bytes.new()
-    snapshot_prefix(state,info,mut b)
+    b.push_u32_le(0)
     std.sys.Fs.write_all(fd,b.view_of())?
-    let written = b.len()+write_vector(fd,snapshot_weights(state,info.resume),false)?
+    std.sys.Fs.write_all(fd,head.view_of()[4..head.len()])?
+    let written = head.len()+write_vector(fd,snapshot_weights(state,info.resume),false)?
     if info.resume {
         b.clear()
         resume_counters(state,mut b)
@@ -126,6 +131,7 @@ fn stage_state(move fd: std.os.Fd, state: TrainingState, info: Snapshot)
         }
     }
     if written != info.length() || std.sys.Fs.size(fd)? != info.length() { fail std.Malformed { at: 0 } }
+    if std.sys.Fs.write_at(fd,0,head.view_of()[0..4])? != 4 { fail std.Malformed { at: 0 } }
     std.sys.Fs.sync(fd,.Stable)?
 }
 
