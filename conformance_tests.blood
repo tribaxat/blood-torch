@@ -240,3 +240,221 @@ test "conformance the update measure sees missing weight decay and a changed rat
         assert measure("weights",b,a,Limits.pinned().weights).ok()
     }
 }
+
+test "conformance the BF16 and FP16 limits follow from the unit roundoff and the product count" {
+    let bf = Limits.for_dtype("bf16",1,0.002)?
+    let hf = Limits.for_dtype("fp16",1,0.002)?
+    let fp = Limits.for_dtype("fp32",1,0.002)?
+    assert unit_roundoff("bf16") == 0.00390625 && unit_roundoff("fp16") == 0.00048828125
+    assert !fp.mixed && bf.mixed && hf.mixed && fp.gradient.rel == Limits.pinned().gradient.rel
+    // One layer: 4 mixed products on a forward path and 9 on the path of a gradient (4 forward, 4 backward, the weight product).
+    // eps is 2 u: 2^-7 for BF16 and 2^-10 for FP16, so every derived bound is 8 times smaller for FP16.
+    assert bf.gradient.rel == 9.0*0.0078125 && hf.gradient.rel == 9.0*0.0009765625
+    assert bf.loss.rel == 0.4*4.0*0.0078125 && hf.loss.rel == 0.4*4.0*0.0009765625
+    assert bf.first.rel == 2.0*bf.gradient.rel && bf.second.rel == 4.0*bf.gradient.rel
+    assert bf.norm.rel == bf.gradient.rel && bf.clip.rel == bf.gradient.rel && bf.replay_loss.rel == bf.loss.rel
+    assert bf.gradient.rel == 8.0*hf.gradient.rel && bf.second.rel == 8.0*hf.second.rel
+    // The inference graph has no mixed product, and identical operands round alike, so those bounds stay the FP32 ones.
+    assert bf.logits.rel == fp.logits.rel && hf.repeat.rel == fp.repeat.rel && bf.update.rel == fp.update.rel
+    // A sign flip moves a weight by 2 rate.
+    assert bf.weights.abs == 0.004 && hf.weights.abs == 0.004 && bf.weights.rel == fp.weights.rel
+    // Order: every derived bound is wider than the next finer format, and that is wider than FP32.
+    assert bf.loss.rel > hf.loss.rel && hf.loss.rel > fp.loss.rel && bf.norm.rel > hf.norm.rel && hf.norm.rel > fp.norm.rel
+    assert bf.gradient.rel > hf.gradient.rel && hf.gradient.rel > fp.gradient.rel && bf.second.rel > hf.second.rel && hf.second.rel > fp.second.rel
+    assert bf.first.rel > hf.first.rel && hf.first.rel > fp.first.rel
+    // Two layers add products: 8 on the forward path and 17 on a gradient.
+    let two = Limits.for_dtype("bf16",2,0.002)?
+    assert two.gradient.rel == 17.0*0.0078125 && two.loss.rel == 0.4*8.0*0.0078125
+    // Counterexamples: an unknown format, no layer and a rate that is not positive are refused.
+    let unknown = try { let _ = Limits.for_dtype("fp8",1,0.002)?; false } catch { std.Malformed { .. } => true }
+    let none = try { let _ = Limits.for_dtype("bf16",0,0.002)?; false } catch { std.Malformed { .. } => true }
+    let still = try { let _ = Limits.for_dtype("fp16",1,0.0)?; false } catch { std.Malformed { .. } => true }
+    assert unknown && none && still
+}
+
+test "conformance a value inside the BF16 bound is refused by the FP16 and FP32 bounds and one outside is refused by all" {
+    let want = [1.0f32,-2.0,4.0,0.5]
+    let bf = Limits.for_dtype("bf16",1,0.002)?
+    let hf = Limits.for_dtype("fp16",1,0.002)?
+    let fp = Limits.pinned()
+    // An error of half the BF16 gradient bound at the largest value.
+    let half = Vec.new<f32>()
+    for x in want { half.push(x*(1.0+0.5*bf.gradient.rel.to_f32())) }
+    assert measure("bf16",half,want,bf.gradient).ok() && !measure("fp16",half,want,hf.gradient).ok() && !measure("fp32",half,want,fp.gradient).ok()
+    // The FP16 bound passes the same data scaled down by 8, and the FP32 bound still refuses it.
+    let small = Vec.new<f32>()
+    for x in want { small.push(x*(1.0+0.5*hf.gradient.rel.to_f32())) }
+    assert measure("fp16",small,want,hf.gradient).ok() && !measure("fp32",small,want,fp.gradient).ok()
+    let over = Vec.new<f32>()
+    for x in want { over.push(x*(1.0+2.0*bf.gradient.rel.to_f32())) }
+    assert !measure("bf16",over,want,bf.gradient).ok() && !measure("fp16",over,want,hf.gradient).ok()
+}
+
+test "conformance a sign flip of one gradient moves a weight by twice the rate and only there" {
+    let base = [0.5f32,-0.25,0.001,0.125]
+    let flipped = [0.5f32,-0.25,-0.001,0.125]
+    let rate: f32 = 0.002
+    let a = Vec.filled<f32>(4,1.0)
+    let b = Vec.filled<f32>(4,1.0)
+    let oa = AdamW.new(4)
+    let ob = AdamW.new(4)
+    let _ = oa.apply(mut a,base,rate,0.95,0.0,false)
+    let _ = ob.apply(mut b,flipped,rate,0.95,0.0,false)
+    let d = update_delta(a,b)
+    assert d[0] == 0.0 && d[1] == 0.0 && d[3] == 0.0
+    assert std.f32.abs(std.f32.abs(d[2])-2.0*rate) < 0.000001
+    // The derived weights bound (2 rate) holds that flip, and the FP32 bound (1e-3 of a weight of 1) does not.
+    let bf = Limits.for_dtype("bf16",1,0.002)?
+    assert measure("flip",a,b,bf.weights).ok() && !measure("flip",a,b,Limits.pinned().weights).ok()
+    // The sign test finds exactly that element, and the moments still tell the two runs apart only there.
+    let keep = agree_signs(oa.first,ob.first)
+    assert count_true(keep) == 3 && !keep[2]
+    assert measure_where("stable",update_delta(a,Vec.filled<f32>(4,1.0)),update_delta(b,Vec.filled<f32>(4,1.0)),Tolerance { abs: 0.0, rel: 0.000001 },keep).ok()
+    assert !measure("all",update_delta(a,Vec.filled<f32>(4,1.0)),update_delta(b,Vec.filled<f32>(4,1.0)),Tolerance { abs: 0.0, rel: 0.000001 }).ok()
+    // measure_where refuses a mask of the wrong length.
+    assert !measure_where("short",a,b,Tolerance { abs: 1000.0, rel: 1000.0 },[true,true]).ok()
+}
+
+test "conformance an AdamW step never moves a weight by more than the rate in the first four steps" {
+    let rate: f32 = 0.002
+    let runs: [[f32]] = [[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[1.0,1.0,1.0,1.0],[0.001,1.0,1.0,1.0],[1.0,0.001,0.001,0.001],[1.0,-1.0,1.0,-1.0],[0.0,0.0,1.0,0.0],[1.0,1.0,0.0,0.0],[0.01,0.1,1.0,10.0],[10.0,1.0,0.1,0.01]]
+    let worst: f32 = 0.0
+    for run in runs {
+        let p = Vec.filled<f32>(1,0.0)
+        let opt = AdamW.new(1)
+        for step in 0..4 {
+            let before = p[0]
+            let _ = opt.apply(mut p,[run[step]],rate,0.95,0.0,false)
+            let moved = std.f32.abs(p[0]-before)
+            if moved > worst { worst = moved }
+        }
+    }
+    // The bound of the derivation: |m / sqrt(v)| <= 1 for the first steps, so a step moves a weight by at most the rate.
+    assert worst <= rate*1.01 && worst > rate*0.5
+    // Counterexample: a rate 1.5 times larger would exceed it.
+    assert worst*1.5 > rate*1.01
+}
+
+test "conformance each element is compared with its own limit and none is left out" {
+    let want = [1.0f32,-2.0,4.0,0.5]
+    let got = [1.01f32,-2.0,4.0,0.5]
+    // An error of 0.01 in the first element is inside a limit of 0.02 and outside 0.005, whatever the other limits are.
+    assert measure_each("in",got,want,[0.02f64,0.02,0.02,0.02]).ok()
+    let tight = measure_each("tight",got,want,[0.005f64,1000.0,1000.0,1000.0])
+    assert !tight.ok() && tight.worst_at == 0 && tight.line().ends_with(" FAIL")
+    // The worst element is the one closest to its own limit, not the one with the largest error.
+    let bigger = measure_each("bigger",[1.0f32,-2.0,4.0,0.6],want,[0.02f64,0.02,0.02,1.0])
+    assert bigger.ok() && bigger.worst_at == 0
+    assert !measure_each("second",[1.0f32,-2.0,4.0,0.6],want,[0.02f64,0.02,0.02,0.05]).ok()
+    // A length mismatch, a non-finite value, a negative limit and no data fail whatever the limits are.
+    assert !measure_each("short",[1.0f32],want,[1000.0f64,1000.0,1000.0,1000.0]).ok()
+    assert !measure_each("nolimit",want,want,[1000.0f64]).ok()
+    assert !measure_each("nan",[1.0f32,std.f32.from_bits(0x7fc00000),4.0,0.5],want,[1000.0f64,1000.0,1000.0,1000.0]).ok()
+    assert !measure_each("negative",want,want,[0.0f64,0.0,0.0-1.0,0.0]).ok()
+    let none = Vec.new<f32>()
+    assert !measure_each("empty",none,none,Vec.new<f64>()).ok()
+    assert measure_each("equal",want,want,[0.0f64,0.0,0.0,0.0]).ok()
+}
+
+test "conformance the AdamW step near zero is not bounded by a roundoff and is bounded by the Cauchy-Schwarz limit" {
+    // Step 1 is x / (|x| + 1e-8): a gradient of 1e-8 is half a step and one of 1e-6 is nearly a full step. A rounding error
+    // of 1e-7 in a gradient of about 1e-8 therefore moves a weight by up to the whole rate, whatever the unit roundoff.
+    let near = adamw_direction(0.000000001,0.000000000000000005,1)
+    let far = adamw_direction(0.0000001,0.00000000000005,1)
+    assert std.f64.sqrt((near-0.5)*(near-0.5)) < 0.000001 && far > 0.9900 && far < 0.9902
+    // The limit: 1 at the first step, a little above 1 after, and never exceeded by an adversarial sequence.
+    assert std.f64.sqrt((adamw_direction_limit(1)-1.0)*(adamw_direction_limit(1)-1.0)) < 0.000000001
+    for n in 1..6 { assert adamw_direction_limit(n) >= 1.0 && adamw_direction_limit(n) < 1.01 }
+    let rate: f32 = 0.002
+    let runs: [[f32]] = [[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[1.0,1.0,1.0,1.0],[0.001,1.0,1.0,1.0],[1.0,0.001,0.001,0.001],[1.0,-1.0,1.0,-1.0],[0.0,0.0,1.0,0.0],[0.01,0.1,1.0,10.0],[10.0,1.0,0.1,0.01]]
+    for run in runs {
+        let p = Vec.filled<f32>(1,0.0)
+        let opt = AdamW.new(1)
+        for step in 0..4 {
+            let before = p[0]
+            let _ = opt.apply(mut p,[run[step]],rate,0.95,0.0,false)
+            assert (std.f32.abs(p[0]-before)/rate).to_f64() <= adamw_direction_limit(opt.step)*1.0001
+        }
+    }
+    // Counterexample: half of that limit is exceeded by the first step of any gradient far from zero.
+    assert adamw_direction(0.0001,0.00000005,1) > 0.5*adamw_direction_limit(1)
+}
+
+priv fn cft_state(grad0: [f32], steps: u64) -> AdamW {
+    let opt = AdamW.new(grad0.len())
+    let p = Vec.filled<f32>(grad0.len(),0.0)
+    for k in 0..steps { let _ = opt.apply(mut p,grad0,0.002,0.95,0.0,false) }
+    opt
+}
+
+priv fn cft_step(opt: AdamW, grad: [f32]) -> (Vec<f32>,AdamW) {
+    let o = AdamW { first: cft_copy(opt.first), second: cft_copy(opt.second), step: opt.step }
+    let p = Vec.filled<f32>(grad.len(),0.0)
+    let _ = o.apply(mut p,grad,0.002,0.95,0.0,false)
+    (p,o)
+}
+
+priv fn cft_copy(x: [f32]) -> Vec<f32> {
+    let out = Vec.new<f32>()
+    for v in x { out.push(v) }
+    out
+}
+
+test "conformance the update bound holds for every device gradient inside the first-moment limit and fails beyond it" {
+    let lim = Limits.for_dtype("bf16",1,0.002)?
+    // Quiet, near-zero, moderate and loud gradients of both signs. 0.3 and -0.3 are far enough from zero for a bound and
+    // near enough for a sign flip at three times the allowed change.
+    let x = [0.000000000001f32,-0.000000003,0.00000001,0.00000005,0.000001,0.0001,0.01,0.3,-0.3,1.0,-1.0]
+    let base = [0.5f32,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5]
+    for steps in 0..2 {
+        let opt0 = cft_state(base,steps)
+        let ref = cft_step(opt0,x)
+        let dx = update_dx(lim,ref.1.first)
+        let bound = update_bound(opt0.first,opt0.second,x,1.0,opt0.step+1,0.002,dx,0.0)
+        assert bound.len() == x.len()
+        // Every perturbation of the gradient up to dx, on both sides, changes a weight by no more than its bound.
+        for s in [-1.0f32,-0.5,0.25,1.0] {
+            let y = Vec.new<f32>()
+            for v in x { y.push(v+s*dx.to_f32()) }
+            let moved = cft_step(opt0,y)
+            let slack = Vec.new<f64>()
+            for b in bound { slack.push(b+0.000000001) }
+            assert measure_each("inside",moved.0,ref.0,slack).ok()
+        }
+        if steps == 0 {
+            // Counterexample: three times the change flips the sign of 0.3 and -0.3, whose bounds are far below a rate.
+            let far = Vec.new<f32>()
+            for v in x { far.push(v-3.0*dx.to_f32()*(if v > 0.0 { 1.0 } else { 0.0-1.0 })) }
+            let slack = Vec.new<f64>()
+            for b in bound { slack.push(b+0.000000001) }
+            assert !measure_each("beyond",cft_step(opt0,far).0,ref.0,slack).ok()
+            // A loud element has a bound far below the rate, and a quiet one has the cap of twice the step limit.
+            assert bound[7] < 0.0001*0.002 && bound[9] < 0.0001*0.002
+            assert bound[0] > 1.9*0.002 && bound[2] > 1.9*0.002
+        }
+    }
+}
+
+test "conformance the update is recomputed from the moments as AdamW.apply does and sees decay and a changed rate" {
+    let p = [1.0f32,-1.0,0.5,0.25,-0.75,0.125]
+    let before = cft_copy(p)
+    let opt = AdamW.new(6)
+    let g = [0.3f32,-0.1,0.02,0.0001,-0.5,0.7]
+    let _ = opt.apply(mut p,g,0.002,0.95,0.05,true)
+    let _ = opt.apply(mut p,[0.1f32,0.2,-0.3,0.4,-0.5,0.6],0.002,0.95,0.05,true)
+    // Two steps from the weights of the start: the second step alone is recomputed from the state after it.
+    let mid = cft_copy(before)
+    let o1 = AdamW.new(6)
+    let _ = o1.apply(mut mid,g,0.002,0.95,0.05,true)
+    let after = cft_copy(mid)
+    let o2 = AdamW { first: cft_copy(o1.first), second: cft_copy(o1.second), step: o1.step }
+    let _ = o2.apply(mut after,[0.1f32,0.2,-0.3,0.4,-0.5,0.6],0.002,0.95,0.05,true)
+    let moved = update_delta(after,mid)
+    let own = update_from_moments(mid,o2.first,o2.second,o2.step,0.002,0.05)
+    let lim = Limits.pinned().update
+    assert measure("same",moved,own,lim).ok() && measure("same",moved,own,Tolerance { abs: 0.0000000001, rel: 0.0 }).ok()
+    // Counterexamples: no decay and half the rate are refused at the FP32 bound, as on the device.
+    assert !measure("no decay",moved,update_from_moments(mid,o2.first,o2.second,o2.step,0.002,0.0),lim).ok()
+    assert !measure("half rate",moved,update_from_moments(mid,o2.first,o2.second,o2.step,0.001,0.05),lim).ok()
+    assert !measure("stale moments",moved,update_from_moments(mid,o1.first,o1.second,o1.step,0.002,0.05),lim).ok()
+}

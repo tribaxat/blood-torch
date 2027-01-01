@@ -79,11 +79,40 @@ fn MemoryPlan.recomputing(m: MemoryPlan, g: GPT, tiled: bool) -> MemoryPlan {
         attention: if tiled { m.attention } else { m.attention-2*(l-1)*scores }, ..m }
 }
 
+// The CUDA plan of one training job: the default plan, then in-place accumulation and recompute when they are on.
+// The worker and the graph builder's assertion both build on the pieces below, so there is one estimator.
+fn training_plan(g: GPT, rows: u64, context: u64, workers: u64, teacher: bool, accumulating: bool, recompute: bool) -> MemoryPlan fails { std.Malformed } {
+    let m = memory_plan(g,rows,context,workers,teacher)?
+    let planned = if accumulating { m.accumulating() } else { m }
+    if recompute { planned.recomputing(g,tiled_attention(context)) } else { planned }
+}
+
 fn MemoryPlan.workspace(m: MemoryPlan) -> u64 {
     m.parameters+m.gradient+m.optimizer+m.activations+m.attention+m.logits+m.scratch
 }
 
 fn MemoryPlan.device_bytes(m: MemoryPlan) -> u64 { m.workspace()+m.teacher }
+
+// The driver check leaves this much free for cuBLAS, the module and the graph (`prepare` in gpu/plan.blood).
+const DEVICE_HEADROOM: u64 = 268435456
+
+// Bytes by which `need` plus the headroom exceeds `available`, or 0 when it fits.
+fn device_shortfall(need: u64, available: u64) -> u64 {
+    let total = need+DEVICE_HEADROOM
+    if total > available { total-available } else { 0 }
+}
+
+// The opening budget: the caller's budget, lowered to the free device memory less the headroom.
+fn open_device_budget(requested: u64, free: u64) -> u64 {
+    std.num.min(requested,free-std.num.min(free,DEVICE_HEADROOM))
+}
+
+// Empty when the device workspace and the teacher fit in `available` bytes of free device memory, else the shortfall.
+fn MemoryPlan.device_error(m: MemoryPlan, available: u64) -> str {
+    let short = device_shortfall(m.device_bytes(),available)
+    if short == 0 { return "" }
+    "the plan needs ${m.device_bytes()} device bytes and ${DEVICE_HEADROOM} bytes of headroom but the device has ${available}: short by ${short} bytes"
+}
 
 fn MemoryPlan.host_bytes(m: MemoryPlan, cuda: bool) -> u64 {
     if cuda { m.parameters+m.optimizer+m.host_teacher+m.host_staging } else { m.cpu_peak }

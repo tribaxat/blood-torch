@@ -32,7 +32,7 @@ pwsh -NoProfile -File gpu/run.ps1 train small 1000 stories.bt 42
 .\bloodtorch.exe score stories.bt
 ```
 
-The CPU scorer reads either backend's checkpoint. CUDA reductions can round differently across runs. See [precision](docs/precision.md) and [memory planning](docs/memory.md). The CUDA worker also accepts `"recompute":true`, which keeps only each layer input and replays the layer before its backward, so a 24-layer 512-wide model plans 14 times fewer activation bytes. See [recompute](docs/memory.md#recompute). Models above 150M parameters are still refused, so the 24 × 2048 case of [#131](https://github.com/tribaxat/blood-torch/issues/131) waits for the planner limit of [#133](https://github.com/tribaxat/blood-torch/issues/133). A single 20 GiB device workspace loads, is captured and replays on the RTX 3090, but no model that large trains yet ([record](benchmarks/large-workspace/README.md)).
+The CPU scorer reads either backend's checkpoint. CUDA reductions can round differently across runs. See [precision](docs/precision.md) and [memory planning](docs/memory.md). The CUDA worker also accepts `"recompute":true`, which keeps only each layer input and replays the layer before its backward, so a 24-layer 512-wide model plans 14 times fewer activation bytes. See [recompute](docs/memory.md#recompute). The model ceiling is 1,400,000,000 parameters ([#133](https://github.com/tribaxat/blood-torch/issues/133), see [model ceiling](docs/memory.md#model-ceiling)). The 24 × 2048 case of [#131](https://github.com/tribaxat/blood-torch/issues/131) plans but was not trained. A single 20 GiB device workspace loads, is captured and replays on the RTX 3090, but no model that large trains yet ([record](benchmarks/large-workspace/README.md)).
 
 </details>
 
@@ -55,6 +55,7 @@ A [Vulkan backend](docs/vulkan.md) is in progress. So far it has the matrix prod
 | Use BloodTorch in a Blood package | [Install with the Scheduler grant](docs/library.md#install-from-github) · [One update](examples/one-step/main.blood) |
 | Build a model from layers | [Classifier](docs/classifier.md) · [GPT](docs/composable-gpt.md) · [Frozen GPT-2 for adapters](docs/gpt2-tape.md) · [LoRA adapters on it](docs/lora.md) · [BTP2 base of several GB](docs/btp2.md) · [Custom layer](docs/extending.md) |
 | Choose a backend or model size | [Supported operations](docs/compatibility.md) · [CUDA tensors](docs/cuda-tensors.md) · [Backend contract and device choice](docs/backend.md) · [Conformance suite](docs/conformance.md) · [Model shapes](docs/configuration.md#model-shapes) |
+| Write an importer or runtime for Qwen3-4B | [Descriptor and tiny reference](docs/qwen3.md) (architecture and test target only, no Qwen3 model loads or runs yet) |
 | Pair pictures with text for a host that trains on both | [Paired inputs](docs/paired-inputs.md) (input type and fixture only, no model reads it yet) |
 | Turn an image into patch embeddings | [Patch embedding](docs/patch-embedding.md) (CPU layer with gradients, no model reads it yet) |
 

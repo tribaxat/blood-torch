@@ -58,11 +58,41 @@ fn measure_scalar(name: str, got: f64, want: f64, tol: Tolerance) -> Measure {
     Measure { name: name.clone(), tol, count: 1, worst_abs: d, scale: if finite { cf_abs(want) } else { 0.0 }, worst_at: 0, nonfinite: if finite { 0 } else { 1 }, same_length: true }
 }
 
+// The same comparison on the elements where keep is true. The others are not compared, so the caller says why
+// (for an AdamW step: the sign of the moment agrees, see agree_signs) and reports how many it left out.
+fn measure_where(name: str, got: [f32], want: [f32], tol: Tolerance, keep: [bool]) -> Measure {
+    let a = Vec.new<f32>()
+    let b = Vec.new<f32>()
+    let n = std.num.min(std.num.min(got.len(),want.len()),keep.len())
+    for i in 0..n { if keep[i] { a.push(got[i]); b.push(want[i]) } }
+    let m = measure(name,a,b,tol)
+    Measure { same_length: got.len() == want.len() && want.len() == keep.len(), ..m }
+}
+
+// True where two vectors have the same sign (zero only with zero). A first AdamW step moves each weight by rate times
+// the sign of its gradient, so an element whose sign differs between backends is an element a rounding error decided.
+fn agree_signs(a: [f32], b: [f32]) -> Vec<bool> {
+    let out = Vec.new<bool>()
+    for i in 0..std.num.min(a.len(),b.len()) {
+        out.push((a[i] > 0.0 && b[i] > 0.0) || (a[i] < 0.0 && b[i] < 0.0) || (a[i] == 0.0 && b[i] == 0.0))
+    }
+    out
+}
+
+fn count_true(x: [bool]) -> u64 {
+    let n: u64 = 0
+    for v in x { if v { n = n+1 } }
+    n
+}
+
 // Bounds pinned before the first comparison on hardware, by the error each stage can add in FP32.
 // Each is reported separately. See docs/conformance.md for the reasoning and the measured values.
+// first and second are the AdamW moments. update is the FP32 bound of the update (the floor of the mixed one: see update_bound).
+// For BF16 and FP16 see Limits.for_dtype. The mixed update has no single tolerance: update_bound gives one limit per element.
 struct Limits {
-    loss: Tolerance, norm: Tolerance, clip: Tolerance, gradient: Tolerance, second: Tolerance,
-    weights: Tolerance, update: Tolerance, logits: Tolerance, replay_loss: Tolerance, repeat: Tolerance
+    loss: Tolerance, norm: Tolerance, clip: Tolerance, gradient: Tolerance, first: Tolerance, second: Tolerance,
+    weights: Tolerance, update: Tolerance, logits: Tolerance, replay_loss: Tolerance, repeat: Tolerance,
+    mixed: bool
 }
 
 fn Limits.pinned() -> Limits {
@@ -71,13 +101,165 @@ fn Limits.pinned() -> Limits {
         norm: Tolerance { abs: 0.0, rel: 0.001 },
         clip: Tolerance { abs: 0.0, rel: 0.001 },
         gradient: Tolerance { abs: 0.0, rel: 0.001 },
+        first: Tolerance { abs: 0.0, rel: 0.001 },
         second: Tolerance { abs: 0.0, rel: 0.002 },
         weights: Tolerance { abs: 0.0, rel: 0.001 },
         update: Tolerance { abs: 0.0, rel: 0.01 },
         logits: Tolerance { abs: 0.0, rel: 0.0001 },
         replay_loss: Tolerance { abs: 0.0, rel: 0.0001 },
-        repeat: Tolerance { abs: 0.0, rel: 0.000001 }
+        repeat: Tolerance { abs: 0.0, rel: 0.000001 },
+        mixed: false
     }
+}
+
+// Unit roundoff of rounding to nearest: 2^-8 for BF16 (8 significant bits) and 2^-11 for FP16 (11 significant bits).
+fn unit_roundoff(dtype: str) -> f64 {
+    if dtype == "bf16" { 0.00390625 } else if dtype == "fp16" { 0.00048828125 } else { 0.0 }
+}
+
+priv fn cf_wider(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+// Bounds for a model of `layers` blocks trained with mixed products at AdamW rate `rate`, derived in docs/conformance.md
+// (section "Limits for BF16 and FP16") before the first mixed comparison. "fp32" is Limits.pinned().
+//   eps = 2 u            two operands are rounded in each product
+//   e_fwd = 4 L eps      four mixed products on every forward path (qkv, out, up, down)
+//   e_grad = (8 L + 1) eps   the four forward and four backward products of a layer and the weight product itself
+// The inference graph (decoder and scorer) has no mixed product and keeps the FP32 bounds. A first AdamW step moves a
+// weight by rate * sign(g), so a sign flip of a near-zero gradient moves it by 2 rate: that is the absolute part of weights.
+fn Limits.for_dtype(dtype: str, layers: u64, rate: f64) -> Limits fails { std.Malformed } {
+    if dtype == "fp32" { return Limits.pinned() }
+    if !(dtype == "bf16" || dtype == "fp16") || layers == 0 || !(rate > 0.0) { fail std.Malformed { at: layers } }
+    let base = Limits.pinned()
+    let eps = 2.0*unit_roundoff(dtype)
+    let e_fwd = 4.0*layers.to_f64()*eps
+    let e_grad = (8.0*layers.to_f64()+1.0)*eps
+    let loss = Tolerance { abs: 0.0, rel: cf_wider(base.loss.rel,0.4*e_fwd) }
+    Limits {
+        loss,
+        norm: Tolerance { abs: 0.0, rel: cf_wider(base.norm.rel,e_grad) },
+        clip: Tolerance { abs: 0.0, rel: cf_wider(base.clip.rel,e_grad) },
+        gradient: Tolerance { abs: 0.0, rel: cf_wider(base.gradient.rel,e_grad) },
+        first: Tolerance { abs: 0.0, rel: cf_wider(base.first.rel,2.0*e_grad) },
+        second: Tolerance { abs: 0.0, rel: cf_wider(base.second.rel,4.0*e_grad) },
+        weights: Tolerance { abs: 2.0*rate, rel: base.weights.rel },
+        update: base.update,
+        logits: base.logits,
+        replay_loss: loss,
+        repeat: base.repeat,
+        mixed: true
+    }
+}
+
+priv fn cf_narrower(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+
+priv fn cf_pow(base: f64, n: u64) -> f64 {
+    let r: f64 = 1.0
+    for _ in 0..n { r = r*base }
+    r
+}
+
+// One comparison with a limit of its own for each element (the update of a mixed run, docs/conformance.md section
+// "Second derivation"). The reported element is the one that exceeds its limit most, or is closest to it when none
+// does, so the line is a pass exactly when every element is inside its own limit. Nothing is left out: a length
+// mismatch, a non-finite value or an unusable limit fails whatever the others are.
+fn measure_each(name: str, got: [f32], want: [f32], limit: [f64]) -> Measure {
+    let first = true
+    let excess: f64 = 0.0
+    let worst: f64 = 0.0
+    let bound: f64 = 0.0
+    let scale: f64 = 0.0
+    let at: u64 = 0
+    let bad: u64 = 0
+    let n = std.num.min(std.num.min(got.len(),want.len()),limit.len())
+    for i in 0..n {
+        let a = got[i]
+        let b = want[i]
+        if !std.f32.is_finite(a) || !std.f32.is_finite(b) || !(limit[i] >= 0.0) || !(limit[i] < 1.0e300) { bad = bad+1; continue }
+        let d = cf_abs(a.to_f64()-b.to_f64())
+        let s = cf_abs(b.to_f64())
+        if s > scale { scale = s }
+        if first || d-limit[i] > excess { first = false; excess = d-limit[i]; worst = d; bound = limit[i]; at = i }
+    }
+    Measure { name: name.clone(), tol: Tolerance { abs: bound, rel: 0.0 }, count: n, worst_abs: worst, scale, worst_at: at, nonfinite: bad,
+        same_length: got.len() == want.len() && want.len() == limit.len() }
+}
+
+// The step of AdamW.apply (betas 0.9 and 0.95, epsilon 1e-8) for the moments after step `step`, in f64.
+fn adamw_direction(m: f64, v: f64, step: u64) -> f64 {
+    let mcor = 1.0-cf_pow(0.9,step)
+    let vcor = 1.0-cf_pow(0.95,step)
+    (m/mcor)/(std.f64.sqrt(v/vcor)+0.00000001)
+}
+
+// The largest |direction| that step `step` of a state that began at zero can give, for any gradient sequence. The
+// moments are m = sum(w_k g_k) and v = sum(u_k g_k^2) with w = 0.1 * 0.9^j and u = 0.05 * 0.95^j, and the
+// Cauchy-Schwarz inequality gives |m| <= sqrt(sum(w^2 / u)) * sqrt(v). Epsilon only makes the step smaller.
+fn adamw_direction_limit(step: u64) -> f64 {
+    let sum: f64 = 0.0
+    for j in 0..step {
+        let w = 0.1*cf_pow(0.9,j)
+        let u = 0.05*cf_pow(0.95,j)
+        sum = sum+w*w/u
+    }
+    std.f64.sqrt(sum)*std.f64.sqrt(1.0-cf_pow(0.95,step))/(1.0-cf_pow(0.9,step))
+}
+
+// The largest change of the clipped gradient x = clip * g that the pinned first-moment limit allows: the first
+// moment after a step is 0.9 m + 0.1 x, so an error of the moment is a tenth of an error of x. The limit is relative
+// to the largest value of the reference moment after the step.
+fn update_dx(lim: Limits, first_after: [f32]) -> f64 { 10.0*(lim.first.abs+lim.first.rel*max_abs(first_after)) }
+
+// The largest absolute value, the scale that a relative tolerance refers to.
+fn max_abs(x: [f32]) -> f64 {
+    let top: f64 = 0.0
+    for v in x { if cf_abs(v.to_f64()) > top { top = cf_abs(v.to_f64()) } }
+    top
+}
+
+// Limit on the change of a weight by one mixed update, element by element. The reference of a mixed run starts from the
+// device's moments (m0 and v0) and takes the clipped gradient x. The device takes some y with |y - x| <= dx (update_dx).
+// Its moments are 0.9 m0 + 0.1 y and 0.95 v0 + 0.05 y^2, so its step is d(y) = (a + b y) / (S + eps) with
+// S = sqrt(c + e y^2), a = 0.9 m0 / mcor, b = 0.1 / mcor, c = 0.95 v0 / vcor and e = 0.05 / vcor. The derivative is
+// (b c + b eps S - a e y) / (S (S + eps)^2), at most b c / (S (S+eps)^2) + (b eps + |a| sqrt(e)) / (S+eps)^2 in size,
+// and S is at least its value at the y of the interval closest to zero. So |d(y) - d(x)| is at most that times dx,
+// and at most twice adamw_direction_limit. The limit of the element is `floor` (the FP32 error of the update stage)
+// plus rate times the smaller of the two.
+fn update_bound(first0: [f32], second0: [f32], grad: [f32], clip: f32, step: u64, rate: f64, dx: f64, floor: f64) -> Vec<f64> {
+    let mcor = 1.0-cf_pow(0.9,step)
+    let vcor = 1.0-cf_pow(0.95,step)
+    let b = 0.1/mcor
+    let e = 0.05/vcor
+    let eps = 0.00000001
+    let cap = 2.0*adamw_direction_limit(step)
+    let out = Vec.new<f64>()
+    let n = std.num.min(std.num.min(first0.len(),second0.len()),grad.len())
+    for i in 0..n {
+        let y = grad[i].to_f64()*clip.to_f64()
+        let lo = y-dx
+        let hi = y+dx
+        let near = if lo <= 0.0 && hi >= 0.0 { 0.0 } else { cf_narrower(cf_abs(lo),cf_abs(hi)) }
+        let a = 0.9*first0[i].to_f64()/mcor
+        let c = 0.95*second0[i].to_f64()/vcor
+        let s = std.f64.sqrt(c+e*near*near)
+        let den = (s+eps)*(s+eps)
+        let lip = (b*eps+cf_abs(a)*std.f64.sqrt(e))/den+(if c > 0.0 { b*c/(s*den) } else { 0.0 })
+        out.push(floor+rate*cf_narrower(lip*dx,cap))
+    }
+    out
+}
+
+// The update (weights after minus weights before) that AdamW.apply makes from the given moments, computed as it does.
+// The device takes this stage in FP32 from its own moments, so it is compared with this at the FP32 bound whatever the moments are.
+fn update_from_moments(w: [f32], first: [f32], second: [f32], step: u64, rate: f32, decay: f32) -> Vec<f32> {
+    let mcor: f32 = 1.0-std.f32.pow(0.9,step.to_f32())
+    let vcor: f32 = 1.0-std.f32.pow(0.95,step.to_f32())
+    let out = Vec.new<f32>()
+    for i in 0..std.num.min(std.num.min(w.len(),first.len()),second.len()) {
+        let delta = (first[i]/mcor)/(std.f32.sqrt(second[i]/vcor)+0.00000001)
+        let after = w[i]*(1.0-rate*decay)-rate*delta
+        out.push(after-w[i])
+    }
+    out
 }
 
 // The pinned fixture: four rows of 128 positions on a one-layer model of width 32. Token ids run 1 to 250,

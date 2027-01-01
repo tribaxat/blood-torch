@@ -4,7 +4,7 @@
 # -Gpu: also builds verify/conformance-cuda.blood.txt against the staged library and runs it on the local
 # GPU. The fixture compares the CUDA trainer with the CPU reference quantity by quantity and prints one
 # measure line for each, with its tolerance. Run the -Gpu part alone, with the gpu lock held.
-# Results of the -Gpu part go to a new folder in runs/. Measures no time.
+# Results of the -Gpu part go to a new folder in runs/. Measures no time. The fixture runs FP32, BF16 and FP16.
 param(
     [switch]$Gpu,
     [string]$Cuda = $(if ($env:BLOODTORCH_CUDA) { $env:BLOODTORCH_CUDA } else { "$PSScriptRoot\..\.tools\cu13" })
@@ -12,9 +12,16 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
-$expectedTests = 12
+$expectedTests = 20
+# Lines without a dtype are FP32 and also hold the refusals, views and cleanup. A BF16 or FP16 line has the dtype after the
+# word measure or case (lower case: a case of the FP32 part can start with FP16 or BF16 in capitals). BF16 and FP16 run the 63
+# measures of FP32 and 6 more (the update from the device's own moments, one per update) and every control is always run, so the
+# counts are fixed by the code: 69 measures, and 57 cases for BF16 (one control more than FP16) and 51 for FP16 (docs/conformance.md,
+# "Second derivation"). The counts of the first derivation were 63 measures and 55 and 51 cases, see benchmarks/conformance-55.
 $expectedMeasures = 63
 $expectedCases = 50
+$mixedMeasures = 69
+$mixedCases = @{ bf16 = 57; fp16 = 51 }
 . "$root/scripts/windows.ps1"
 $old = $env:Path,$env:LIB,$env:BLOOD_CC,$env:BLOOD_NO_VERDICT_CACHE
 try {
@@ -77,11 +84,29 @@ try {
     } | ConvertTo-Json | Set-Content "$dir/results.json"
     $measures = @($lines | Where-Object { "$_" -match '^measure ' })
     $cases = @($lines | Where-Object { "$_" -match '^case ' })
+    $perDtype = [ordered]@{}
+    foreach ($d in 'bf16','fp16') {
+        $perDtype[$d] = [ordered]@{
+            measures = @($measures | Where-Object { "$_" -cmatch "^measure $d " }).Count
+            cases = @($cases | Where-Object { "$_" -cmatch "^case $d " }).Count
+            failed = @($measures + $cases | Where-Object { "$_" -cmatch "^(measure|case) $d " -and "$_" -notmatch ' pass$' }).Count
+        }
+    }
+    $perDtype['fp32'] = [ordered]@{
+        measures = @($measures | Where-Object { "$_" -cnotmatch '^measure (bf16|fp16) ' }).Count
+        cases = @($cases | Where-Object { "$_" -cnotmatch '^case (bf16|fp16) ' }).Count
+        failed = @($measures + $cases | Where-Object { "$_" -cnotmatch '^(measure|case) (bf16|fp16) ' -and "$_" -notmatch ' pass$' }).Count
+    }
+    $perDtype | ConvertTo-Json -Depth 3 | Set-Content "$dir/per_dtype.json"
+    foreach ($d in $perDtype.Keys) { Write-Host "  $d measures=$($perDtype[$d].measures) cases=$($perDtype[$d].cases) failed=$($perDtype[$d].failed)" }
     $failed = @($measures + $cases | Where-Object { "$_" -notmatch ' pass$' })
     $failed | ForEach-Object { Write-Host $_ }
     $summary = @($lines -match '^summary ')
     Write-Host "cuda conformance measures=$($measures.Count) cases=$($cases.Count) failed=$($failed.Count)"
-    if ($code -ne 0 -or $failed.Count -or $expectedMeasures -ne $measures.Count -or $expectedCases -ne $cases.Count -or $summary.Count -ne 1 -or
+    $countsOk = $perDtype['fp32'].measures -eq $expectedMeasures -and $perDtype['fp32'].cases -eq $expectedCases -and
+        $perDtype['bf16'].measures -eq $mixedMeasures -and $perDtype['fp16'].measures -eq $mixedMeasures -and
+        $perDtype['bf16'].cases -eq $mixedCases['bf16'] -and $perDtype['fp16'].cases -eq $mixedCases['fp16']
+    if ($code -ne 0 -or $failed.Count -or !$countsOk -or $summary.Count -ne 1 -or
         $summary[0] -ne "summary measures=$($measures.Count) cases=$($cases.Count) failed=0") {
         throw "CUDA conformance check failed (exit $code)"
     }
