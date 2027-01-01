@@ -14,11 +14,13 @@ $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
 $expectedTests = 16
 # Lines without a dtype are FP32 and also hold the refusals, views and cleanup. A BF16 or FP16 line has the dtype after the
-# word measure or case. Measures are the same set for each dtype. Cases of BF16 and FP16 depend on which controls the
-# derived bound can resolve (docs/conformance.md), so their counts are recorded in the hardware record, not fixed here.
+# word measure or case (lower case: a case of the FP32 part can start with FP16 or BF16 in capitals). Measures are the same
+# set for each dtype. The cases of BF16 and FP16 depend on which controls the derived bound can resolve on the CPU reference
+# (docs/conformance.md) and were fixed after the first complete hardware run, see benchmarks/conformance-55.
 $expectedMeasures = 63
 $expectedCases = 50
 $mixedMeasures = 63
+$mixedCases = @{ bf16 = 55; fp16 = 51 }
 . "$root/scripts/windows.ps1"
 $old = $env:Path,$env:LIB,$env:BLOOD_CC,$env:BLOOD_NO_VERDICT_CACHE
 try {
@@ -84,15 +86,15 @@ try {
     $perDtype = [ordered]@{}
     foreach ($d in 'bf16','fp16') {
         $perDtype[$d] = [ordered]@{
-            measures = @($measures | Where-Object { "$_" -match "^measure $d " }).Count
-            cases = @($cases | Where-Object { "$_" -match "^case $d " }).Count
-            failed = @($measures + $cases | Where-Object { "$_" -match "^(measure|case) $d " -and "$_" -notmatch ' pass$' }).Count
+            measures = @($measures | Where-Object { "$_" -cmatch "^measure $d " }).Count
+            cases = @($cases | Where-Object { "$_" -cmatch "^case $d " }).Count
+            failed = @($measures + $cases | Where-Object { "$_" -cmatch "^(measure|case) $d " -and "$_" -notmatch ' pass$' }).Count
         }
     }
     $perDtype['fp32'] = [ordered]@{
-        measures = @($measures | Where-Object { "$_" -notmatch '^measure (bf16|fp16) ' }).Count
-        cases = @($cases | Where-Object { "$_" -notmatch '^case (bf16|fp16) ' }).Count
-        failed = @($measures + $cases | Where-Object { "$_" -notmatch '^(measure|case) (bf16|fp16) ' -and "$_" -notmatch ' pass$' }).Count
+        measures = @($measures | Where-Object { "$_" -cnotmatch '^measure (bf16|fp16) ' }).Count
+        cases = @($cases | Where-Object { "$_" -cnotmatch '^case (bf16|fp16) ' }).Count
+        failed = @($measures + $cases | Where-Object { "$_" -cnotmatch '^(measure|case) (bf16|fp16) ' -and "$_" -notmatch ' pass$' }).Count
     }
     $perDtype | ConvertTo-Json -Depth 3 | Set-Content "$dir/per_dtype.json"
     foreach ($d in $perDtype.Keys) { Write-Host "  $d measures=$($perDtype[$d].measures) cases=$($perDtype[$d].cases) failed=$($perDtype[$d].failed)" }
@@ -101,7 +103,8 @@ try {
     $summary = @($lines -match '^summary ')
     Write-Host "cuda conformance measures=$($measures.Count) cases=$($cases.Count) failed=$($failed.Count)"
     $countsOk = $perDtype['fp32'].measures -eq $expectedMeasures -and $perDtype['fp32'].cases -eq $expectedCases -and
-        $perDtype['bf16'].measures -eq $mixedMeasures -and $perDtype['fp16'].measures -eq $mixedMeasures
+        $perDtype['bf16'].measures -eq $mixedMeasures -and $perDtype['fp16'].measures -eq $mixedMeasures -and
+        $perDtype['bf16'].cases -eq $mixedCases['bf16'] -and $perDtype['fp16'].cases -eq $mixedCases['fp16']
     if ($code -ne 0 -or $failed.Count -or !$countsOk -or $summary.Count -ne 1 -or
         $summary[0] -ne "summary measures=$($measures.Count) cases=$($cases.Count) failed=0") {
         throw "CUDA conformance check failed (exit $code)"
