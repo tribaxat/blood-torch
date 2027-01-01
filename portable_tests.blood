@@ -226,6 +226,34 @@ test "portable load refuses memory, merged, resized, rebatched and damaged files
     assert pt_seed_refusal(file,2147483646) is .None
 }
 
+test "portable headers leave 16 rows implicit and load accepts an explicit count of 16 only" {
+    let s = portable_state(PORTABLE_SEED)?
+    // A converter derives the rows from the context when bit 2 of the flags is clear.
+    assert default_rows(PORTABLE_CONTEXT) == PORTABLE_ROWS && PORTABLE_ROWS == 16
+    for resume in [false,true] {
+        let file = portable_file(s,resume)?
+        assert file[12] == 0
+        let info = s.snapshot(resume,PORTABLE_CONTEXT,PORTABLE_WORKERS,true)
+        info.rows = PORTABLE_ROWS
+        let explicit = snapshot_bytes(s,info)
+        // Bit 2 adds the count at byte 48 and moves the weights to byte 52.
+        assert explicit[12] == 4 && explicit[48] == 16 && explicit.len() == file.len()+4
+        assert explicit[52..explicit.len()].to_vec() == file[48..file.len()].to_vec()
+        let loaded = portable_load(explicit,resume,7)?
+        assert portable_file(loaded,resume)? == file
+        // Counterexamples: other valid counts load elsewhere, but not as the preset.
+        for rows in [8u64,32] {
+            info.rows = rows
+            let other = snapshot_bytes(s,info)
+            let _ = restore_training(other,1,resume)?
+            assert pt_load_refusal(other,resume) == .Some(PortableError.Batch)
+        }
+        // The header reader itself refuses an explicit count of zero.
+        explicit[48] = 0
+        assert pt_load_refusal(explicit,resume) == .Some(PortableError.Format)
+    }
+}
+
 test "portable refusals follow the documented order and a load reports non-finite values as Format" {
     let s = portable_state(PORTABLE_SEED)?
     let file = portable_file(s,false)?

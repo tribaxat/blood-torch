@@ -8,6 +8,7 @@ const PORTABLE_VERSION: u64 = 1
 const PORTABLE_LAYERS: u64 = 2
 const PORTABLE_WIDTH: u64 = 64
 const PORTABLE_CONTEXT: u64 = 128
+// Not written to the file. Readers derive it as 2048/context (default_rows).
 const PORTABLE_ROWS: u64 = 16
 // Gradient groups recorded in the file. Resume reproduces bits only with the same count.
 const PORTABLE_WORKERS: u64 = 8

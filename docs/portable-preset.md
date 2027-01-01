@@ -18,7 +18,7 @@ and the trace check all run natively, without Python or PyTorch.
 | Positions | Rotary on adjacent channel pairs of Q and K, base 10,000. There is no learned position table |
 | Normalization | Pre-layer norm, epsilon 1e-5, a final norm and an output projection tied to the embedding |
 | Parameters | 116,544 |
-| Training window | Context 128, 16 rows and 8 gradient groups, recorded in the file header |
+| Training window | Context 128 and 8 gradient groups, both recorded in the file header, and 16 rows, which the header leaves [implicit](#files) |
 | Default seed | 42 (`PORTABLE_SEED`) |
 
 `portable_model()` returns this `GPT`. `portable_state(seed)` starts a run. The
@@ -44,13 +44,20 @@ with context 128 and 8 groups:
 | `portable_file(s, false)` | BT03, inference | The averaged weights when there are any, otherwise the live weights | 466,224 |
 | `portable_file(s, true)` | BTR3, resume | Live weights, optimizer step, batch generator state, both moments and the average if present (flag bit 1) | 1,398,592 without average, 1,864,768 with |
 
+The header holds the context at byte 32 and the group count at byte 36, but no row
+count. `portable_file` leaves flag bit 2 clear, so the header is 48 bytes long and
+the weights start at byte 48. A converter derives the rows from the context:
+2,048 / 128 = 16.
+
 `portable_load(bytes, resume, seed)` accepts only the family it is asked for. A
 BTR3 file given as inference input is refused, and so is a BT03 file given as resume
 input. Legacy BT01, BT02, BTR1 and BTR2 files are refused too, even when they hold the
 same weights. An inference load starts the optimizer again and seeds the batch
-generator with `seed`. A resume load takes the generator state from the file. An
-explicit row count of 16 in the header (bit 2) is accepted. Any other row count
-is refused.
+generator with `seed`. A resume load takes the generator state from the file.
+
+Another writer may set flag bit 2 and store the row count as a u32 at byte 48,
+which moves the weights to byte 52. `portable_load` accepts such a file only with
+a count of 16.
 
 ## Unsupported graphs
 
@@ -120,6 +127,7 @@ loaded state when you need the controls.
 
 - the layout, with bit-equal initialization against `small` and the raw draws, and another seed as a counterexample
 - BT03 and BTR3 next to the BT01 and BTR1 files that the existing writers still produce for this geometry, each refused in the wrong family
+- the implicit row count, an explicit count of 16 that loads to the same file, and explicit counts of 8, 32 and 0 as counterexamples
 - an exact resume after one update on a generated story corpus, with the same next loss and resume bytes
 - the trace of the reloaded inference file, against the file from one update earlier and a damaged logit, version and tolerance
 - averaged files
@@ -133,6 +141,15 @@ After the [session setup](stack.md#commands):
 .tools\bin\blood.exe test -k "reference"
 ```
 
+To recheck existing preset checkpoints against the recorded v0.3.1 hashes, build
+the CPU CLI and worker and run the [snapshot check](snapshots.md#verification):
+
+```powershell
+pwsh -NoProfile -File build.ps1
+pwsh -NoProfile -File runtime/build.ps1
+pwsh -NoProfile -File verify/snapshots.ps1
+```
+
 A record of a run should keep the build revision, the commands with their exit
 codes, the names of the tests that ran, the tolerance (0 for a repeat of one
 build) and any failure. The `reference-check` results from the CPU run at
@@ -143,11 +160,18 @@ build) and any failure. The `reference-check` results from the CPU run at
 | Revision | Command | Exit code | Measured lines |
 | --- | --- | ---: | --- |
 | `de37858` | `pwsh -NoProfile -File build.ps1` | 0 | `ok: built tensor_demo.main -> runs/tensor.exe`; `owner 9.0, alias 9.0, copy 5.0`; `oversized: TensorError.Oversized`; `dtype: TensorError.UnsupportedDType { dtype: DType.F16 }`; `device: TensorError.UnavailableDevice { device: TensorDevice.Cuda { index: 0 } }` |
+| `0fc9942` | `pwsh -NoProfile -File build.ps1` | 0 | The same five lines as at `de37858` |
 
-The build at `de37858` ran the discovered tests and exited 0, but its record
-lists only the example output. It names neither the portable tests nor their
-results. No focused run of the two commands above and no recheck of preset
-checkpoints has been recorded. The resume, reload and trace comparison in the
-generated-corpus test (fixture: story corpus with seed 51037, 16 documents,
-seed 42, tolerance 0), the legacy BT01 and BTR1 recheck and the refusal order
-have no measured result yet. They are not claimed to pass.
+`build.ps1` runs `blood test` on the discovered tests and stops with an error if
+it fails, so exit code 0 means that it reported no failure at these revisions.
+The records keep only the example output. They neither name the portable tests nor
+show whether verdicts came from the cache, so they do not replace a focused run.
+These results are still missing:
+
+| Check | Fixture and tolerance | Recorded result |
+| --- | --- | --- |
+| Exact resume, reload and trace comparison | Story corpus with seed 51037, 16 documents, state seed 42, rate 0.003, tolerance 0 | None |
+| Legacy BT01 and BTR1 files of this geometry | State seed 42, equal bits | None |
+| Refusals and their order | State seed 42 | None |
+| Implicit and explicit row counts | State seed 42, equal bytes | None. The test is newer than `0fc9942` |
+| Existing preset checkpoints, `verify/snapshots.ps1` | The hashes in the script | None for this change |
