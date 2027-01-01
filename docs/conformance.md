@@ -92,7 +92,7 @@ The first complete run of all three dtypes on one RTX 3090 is in [benchmarks/con
 - The update of the weights fails on 5 of 6 BF16 lines and 4 of 6 FP16 lines. The assumption that an element whose sign agrees takes the same step on both sides does not hold (worst difference 65 percent of the delta's scale for BF16, 17 percent for FP16, with no sign difference at all for FP16 on the first step). The cause is not established. The likely one, that the AdamW epsilon of 1e-8 turns the rounding noise of an almost-zero gradient into a full step, is a hypothesis.
 - 20 counterexamples did not refuse: the worst-case bounds are 10 to 100 times wider than the measured error, so the FP16 bound does not refuse a BF16 gradient, the FP32 gradient bound does not refuse an FP16 gradient, and the FP32 weights bound refuses a mixed update only where a sign moved a weight by twice the rate. The counterexamples against a wrong reference all refused.
 
-The owner chose a new derivation of the update after this run. It is the next section, and this record is superseded by the one it describes.
+The owner chose a new derivation of the update after this run. It is the next section, and this record is superseded by [the run of that derivation](#hardware-record-of-the-second-derivation). The first record stays as it was.
 
 ## Second derivation: the update of a mixed run
 
@@ -121,6 +121,10 @@ The comparison is `measure_each(update, device update, reference update, those l
 
 **Counterexamples that a sound bound cannot promise to refuse.** Three controls compare a mixed result with a bound of another format: the FP16 gradient bound against a BF16 gradient, the FP32 gradient bound against a mixed gradient, and the FP32 weights bound against a mixed update. They stay. A worst-case bound `k * eps` refuses another format only if that format's actual error exceeds it, and the actual error of a gradient is a fraction of its worst case whenever rounding errors partly cancel. The BF16 worst case is 8 times the FP16 worst case and the FP16 worst case is about 9 times the FP32 bound, so the first two refuse only if the actual error is at least an eighth, or about a ninth, of its own worst case. The FP32 weights bound (1e-3 of the largest weight, half a rate) refuses a mixed update only if some weight's step is wrong by more than half a rate, which needs a near-zero gradient to take a wrong sign or size. Whether that happens is a property of the data, not of the derivation. The suite runs these controls and prints each as it comes out: a control that does not refuse is a failed case, the run fails, and the record says which. It does not drop the case and does not change the bound of either side to make it pass.
 
+## Hardware record of the second derivation
+
+One run on the same RTX 3090 is in [benchmarks/conformance-55-update](../benchmarks/conformance-55-update/README.md) (revision `d8558b0`, clean checkout, limits pinned in that commit before the run, with `raw.txt`, `results.json` and hashes). **All 201 measures pass** (63 for FP32, 69 each for BF16 and FP16), including the update of the weights for each of the 12 mixed updates, with no element left out, and the new line that compares the device's step with a CPU recomputation from its own moments. **20 of the 158 cases fail**, all of them counterexamples for BF16 and FP16, and they are the same 20 that failed in the first record (the FP16 gradient bound against a BF16 gradient, 6; the FP32 gradient bound against a mixed gradient, 7; the FP32 weights bound against a mixed update, 7). They stay in the suite, none was changed, and the derivation above says why a sound bound cannot promise them. The controls for a reference without row 3, for stale weights, for no weight decay and for half the rate refuse in all 48 comparisons. `verify/conformance.ps1 -Gpu` still exits with an error for BF16 and FP16. The FP32 part is unchanged (63 measures, 50 cases, 0 failed). The record lists what it does not show: how close the loose elements came to their limits (the line reports the element with the largest `difference - limit`), a larger model, another seed and another GPU.
+
 ## Transfers, views and cleanup
 
 `CudaBackend.upload` of a transposed, a sliced and a broadcast view downloads to the same values as the CPU materialization of that view, and a later change of the source is not seen on the device. After all tensors are released `live()` is 0. A trainer with a decoder and a scorer is opened and closed four times, and the free device memory after the fourth cycle may not fall by more than 8 MiB compared with the first (it fell by 0 bytes). That bound is a leak detector for one machine and is sensitive to other GPU users: run it alone.
@@ -146,8 +150,8 @@ Recompute, mixed precision, the accumulation worker and the streamed trainers ha
 ## Check
 
 ```powershell
-pwsh -NoProfile -File verify/conformance.ps1          # the 16 CPU harness tests; each must run and pass
-pwsh -NoProfile -File verify/conformance.ps1 -Gpu     # also the FP32 part (63 measures, 50 cases) and BF16 and FP16 (63 measures each, 55 and 51 cases) on the local GPU, alone
+pwsh -NoProfile -File verify/conformance.ps1          # the 20 CPU harness tests; each must run and pass
+pwsh -NoProfile -File verify/conformance.ps1 -Gpu     # also the FP32 part (63 measures, 50 cases) and BF16 and FP16 (69 measures each, 57 and 51 cases) on the local GPU, alone
 ```
 
 The CPU tests are in [conformance_tests.blood](../conformance_tests.blood) and run in CI through `build.ps1`. The CUDA fixture is [verify/conformance-cuda.blood.txt](../verify/conformance-cuda.blood.txt). With `-Gpu` the script stages the library, builds the fixture, runs it (inference, masks and repeats and training for each of FP32, BF16 and FP16; a line of BF16 or FP16 has its dtype after `measure` or `case`) and writes `raw.txt` and `results.json` (revision, a dirty flag, GPU, driver, compiler, program and harness hashes) into a new folder in `runs/`. Hold the `gpu` lock. The script prints every failed line and fails on a changed count of measures or cases. It measures no time.

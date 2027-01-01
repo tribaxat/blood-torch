@@ -1,5 +1,7 @@
 # Conformance suite on an RTX 3090 for FP32, BF16 and FP16 (#55)
 
+**Superseded by the [second run](../conformance-55-update/README.md)** (second derivation of the update, written after this run). This record stays as it was.
+
 One run of `verify/conformance.ps1 -Gpu` on one GeForce RTX 3090. FP32 passes all 63 measures and 50 cases, as in the earlier FP32 record. **BF16 and FP16 do not pass:** the limits derived before the run ([commit 061e275](https://github.com/tribaxat/blood-torch/commit/061e275e261e3056f87f768bd10d41a322f18fa1), text in [conformance.md](../../docs/conformance.md#limits-for-bf16-and-fp16)) held for every quantity except the update of the weights, and some of the counterexamples did not refuse. They are recorded as failures and no limit was changed after the run. The failures say the derivation is wrong or too loose in two places (below), and a second derivation needs the owner's decision.
 
 ## Run
