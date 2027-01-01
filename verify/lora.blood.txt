@@ -1,0 +1,365 @@
+namespace lora_check
+
+// LoRA adapters over the frozen GPT-2 of gpt2_tape.blood (lora.blood), trained on a generated rule and reloaded in new
+// processes. Run by verify/lora.ps1, which copies this file to app/main.blood next to the library. Arguments:
+// layers width vocab mode directory (GPT-2 small is 12 768 50257). Weights are generated with Gpt2Tape.init_flat, so no model
+// file and no network are used; the files of the run are written below the directory. Modes, one process each:
+//   train   writes base.btp1, trains an adapter on the fixture for 40 steps, saves adapter_20.btl (with optimizer state,
+//           after 20 steps), adapter.btl (adapter-only), merged.btp1 (the merged weights), and checks the hash of the base
+//           after every operation and the predictions after unloading
+//   reload  in a new process: reads base.btp1, adapter.btl and merged.btp1, compares the held-out loss, and refuses another
+//           base, another tokenizer and damaged bytes
+//   resume  in a new process: loads adapter_20.btl with its state and trains the other 20 steps
+// One line each, the first field names the kind:
+//   model,<layers>,<width>,<vocab>,<parameters>,<adapter values>
+//   base,<hash>  hash,<operation>,<hash>  loss,<what>,<value>  unload,<what>,<value>  file,<name>,<bytes>  final,<what>,<hash>
+//   reload,<what>,<value>  refuse,<case>,<error>  resume,<what>,<value>  peak,<rss bytes>
+// The fixture: a rule over 16 symbols (token 100+x), next = (5x+3) mod 16, rows of 8 tokens. The 8 training rows start at the
+// even symbols, the 8 held-out rows at the odd ones: none of them is seen in training, they follow the same rule.
+
+const RANK: u64 = 8
+const STEPS_FIRST: u64 = 20
+const STEPS_SECOND: u64 = 20
+const LEN: u64 = 8
+
+fn rows(first: u64) -> (Vec<u64>,Vec<u64>) {
+    let ids = Vec.new<u64>()
+    let targets = Vec.new<u64>()
+    for r in 0..8 {
+        let x = 2*r+first
+        for _ in 0..LEN {
+            let next = (5*x+3)%16
+            ids.push(100+x)
+            targets.push(100+next)
+            x = next
+        }
+    }
+    (ids,targets)
+}
+
+// An external tokenizer of vocab-257 merges with pair keys that are all different, as an imported vocabulary has.
+fn tokenizer(vocab: u64, changed: bool) -> bloodtorch.Tokenizer fails { std.Malformed } {
+    let pairs = Vec.new<bloodtorch.Merge>()
+    for i in 0..(vocab-257) { pairs.push(bloodtorch.Merge { left: i%255, right: (i/255)%255 }) }
+    if changed { pairs[3] = bloodtorch.Merge { left: 254, right: 254 } }
+    bloodtorch.Tokenizer.from_pairs(pairs,true)?
+}
+
+fn spec(g: bloodtorch.GPT) -> bloodtorch.LoraSpec {
+    bloodtorch.LoraSpec { rank: RANK, alpha: 2.0*RANK.to_f32(), projections: 15, first: 0, last: g.layers }
+}
+
+fn optimizer(ps: bloodtorch.ParamSet) -> bloodtorch.Optimizer fails { bloodtorch.OptimError } {
+    bloodtorch.Optimizer.new(ps,.Adamw,.Constant { rate: 0.01 },0.0,.Some(1.0),0.95)?
+}
+
+fn max_diff(a: [f32], b: [f32]) -> f32 {
+    assert a.len() == b.len()
+    let d: f32 = 0.0
+    for i in 0..a.len() { d = std.f32.max(d,std.f32.abs(a[i]-b[i])) }
+    d
+}
+
+fn logits(m: bloodtorch.Gpt2Tape, spec: bloodtorch.LoraSpec, ps: bloodtorch.ParamSet, ids: [u64]) -> Vec<f32> fails { bloodtorch.TapeError } {
+    let t = bloodtorch.GradTape.new(false)
+    let v = if ps.len() == 0 { m.forward(mut t,ps,ids,LEN)? } else { m.forward_lora(mut t,ps,spec,ids,LEN)? }
+    t.value(ps,v).values().to_vec()
+}
+
+fn same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+fn params_hash(ps: bloodtorch.ParamSet) -> str fails { bloodtorch.ParamBytesError } {
+    bloodtorch.lora_short(bloodtorch.lora_hash_bytes(ps.save()?))
+}
+
+fn out(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+// The base hash is the same as at the beginning: the frozen model did not change in the operation.
+fn check_base(m: bloodtorch.Gpt2Tape, h0: [u8], op: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let h = m.hash()
+    out("hash,$op,${bloodtorch.lora_short(h)},${if same(h,h0) { 1u64 } else { 0u64 }}")?
+}
+
+fn train(g: bloodtorch.GPT, dir: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, bloodtorch.Gpt2TapeError, bloodtorch.LoraError, bloodtorch.OptimError, bloodtorch.TapeError, bloodtorch.ParamBytesError } {
+    let flat = bloodtorch.Gpt2Tape.init_flat(g,7)
+    let tok = tokenizer(g.vocab,false)?
+    std.sys.Fs.write("$dir/base.btp1",bloodtorch.lora_btp1(g,tok,flat)?)?
+    let m = bloodtorch.Gpt2Tape.new(g,flat)?
+    let h0 = m.hash()
+    out("base,${bloodtorch.lora_short(h0)}")?
+    let sp = spec(g)
+    let ps = bloodtorch.lora_init(g,sp,5)?
+    out("model,${g.layers},${g.width},${g.vocab},${g.count()},${ps.element_count()}")?
+    let o = optimizer(ps)?
+    let (ids,targets) = rows(0)
+    let (held_ids,held_targets) = rows(1)
+    let empty = bloodtorch.ParamSet.new()
+    let original = logits(m,sp,empty,held_ids)?
+    let before = bloodtorch.lora_eval(m,sp,ps,held_ids,held_targets,LEN)?
+    out("loss,held_out_before,$before")?
+    out("loss,train_before,${bloodtorch.lora_eval(m,sp,ps,ids,targets,LEN)?}")?
+    check_base(m,h0,"after_init")?
+    for s in 0..STEPS_FIRST+STEPS_SECOND {
+        let loss = bloodtorch.lora_step(m,sp,mut ps,mut o,ids,targets,LEN)?
+        if s%5 == 0 { out("loss,train_step_$s,$loss")? }
+        if s == STEPS_FIRST-1 {
+            let bytes = bloodtorch.lora_checkpoint(m,tok,sp,5,ps,o)?
+            std.sys.Fs.write("$dir/adapter_20.btl",bytes)?
+        }
+    }
+    check_base(m,h0,"after_steps")?
+    let after = bloodtorch.lora_eval(m,sp,ps,held_ids,held_targets,LEN)?
+    out("loss,held_out_after,$after")?
+    out("loss,train_after,${bloodtorch.lora_eval(m,sp,ps,ids,targets,LEN)?}")?
+    check_base(m,h0,"after_eval")?
+    let adapted = logits(m,sp,ps,held_ids)?
+    let adapter = bloodtorch.lora_save(m,tok,sp,5,ps)?
+    std.sys.Fs.write("$dir/adapter.btl",adapter)?
+    check_base(m,h0,"after_save")?
+    let loaded = bloodtorch.lora_load(adapter,m,tok)?
+    check_base(m,h0,"after_load")?
+    out("final,adapter_params,${params_hash(ps)?}")?
+    out("final,loaded_params,${params_hash(loaded.ps)?}")?
+    let merged = bloodtorch.lora_merge(g,flat,sp,ps)?
+    check_base(m,h0,"after_merge")?
+    std.sys.Fs.write("$dir/merged.btp1",bloodtorch.lora_btp1(g,tok,merged)?)?
+    out("file,adapter.btl,${adapter.len()}")?
+    out("file,merged.btp1,${4*merged.len()+28+8*tok.merges.len()}")?
+    // Unloading: the empty set is the frozen base again, with the predictions of the beginning bit for bit; the adapter's differ.
+    out("unload,original_vs_unloaded,${max_diff(original,logits(m,sp,empty,held_ids)?)}")?
+    out("unload,original_vs_adapted,${max_diff(original,adapted)}")?
+    out("peak,${std.perf.peak_rss_bytes() ?? 0}")?
+}
+
+// The float64 reference forward (from verify/gpt2_tape.blood.txt, #141) of the f32 weights `p` and, when `a` and `b` are not empty,
+// of the adapter over them: y = x.W + bias + scale*(x.A).B in every selected projection, all in float64 from the f32 values as stored.
+// `ids` holds rows of `time` tokens. Appends the logits and returns the stream after the last block.
+fn ref_ln(x: [f64], p: [f32], base: u64, w: u64) -> Vec<f64> {
+    let y = Vec.filled<f64>(x.len(),0.0)
+    for r in 0..x.len()/w {
+        let mean: f64 = 0.0
+        for j in 0..w { mean = mean+x[r*w+j] }
+        mean = mean/w.to_f64()
+        let var: f64 = 0.0
+        for j in 0..w { var = var+(x[r*w+j]-mean)*(x[r*w+j]-mean) }
+        let inv = 1.0/std.f64.sqrt(var/w.to_f64()+0.00001)
+        for j in 0..w { y[r*w+j] = (x[r*w+j]-mean)*inv*p[base+j].to_f64()+p[base+w+j].to_f64() }
+    }
+    y
+}
+
+fn ref_dense(x: [f64], p: [f32], d: bloodtorch.Dense, a: [f32], b: [f32], rank: u64, scale: f64) -> Vec<f64> {
+    let n = d.inputs
+    let m = d.outputs
+    let rows = x.len()/n
+    let y = Vec.filled<f64>(rows*m,0.0)
+    let t = Vec.filled<f64>(rank,0.0)
+    for r in 0..rows {
+        for q in 0..(if a.len() > 0 { rank } else { 0 }) { let s: f64 = 0.0; for k in 0..n { s = s+x[r*n+k]*a[k*rank+q].to_f64() }; t[q] = s }
+        for j in 0..m {
+            let s: f64 = if d.bias { p[d.offset+m*n+j].to_f64() } else { 0.0 }
+            for k in 0..n { s = s+x[r*n+k]*p[d.offset+j*n+k].to_f64() }
+            if a.len() > 0 { let u: f64 = 0.0; for q in 0..rank { u = u+t[q]*b[q*m+j].to_f64() }; s = s+scale*u }
+            y[r*m+j] = s
+        }
+    }
+    y
+}
+
+// `scores` gets the largest absolute scaled attention score of every block and `values` the largest absolute value entry of its
+// qkv projection: the quantities of the attention term of the bound in verify/lora.ps1.
+fn ref_forward(g: bloodtorch.GPT, p: [f32], spec: bloodtorch.LoraSpec, ps: bloodtorch.ParamSet, ids: [u64], time: u64, mut logits: Vec<f64>, mut scores: Vec<f64>, mut values: Vec<f64>) -> Vec<f64> {
+    let w = g.width
+    let n = ids.len()
+    let none: [f32] = []
+    let scale = spec.scale().to_f64()
+    let pids = ps.ids()
+    let at: u64 = 0
+    let x = Vec.filled<f64>(n*w,0.0)
+    for r in 0..n { for j in 0..w { x[r*w+j] = p[ids[r]*w+j].to_f64()+p[g.memory_offset()+(r%time)*w+j].to_f64() } }
+    for l in 0..g.layers {
+        let blk = g.block(l)
+        let ds = [blk.qkv,blk.out,blk.up,blk.down]
+        let la = Vec.new<[f32]>()
+        let lb = Vec.new<[f32]>()
+        for q in 0..4 {
+            if ps.len() > 0 && l >= spec.first && l < spec.last && (spec.projections >> q) & 1 == 1 {
+                la.push(ps.value(pids[at]).values())
+                lb.push(ps.value(pids[at+1]).values())
+                at = at+2
+            } else { la.push(none); lb.push(none) }
+        }
+        let qkv = ref_dense(ref_ln(x,p,blk.n1,w),p,ds[0],la[0],lb[0],spec.rank,scale)
+        let vtop: f64 = 0.0
+        for r in 0..n { for j in 0..w { vtop = std.f64.max(vtop,std.f64.abs(qkv[r*3*w+2*w+j])) } }
+        values.push(vtop)
+        let att = Vec.filled<f64>(n*w,0.0)
+        let sc = Vec.filled<f64>(time,0.0)
+        let top: f64 = 0.0
+        for s in 0..n/time { for h in 0..w/64 { for i in 0..time {
+            let row = s*time+i
+            let peak: f64 = -1.0e30
+            for j in 0..(i+1) {
+                let o = s*time+j
+                let dot: f64 = 0.0
+                for c in 0..64 { dot = dot+qkv[row*3*w+h*64+c]*qkv[o*3*w+w+h*64+c] }
+                sc[j] = dot*0.125
+                top = std.f64.max(top,std.f64.abs(sc[j]))
+                if sc[j] > peak { peak = sc[j] }
+            }
+            let sum: f64 = 0.0
+            for j in 0..(i+1) { sc[j] = std.f64.exp(sc[j]-peak); sum = sum+sc[j] }
+            for j in 0..(i+1) { let o = s*time+j; for c in 0..64 { att[row*w+h*64+c] = att[row*w+h*64+c]+sc[j]/sum*qkv[o*3*w+2*w+h*64+c] } }
+        } } }
+        scores.push(top)
+        let o = ref_dense(att,p,ds[1],la[1],lb[1],spec.rank,scale)
+        for i in 0..x.len() { x[i] = x[i]+o[i] }
+        let up = ref_dense(ref_ln(x,p,blk.n2,w),p,ds[2],la[2],lb[2],spec.rank,scale)
+        for i in 0..up.len() {
+            let z = up[i]
+            up[i] = 0.5*z*(1.0+std.f64.tanh(0.7978845608*(z+0.044715*z*z*z)))
+        }
+        let dn = ref_dense(up,p,ds[3],la[3],lb[3],spec.rank,scale)
+        for i in 0..x.len() { x[i] = x[i]+dn[i] }
+    }
+    let last = ref_ln(x,p,g.start(g.layers),w)
+    for r in 0..n { for v in 0..g.vocab {
+        let s: f64 = 0.0
+        for c in 0..w { s = s+last[r*w+c]*p[v*w+c].to_f64() }
+        logits.push(s)
+    } }
+    x
+}
+
+fn max_diff64(a: [f32], b: [f64]) -> f64 {
+    assert a.len() == b.len()
+    let d: f64 = 0.0
+    for i in 0..a.len() { d = std.f64.max(d,std.f64.abs(a[i].to_f64()-b[i])) }
+    d
+}
+
+fn diff64(a: [f64], b: [f64]) -> f64 {
+    let d: f64 = 0.0
+    for i in 0..a.len() { d = std.f64.max(d,std.f64.abs(a[i]-b[i])) }
+    d
+}
+
+fn error_name(e: bloodtorch.LoraError) -> str {
+    match e {
+        .Base => "Base",
+        .Tokenizer => "Tokenizer",
+        .Malformed { at } => "Malformed@$at",
+        .Mismatch => "Mismatch",
+        .Spec => "Spec",
+        _ => "Other",
+    }
+}
+
+fn refusal(bytes: [u8], m: bloodtorch.Gpt2Tape, tok: bloodtorch.Tokenizer, name: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let r: str = try { let _ = bloodtorch.lora_load(bytes,m,tok)?; "loaded" } catch { e => error_name(e) }
+    out("refuse,$name,$r")?
+}
+
+fn reload(dir: str, vocab: u64) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, bloodtorch.Gpt2TapeError, bloodtorch.LoraError, bloodtorch.TapeError } {
+    let base = bloodtorch.frozen_model(std.sys.Fs.read("$dir/base.btp1")?,1)?
+    let m = bloodtorch.Gpt2Tape.new(base.g,base.p)?
+    out("reload,base,${bloodtorch.lora_short(m.hash())}")?
+    let sp = spec(base.g)
+    let tok = base.tok
+    let (held_ids,held_targets) = rows(1)
+    let adapter = std.sys.Fs.read("$dir/adapter.btl")?
+    let file = bloodtorch.lora_load(adapter,m,tok)?
+    out("reload,adapter_loss,${bloodtorch.lora_eval(m,file.spec,file.ps,held_ids,held_targets,LEN)?}")?
+    let merged = bloodtorch.frozen_model(std.sys.Fs.read("$dir/merged.btp1")?,1)?
+    let mm = bloodtorch.Gpt2Tape.new(merged.g,merged.p)?
+    let empty = bloodtorch.ParamSet.new()
+    out("reload,merged_loss,${bloodtorch.lora_eval(mm,sp,empty,held_ids,held_targets,LEN)?}")?
+    out("reload,merged_vs_adapter_logits,${max_diff(logits(mm,sp,empty,held_ids)?,logits(m,file.spec,file.ps,held_ids)?)}")?
+    let top: f32 = 0.0
+    for v in logits(m,file.spec,file.ps,held_ids)? { top = std.f32.max(top,std.f32.abs(v)) }
+    out("reload,adapter_logits_max_abs,$top")?
+    out("reload,base_vs_merged_logits,${max_diff(logits(mm,sp,empty,held_ids)?,logits(m,sp,empty,held_ids)?)}")?
+    // The float64 reference of the adapted forward, and of the merged weights alone: see the derivation in verify/lora.ps1.
+    let want = Vec.new<f64>()
+    let scores = Vec.new<f64>()
+    let values = Vec.new<f64>()
+    let stream = ref_forward(base.g,base.p,file.spec,file.ps,held_ids,LEN,mut want,mut scores,mut values)
+    let w = base.g.width
+    let smax: f64 = 0.0
+    let sigma: f64 = 1.0e30
+    for r in 0..stream.len()/w {
+        let mean: f64 = 0.0
+        for j in 0..w { smax = std.f64.max(smax,std.f64.abs(stream[r*w+j])); mean = mean+stream[r*w+j] }
+        mean = mean/w.to_f64()
+        let var: f64 = 0.0
+        for j in 0..w { var = var+(stream[r*w+j]-mean)*(stream[r*w+j]-mean) }
+        sigma = std.f64.min(sigma,std.f64.sqrt(var/w.to_f64()))
+    }
+    let wn: f64 = 0.0
+    for v in 0..base.g.vocab {
+        let s: f64 = 0.0
+        for c in 0..w { s = s+base.p[v*w+c].to_f64()*base.p[v*w+c].to_f64() }
+        wn = std.f64.max(wn,std.f64.sqrt(s))
+    }
+    let merged_want = Vec.new<f64>()
+    let spare = Vec.new<f64>()
+    let spare_values = Vec.new<f64>()
+    let _ = ref_forward(merged.g,merged.p,sp,empty,held_ids,LEN,mut merged_want,mut spare,mut spare_values)
+    let score_max: f64 = 0.0
+    for s in scores { score_max = std.f64.max(score_max,s) }
+    let value_max: f64 = 0.0
+    for v in values { value_max = std.f64.max(value_max,v) }
+    out("reload,attention_score_max,$score_max")?
+    out("reload,value_max,$value_max")?
+    out("reload,stream_max,$smax")?
+    out("reload,sigma_min,$sigma")?
+    out("reload,wte_norm_max,$wn")?
+    out("reload,adapter_vs_f64,${max_diff64(logits(m,file.spec,file.ps,held_ids)?,want)}")?
+    out("reload,merged_vs_f64,${max_diff64(logits(mm,sp,empty,held_ids)?,want)}")?
+    out("reload,merged_weights_vs_f64,${diff64(merged_want,want)}")?
+    // The refusals, each with a single fault and the unchanged file as the control.
+    refusal(adapter,m,tok,"control")?
+    refusal(adapter,mm,merged.tok,"other_base")?
+    refusal(adapter,m,tokenizer(vocab,true)?,"other_tokenizer")?
+    refusal(adapter[0..adapter.len()-1],m,tok,"truncated")?
+    let flipped = adapter.clone()
+    flipped[adapter.len()/2] = flipped[adapter.len()/2] ^ 1
+    refusal(flipped,m,tok,"flipped_byte")?
+    out("peak,${std.perf.peak_rss_bytes() ?? 0}")?
+}
+
+fn resume(dir: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, bloodtorch.Gpt2TapeError, bloodtorch.LoraError, bloodtorch.OptimError, bloodtorch.TapeError, bloodtorch.ParamBytesError } {
+    let base = bloodtorch.frozen_model(std.sys.Fs.read("$dir/base.btp1")?,1)?
+    let m = bloodtorch.Gpt2Tape.new(base.g,base.p)?
+    let file = bloodtorch.lora_load(std.sys.Fs.read("$dir/adapter_20.btl")?,m,base.tok)?
+    let o = optimizer(file.ps)?
+    file.resume(mut o)?
+    out("resume,steps_restored,${o.steps}")?
+    let (ids,targets) = rows(0)
+    let ps = file.ps
+    for _ in 0..STEPS_SECOND { let _ = bloodtorch.lora_step(m,file.spec,mut ps,mut o,ids,targets,LEN)? }
+    out("resume,steps,${o.steps}")?
+    out("final,resumed_params,${params_hash(ps)?}")?
+    let (held_ids,held_targets) = rows(1)
+    out("resume,held_out,${bloodtorch.lora_eval(m,file.spec,ps,held_ids,held_targets,LEN)?}")?
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, bloodtorch.Gpt2TapeError, bloodtorch.LoraError, bloodtorch.OptimError, bloodtorch.TapeError, bloodtorch.ParamBytesError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 5 { fail std.Malformed { at: args.len() } }
+        let layers = std.num.parse_u64(args[0]) ?? 0
+        let width = std.num.parse_u64(args[1]) ?? 0
+        let vocab = std.num.parse_u64(args[2]) ?? 0
+        let g = bloodtorch.GPT { layers, width, vocab, absolute_head: 64 }
+        if !bloodtorch.Gpt2Tape.config_error(g).is_empty() { fail std.Malformed { at: 0 } }
+        if args[3] == "train" { train(g,args[4])? }
+        else if args[3] == "reload" { reload(args[4],vocab)? }
+        else if args[3] == "resume" { resume(args[4])? }
+        else { fail std.Malformed { at: 3 } }
+    }
+}
