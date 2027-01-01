@@ -36,7 +36,7 @@ For opt-in CUDA BF16 and FP16 training, see [precision, scaling and skipped upda
 
 Use the [memory planner](../docs/memory.md) for budget fields, the read-only `plan` request and recoverable context refusals.
 
-The opening object accepts `"recompute":true` on the CUDA worker. The graph then stores one input per layer and replays the layer forward before its backward, as described under [recompute](../docs/memory.md#recompute). Steps, `plan`, `context` and the other requests are unchanged, the opening reply adds `"recompute"` as its last field and `plan` reports the smaller activations. The CPU worker refuses `recompute:true` at open with `recompute requires the CUDA worker` on standard error and a nonzero exit, and no reply. The default is `false` and the graph is then the one of the previous release. The setting is not stored in a checkpoint, so send it again when resuming.
+The opening object accepts `"recompute":true` on the CUDA worker. The graph then stores one input per layer and replays the layer forward before its backward, as described under [recompute](../docs/memory.md#recompute). Steps, `plan`, `context` and the other requests are unchanged, the opening reply adds `"recompute"` as its last default field and `plan` reports the smaller activations. The CPU worker refuses `recompute:true` at open with `recompute requires the CUDA worker` on standard error and a nonzero exit, and no reply. The default is `false` and the graph is then the one of the previous release. The setting is not stored in a checkpoint, so send it again when resuming.
 
 In v0.4.0, `size` also accepts a [validated shape](../docs/configuration.md#model-shapes) such as `"1x32"`. The opening reply adds `config` with the resolved dimensions, positions, context, vocabulary, memory and parameter count. An omitted size still selects small. For a base file the stored model determines geometry. For custom shapes or more than 8,449 IDs, request `"versioned":true` on save. See [snapshot formats and recovery](../docs/snapshots.md) for file budgets, compatibility and exact CPU continuation.
 
@@ -44,6 +44,7 @@ The opening object requires an array of UTF-8 strings named `docs`. For inferenc
 
 | Command | Effect |
 | --- | --- |
+| `describe` | Return the current [predictor descriptor](#predictor-descriptor) without changing the session |
 | `stream`, `encode` | Return delivered token IDs or encode new documents with the same token table |
 | `step` | Draw a batch or consume explicit start offsets or packed windows. Return step, average loss, per-row losses and predicted byte count |
 | `context` | Rebuild for a different context while retaining weights and moments |
@@ -51,7 +52,7 @@ The opening object requires an array of UTF-8 strings named `docs`. For inferenc
 | `logits` | Return the last position's raw logits for `ids`, using inference weights without the external index or adapter readouts |
 | `generate`, `xray`, `ablated` | Sample, inspect the next-token distribution or score with a selected head muted. `generate` decodes with a [key and value cache](../docs/library.md#cached-cpu-decoding) held for the call unless an index, adapter, translation or auxiliary memory needs the full forward pass. The text is the same either way |
 | `save`, `restore` | Write an unused file, or restore a resumable snapshot with matching shape and tokenization |
-| `index` | Attach a validated external continuation table. The frozen table participates in scoring only |
+| `index` | Attach a validated external continuation table for prediction, including scoring and generation |
 | `adapt`, `load_adapter`, `save_adapter`, `clear_adapter` | Train or manage rank-four, story recall and translation readouts separately from the base |
 | `teacher`, `fit` | Fit a copy using an optional frozen teacher for rehearsal. CUDA uses a second forward-only graph |
 | `projection`, `quiz` | Train and fold a rank-four final attention update, or evaluate exact synthetic completions |
@@ -78,9 +79,36 @@ The opening request is the second exception. When it is refused for any reason, 
 
 ### Opening reply fields
 
-The opening reply keeps its original fields in their original order and appends five more, so a client that ignores unknown fields runs unchanged. `worker_version` is the package version as a string. `protocol` is an integer, 1 here. It rises only when a request changes meaning, never for added reply fields. `limits` holds `max_params`, `max_context` and `max_vocab`, the same constants that the planner and the open path enforce, `snapshot_budget`, the byte limit this session applies to snapshot files (the request's `snapshot_budget_bytes`, capped), and `snapshot_max`, that cap. `device_info` is `{"kind":"cpu"}` on the CPU worker. On the CUDA worker it also holds the device `name` and its `total_bytes` and `free_bytes`, as the driver reports them when the reply is written, after the job is open. If the memory query fails, the byte fields are left out and the worker keeps running. `device` is unchanged. `recompute`, added by the [recompute](../docs/memory.md#recompute) option, is the last field and is `false` unless the CUDA worker opened with it on.
+The default opening reply keeps its original fields in their original order and appends five more, so a client that ignores unknown fields runs unchanged. `worker_version` is the package version as a string. `protocol` is an integer, 1 here. It rises only when a request changes meaning, never for added reply fields. `limits` holds `max_params`, `max_context` and `max_vocab`, the same constants that the planner and the open path enforce, `snapshot_budget`, the byte limit this session applies to snapshot files (the request's `snapshot_budget_bytes`, capped), and `snapshot_max`, that cap. `device_info` is `{"kind":"cpu"}` on the CPU worker. On the CUDA worker it also holds the device `name` and its `total_bytes` and `free_bytes`, as the driver reports them when the reply is written, after the job is open. If the memory query fails, the byte fields are left out and the worker keeps running. `device` is unchanged. `recompute`, added by the [recompute](../docs/memory.md#recompute) option, is the last default field and is `false` unless the CUDA worker opened with it on.
 
 A worker that lacks `worker_version`, `protocol` or `limits` is older. A host detects that by their absence and must not assume any limit then. A request beyond a reported limit is refused as before. The reported limits are not a list of accepted requests: memory budgets and `rows` can still refuse a request within them. Run [worker_handshake.ps1](../verify/worker_handshake.ps1), with `-Gpu` after the CUDA build, to check names, order, source constants and refusals.
+
+### Predictor descriptor
+
+Send `"predictor_version":1` in the opening object to append `predictor` after `recompute`. Omitting it preserves the default reply, including its size for large vocabularies. In either session, send `{"op":"describe"}` to get just `{"predictor":{…}}` with the current values. The request follows the usual `update_pending` rule. It reads no files and leaves the sampler, weights and cache alone.
+
+After the [example session](#example) saves `trained.bt`, open a new worker in the same directory and send these lines. The two `predictor` objects should be identical.
+
+```json
+{"base":"trained.bt","docs":[],"predictor_version":1}
+{"op":"describe","predictor_version":1}
+```
+
+The descriptor has its own version. Worker `protocol` remains 1. Both requests accept only the integer 1 when the field is present. An unsupported version or malformed field fails the open with `open_failed` and a nonzero exit. On `describe` it ends the session with the corresponding malformed input or JSON error. An unknown model format still fails at open. Older workers can ignore the opening option or return `unknown_op` for `describe`. If a descriptor is required, stop on a missing reply or field, an unsupported descriptor or architecture version, or an unfamiliar component kind. Never infer a base predictor from missing metadata.
+
+| Field in `predictor` version 1 | Meaning |
+| --- | --- |
+| `architecture` | `name` is `gpt` for rotary models or `gpt2` for frozen absolute positions. Both use architecture `version` 1. `config` has the same fields as the opening configuration, with the active context, layers, width, heads, head width, MLP width, vocabulary, position scheme, learned memory flag and parameter count. `epsilon` is the normalization epsilon. `tied_weights:true` means the token embeddings also project the output. |
+| `dtype`, `storage` | The session projection precision and FP32 weight storage, as at open. Host inference uses FP32. |
+| `tokenizer` | `kind` is `byte`, native `byte_bpe` or imported `gpt2_bpe` with GPT-2 word boundaries. UTF-8 bytes map directly from `byte_first` 0 through `byte_last` 255. `document_id` and `eos_id` both equal 256. Each zero-based entry i of `merges` has `left` and `right` token IDs and creates ID `merge_first` (257) plus i. The array is empty for bytes. `identity` is the verified BTP2 identity as a decimal string, or `"0"` when the format has none. |
+| `components.average` | True when the worker selects a separate moving average for inference. A model export folds the average into its base weights. A resumable save can retain both vectors. |
+| `components.index` | `loaded` reports attachment. `active` requires positive suffix depth. A loaded index also reports its format `version`, `depth` and stored `crc32`. |
+| `components.adapter`, `components.translation` | Respectively `absent`, `rank4` or `rank4_recall`, and `absent` or `BTA1`. Both readouts can be present together. |
+| `prediction`, `logits` | `prediction` describes `score`, `read` and `generate`. Values are `base`, `indexed`, `adapted` or `indexed_adapted`. The worker applies the active index, translation, then rank-four readout in that order. Raw `logits` always reports `base`. Learned memory belongs to the base in every mode. |
+
+Keep the live descriptor alongside the host's list of required side files. A fresh open has `components.index.loaded` set to false and both readouts `absent`, even if they were active at save time. Attach the required files with `index` and `load_adapter`, then compare `describe` with the saved descriptor at the same context and precision. Allow for a folded average on model export. Stop if a required file is missing or fails to load. The checkpoint contains no side file names. Verify the actual weights and side file contents separately.
+
+A live `restore` retains the job's index and replaces the state, clearing both readouts. Query again after a restore or a context change.
 
 ## Batch geometry
 

@@ -95,8 +95,11 @@ priv fn local_mass(row: [u64], mut votes: [f32]) -> f32 {
     remain
 }
 
+// A validated table with zero suffix depth disables both kinds of votes.
+priv fn index_active(index: [u64]) -> bool { index.len() != 0 && index[2] != 0 }
+
 fn combine_index(index: [u64], ids: [u64], time: u64, mut logits: [f32]) {
-    if index.len() == 0 || index[2] == 0 { return }
+    if !index_active(index) { return }
     let vocab = index[1]
     let mix = index[4].to_f32()/1000.0
     let odds: f32 = 0.0
