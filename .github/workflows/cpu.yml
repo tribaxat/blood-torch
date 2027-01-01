@@ -38,6 +38,8 @@ jobs:
         run: |
           ./runtime/build.ps1
           ./verify/resume.ps1
+      - name: Check the BTP2 frozen base file, its tests and its worker path
+        run: ./verify/btp2.ps1
       - name: Check cached CPU decoding against uncached logits
         run: ./verify/decode_cpu.ps1
       - name: Check the opening reply fields and limits of the CPU worker

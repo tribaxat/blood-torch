@@ -1,0 +1,46 @@
+diff --git a/gpu/main.blood b/gpu/main.blood
+index 82845cc..db702b5 100644
+--- a/gpu/main.blood
++++ b/gpu/main.blood
+@@ -246,6 +246,33 @@ priv fn accumulate_plan(size: str, ptx: str) needs { std.sys.Stdio, std.sys.Fs }
+     }
+ }
+ 
++// Plan only, no device. Writes the PTX and the command list of the default (non-accumulating) graphs
++// of one model size into DIR, for a byte comparison between two revisions (see the bit-identity record).
++priv fn dump_plans(size: str, dir: str) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
++    let g = model(size)?
++    let memory = GPT { vocab: 768, memory: true, ..g }
++    let names = ["train-fp32","train-bf16","train-fp16","train-fp32-tiled","train-fp32-memory","frozen-fp32"]
++    for name in names {
++        let tiled = name == "train-fp32-tiled"
++        let shape = if tiled { g } else if name == "train-fp32-memory" { memory } else { g }
++        let context: u64 = if tiled { 1024 } else if name == "train-fp32-memory" { 256 } else { 128 }
++        let rows: u64 = if tiled { 1 } else { 4 }
++        let precision = Precision { fp16: name == "train-fp16", bf16: name == "train-bf16", scale: if name == "train-fp16" { 128 } else { 1 } }
++        let plan = Plan { precision, targets: rows*context, commands: Vec.new<Command>() }
++        let _ = graph(mut plan,shape,context,name == "frozen-fp32")
++        let listing = "slots=${plan.slots} kernels=${plan.kernels} products=${plan.products}\n"
++        for cmd in plan.commands {
++            match cmd {
++                .Clear { at, n } => listing.push("clear at=$at n=$n\n"),
++                .Product(op) => listing.push("product a=${op.a} b=${op.b} c=${op.c} m=${op.m} n=${op.n} k=${op.k} ta=${op.ta} tb=${op.tb} batch=${op.batch} scale=${op.scale} add=${op.add} strides=${op.stride_a},${op.stride_b},${op.stride_c}\n"),
++                .Launch { id, threads } => listing.push("launch id=$id threads=$threads\n"),
++            }
++        }
++        std.sys.Fs.write("$dir/$size-$name.ptx",std.bytes.of_str(plan.code()))?
++        std.sys.Fs.write("$dir/$size-$name.cmd",std.bytes.of_str(listing))?
++    }
++}
++
+ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+     if args.len() == 1 && args[0] == "check-underflow" {
+         let _ = device_name()?
+@@ -259,6 +286,7 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock }
+     if (args.len() == 2 || args.len() == 3) && args[0] == "accumulate-plan" {
+         return accumulate_plan(args[1],if args.len() == 3 { args[2].clone() } else { "" })?
+     }
++    if args.len() == 3 && args[0] == "dump-plans" { return dump_plans(args[1],args[2])? }
+     if args.len() == 4 && args[0] == "precision" { return precision_trial(args[1],args[2],args[3])? }
+     if args.len() == 4 && args[0] == "check-recompute" { return recompute_trial(args[1],args[2],args[3])? }
+     if args.len() == 3 && args[0] == "workspace" {

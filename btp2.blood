@@ -1,0 +1,198 @@
+namespace bloodtorch
+
+// BTP2: the frozen GPT-2 interchange for bases too large for BTP1 (docs/btp2.md). Little endian.
+// A 56-byte header, the merge pairs, then FP32 values: the tensors of the BTP1 layout in the order of GPT.count, but with
+// `positions` rows of the position table (1 to 1024) in place of its 128 rows. The file is read by path in chunks, so the
+// only large allocation is the parameter buffer. BTP1 is unchanged; its reader refuses BTP2 on the magic.
+// This module works on bytes and holds no file access, so that a package that installs BloodTorch with only the Scheduler
+// grant can check it. The functions that open, read and write files are in runtime/btp2_file.blood, for the worker.
+//   0 "BTP2"  4 layers  8 width  12 head width  16 epsilon (f32)  20 merges  24 positions  28 dtype (1 = F32)
+//   32 tokenizer identity (u64)  40 stored values (u64)  48 file length (u64)
+
+const BTP2_MAGIC_PREFIX: u32 = 0x00505442
+const BTP2_HEADER: u64 = 56
+// Bytes read per call. The loader holds one chunk beyond the parameter buffer.
+const BTP2_CHUNK: u64 = 1048576
+const BTP2_MAX_VALUES: u64 = 2000000000
+const BTP2_MAX_POSITIONS: u64 = 1024
+const BTP2_F32: u32 = 1
+
+@derive(Copy, Eq, Show)
+enum Btp2Error {
+    // Not a BTP file.
+    Format,
+    // BTP followed by another version digit: `found` is the digit (1 is BTP1).
+    Version { found: u32 },
+    // The file is shorter than it must be (`needed`).
+    Truncated { length: u64, needed: u64 },
+    // The file is longer than its header declares, or it declares more than the caller's limit.
+    Oversized { length: u64, limit: u64 },
+    // The declared value count or file length disagrees with the shape.
+    Size { declared: u64, expected: u64 },
+    // A dtype other than F32 (reserved, refused).
+    Dtype { code: u32 },
+    // A shape outside the limits.
+    Shape,
+    // The file names another tokenizer than the caller's.
+    Tokenizer { stored: u64, expected: u64 },
+    // A merge pair that does not build a tokenizer.
+    Merges,
+    // Tokenizer identity 0, in the file or named by the caller: 0 is not an identity.
+    Identity,
+    // A weight that is NaN or infinite, at this value index.
+    Value { at: u64 },
+    // The file could not be opened or read.
+    Io,
+    // The model does not fit the consumer, for example fewer than 128 positions for the worker.
+    Unsupported
+}
+
+fn Btp2Error.message(e: Btp2Error) -> str {
+    match e {
+        .Format => "not a BTP file",
+        .Version { found } => "BTP version ${found} is not BTP2",
+        .Truncated { length, needed } => "file has ${length} bytes, needs ${needed}",
+        .Oversized { length, limit } => "file of ${length} bytes exceeds ${limit}",
+        .Size { declared, expected } => "declared ${declared}, shape needs ${expected}",
+        .Dtype { code } => "dtype ${code} is not F32",
+        .Shape => "shape outside the BTP2 limits",
+        .Tokenizer { stored, expected } => "tokenizer identity ${stored}, expected ${expected}",
+        .Merges => "merge table does not build a tokenizer",
+        .Identity => "tokenizer identity 0 is not allowed",
+        .Value { at } => "non-finite weight at value ${at}",
+        .Io => "file could not be read",
+        .Unsupported => "not supported",
+    }
+}
+
+// g has absolute_head set; its vocab is 257 plus the merges. `positions` rows are stored.
+@derive(Copy)
+struct Btp2Header { g: GPT, positions: u64, identity: u64 }
+
+// Empty when the shape is a BTP2 shape, else the reason. The limits of BTP1 except the parameters and the positions.
+fn btp2_shape_error(g: GPT, positions: u64) -> str {
+    if g.memory || g.absolute_head == 0 || g.absolute_head%8 != 0 { return "head width must be a positive multiple of 8" }
+    if g.layers == 0 || g.layers > 128 { return "layers must be in 1..128" }
+    if g.width == 0 || g.width > 4096 || g.width%g.absolute_head != 0 { return "width must be in 1..4096 and a multiple of the head width" }
+    if !std.f32.is_finite(g.epsilon) || g.epsilon <= 0.0 { return "epsilon must be positive and finite" }
+    if g.vocab < 257 || g.vocab > 65536 { return "vocabulary must be in 257..65536" }
+    if positions == 0 || positions > BTP2_MAX_POSITIONS { return "positions must be in 1..1024" }
+    if g.count() > BTP2_MAX_VALUES { return "model exceeds 2000000000 parameters" }
+    ""
+}
+
+// Values after the merges: the BTP1 layout with `positions` position rows.
+fn Btp2Header.values(h: Btp2Header) -> u64 { h.g.count()-128*h.g.width+h.positions*h.g.width }
+
+fn Btp2Header.length(h: Btp2Header) -> u64 { BTP2_HEADER+8*(h.g.vocab-257)+4*h.values() }
+
+// The loaded base. `flat` is the BTP1 layout of GPT.count with 128 position rows: the first min(positions, 128) rows
+// of the file, zero after them. `wpe` holds all `positions` rows. Gpt2Tape.with_positions(g, flat, wpe) takes both.
+struct Btp2Model { g: GPT, flat: Vec<f32>, wpe: Vec<f32>, positions: u64, tok: Tokenizer, identity: u64 }
+
+// The header and the merge pairs, as they start the file. Refuses a shape the reader would refuse, a merge count that is not
+// vocab-257 and identity 0.
+fn btp2_prefix(h: Btp2Header, merges: [Merge]) -> std.bytes.Bytes fails { Btp2Error } {
+    if !btp2_shape_error(h.g,h.positions).is_empty() || merges.len() != h.g.vocab-257 { fail Btp2Error.Shape }
+    if h.identity == 0 { fail Btp2Error.Identity }
+    let b = btp2_header_bytes(h)
+    for m in merges {
+        b.push_u32_le(m.left.to_u32())
+        b.push_u32_le(m.right.to_u32())
+    }
+    b
+}
+
+priv fn btp2_header_bytes(h: Btp2Header) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(BTP2_HEADER)
+    b.push_str("BTP2")
+    b.push_u32_le(h.g.layers.to_u32())
+    b.push_u32_le(h.g.width.to_u32())
+    b.push_u32_le(h.g.absolute_head.to_u32())
+    b.push_u32_le(h.g.epsilon.to_bits())
+    b.push_u32_le((h.g.vocab-257).to_u32())
+    b.push_u32_le(h.positions.to_u32())
+    b.push_u32_le(BTP2_F32)
+    b.push_u64_le(h.identity)
+    b.push_u64_le(h.values())
+    b.push_u64_le(h.length())
+    b
+}
+
+// Appends `values` as FP32 to `chunk`. A non-finite value is refused, at `first` plus its index, before it is written.
+fn btp2_pack(values: [f32], first: u64, mut chunk: std.bytes.Bytes) fails { Btp2Error } {
+    for i in 0..values.len() {
+        if !std.f32.is_finite(values[i]) { fail Btp2Error.Value { at: first+i } }
+        chunk.push_u32_le(values[i].to_bits())
+    }
+}
+
+// The length a finished file must have: `size` bytes were written.
+fn btp2_check_size(size: u64, h: Btp2Header) fails { Btp2Error } {
+    if size != h.length() { fail Btp2Error.Size { declared: size, expected: h.length() } }
+}
+
+// `count` FP32 values from `chunk` into dst[from..]. `index` is the value index of the first one in the file, for the error.
+fn btp2_unpack(chunk: [u8], count: u64, mut dst: [f32], from: u64, index: u64) fails { Btp2Error } {
+    let r = std.bytes.Reader.new(chunk)
+    for i in 0..count {
+        let x = std.f32.from_bits(r.u32_le() ?? 0x7fc00000)
+        if !std.f32.is_finite(x) { fail Btp2Error.Value { at: index+i } }
+        dst[from+i] = x
+    }
+}
+
+// The tokenizer of the `n` merge pairs at the start of `bytes`.
+fn btp2_tokenizer(bytes: [u8], n: u64) -> Tokenizer fails { Btp2Error } {
+    let r = std.bytes.Reader.new(bytes)
+    let pairs = Vec.new<Merge>()
+    for _ in 0..n {
+        let left = (r.u32_le() ?? 0).to_u64()
+        let right = (r.u32_le() ?? 0).to_u64()
+        pairs.push(Merge { left, right })
+    }
+    try { Tokenizer.from_pairs(pairs,true)? } catch { std.Malformed { .. } => fail Btp2Error.Merges }
+}
+
+// Every check before an allocation: the header, the dtype, the shape, the declared sizes against the shape, the limit and the
+// file length, the tokenizer identity (neither may be 0). `length` is the file length. Returns the header on success.
+fn btp2_check(head: [u8], length: u64, expected: u64, limit: u64) -> Btp2Header fails { Btp2Error } {
+    if length < 4 || head.len() < 4 { fail Btp2Error.Truncated { length, needed: BTP2_HEADER } }
+    let r = std.bytes.Reader.new(head)
+    let magic = r.u32_le() ?? 0
+    if magic&0x00ffffff != BTP2_MAGIC_PREFIX { fail Btp2Error.Format }
+    let digit = magic>>24
+    if digit < 0x30 || digit > 0x39 { fail Btp2Error.Format }
+    if digit != 0x32 { fail Btp2Error.Version { found: digit-0x30 } }
+    if length < BTP2_HEADER || head.len() != BTP2_HEADER { fail Btp2Error.Truncated { length, needed: BTP2_HEADER } }
+    let layers = (r.u32_le() ?? 0).to_u64()
+    let width = (r.u32_le() ?? 0).to_u64()
+    let hd = (r.u32_le() ?? 0).to_u64()
+    let eps = std.f32.from_bits(r.u32_le() ?? 0)
+    let n = (r.u32_le() ?? 0).to_u64()
+    let positions = (r.u32_le() ?? 0).to_u64()
+    let dtype = r.u32_le() ?? 0
+    let identity = r.u64_le() ?? 0
+    let values = r.u64_le() ?? 0
+    let declared = r.u64_le() ?? 0
+    if dtype != BTP2_F32 { fail Btp2Error.Dtype { code: dtype } }
+    // Bound the operands before GPT.count multiplies them.
+    if layers > 128 || width > 4096 || n > 65279 || positions > BTP2_MAX_POSITIONS { fail Btp2Error.Shape }
+    let h = Btp2Header { g: GPT { layers, width, vocab: 257+n, absolute_head: hd, epsilon: eps }, positions, identity }
+    if !btp2_shape_error(h.g,positions).is_empty() { fail Btp2Error.Shape }
+    if values != h.values() { fail Btp2Error.Size { declared: values, expected: h.values() } }
+    if declared != h.length() { fail Btp2Error.Size { declared, expected: h.length() } }
+    if declared > limit { fail Btp2Error.Oversized { length: declared, limit } }
+    if length < declared { fail Btp2Error.Truncated { length, needed: declared } }
+    if length > declared { fail Btp2Error.Oversized { length, limit: declared } }
+    if identity == 0 || expected == 0 { fail Btp2Error.Identity }
+    if identity != expected { fail Btp2Error.Tokenizer { stored: identity, expected } }
+    h
+}
+
+// The model as the frozen CPU worker state. The worker's forward keeps 128 positions, so a table of fewer rows is refused
+// instead of padded. Rows past 128 stay in `wpe` and are dropped here.
+fn Btp2Model.frozen(move m: Btp2Model, seed: u64) -> TrainingState fails { Btp2Error } {
+    if m.positions < 128 || seed == 0 || seed >= 2147483647 { fail Btp2Error.Unsupported }
+    TrainingState { g: m.g, p: m.flat, tok: m.tok, average: Vec.new<f32>(), opt: AdamW.new(0), rng: Random { state: seed } }
+}

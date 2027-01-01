@@ -15,9 +15,10 @@ struct Plan {
     precision: Precision = Precision {}, dispatch: u64 = 0, products: u64 = 0,
     softmax_base: u64 = 0, derivative_base: u64 = 0,
     tile: u64 = 0, tile_grad: u64 = 0, force_tiled: bool = false, force_square: bool = false,
-    // Accumulation adds each backward product to the gradient range. Count the writes that replace it.
-    // overwrite_gradients is a mutation for the check of that refusal. Never set it in a trainer.
-    gradient: u64 = 0, gradient_end: u64 = 0, overwrites: u64 = 0, overwrite_gradients: bool = false,
+    // Accumulation adds every write to the gradient range. The builder counts the writes that replace it.
+    // overwrite names one write the builder turns into an overwrite ("product", "bias", "layer_norm", "embedding" or "clear").
+    // It exists for the check of that refusal. Never set it in a trainer.
+    writes: GradientWrites = GradientWrites {}, overwrite: str = "",
     accumulating: bool = false, recompute: bool = false, targets: u64 = 2048, slots: u64 = 0, source: str = "", commands: Vec<Command>, kernels: u64 = 0
 }
 
@@ -28,20 +29,14 @@ fn Plan.reserve(mut plan: Plan, n: u64) -> u64 {
 }
 
 fn Plan.clear(mut plan: Plan, at: u64, n: u64) {
+    plan.writes.clear(at,n)
     plan.commands.push(.Clear { at, n })
 }
 
-fn Plan.note_write(mut plan: Plan, at: u64, add: bool) {
-    if plan.accumulating && !add && at >= plan.gradient && at < plan.gradient_end { plan.overwrites = plan.overwrites+1 }
-}
-
-fn Plan.gradient_error(plan: Plan) -> str {
-    if plan.overwrites == 0 { return "" }
-    "accumulation refused: ${plan.overwrites} backward product(s) overwrite the gradient instead of adding to it"
-}
+fn Plan.gradient_error(plan: Plan) -> str { plan.writes.error() }
 
 fn Plan.mm(mut plan: Plan, move op: Matmul) {
-    plan.note_write(op.c,op.add)
+    plan.writes.product(op.c,op.m*op.n*op.batch,op.add)
     plan.commands.push(.Product(move op))
 }
 
