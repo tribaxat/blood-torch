@@ -140,6 +140,159 @@ priv fn accepts_snapshot(bytes: [u8], resume: bool) -> bool {
     } catch { std.Malformed { .. } => false, }
 }
 
+test "predictor descriptor is opt-in at open and refuses unknown versions and checkpoint formats" {
+    let old = std.json.Cursor.new("{}")
+    assert !predictor_requested(old,false)?
+    assert predictor_requested(old,true)?
+    assert predictor_requested(std.json.Cursor.new("{\"predictor_version\":1}"),false)?
+    for version in [0u64,2,std.u64.MAX] {
+        let request = "{\"predictor_version\":$version}"
+        let refused = try { let _ = predictor_requested(std.json.Cursor.new(request),false)?; false }
+            catch { std.Malformed { .. } => true, _ => false }
+        assert refused
+    }
+    let s = TrainingState.new("1x32",Tokenizer.restore([])?,false,42)?
+    let bytes = checkpoint(s,false)
+    assert accepts_snapshot(bytes,false)
+    bytes[3] = 57 // BT09
+    assert !accepts_snapshot(bytes,false)
+}
+
+test "predictor descriptor preserves byte and merged token mappings and learned memory on reload" {
+    let pairs = [Merge { left: 65, right: 66 }, Merge { left: 257, right: 67 }]
+    for n in [0u64,2] {
+        for memory in [false,true] {
+            let s = TrainingState.new("small",Tokenizer.restore(pairs[0..n])?,memory,42)?
+            let before = predictor_descriptor(s,[],256,Precision {},0)
+            let restored = restore_training(checkpoint(s,false),1,false)?
+            assert predictor_descriptor(restored,[],256,Precision {},0) == before
+            let reply = std.json.Cursor.new(before)
+            assert reply.field("version")?.as_u64()? == 1
+            assert reply.field("prediction")?.as_str()? == "base"
+            assert reply.field("storage")?.as_str()? == "fp32" && reply.field("dtype")?.as_str()? == "fp32"
+            let arch = reply.field("architecture")?
+            assert arch.field("version")?.as_u64()? == 1 && arch.bool_or("tied_weights",false)?
+            let config = arch.field("config")?
+            assert config.field("position")?.as_str()? == "rotary" && config.field("heads")?.as_u64()? == 2
+            assert config.field("context")?.as_u64()? == 256 && config.bool_or("memory",!memory)? == memory
+            let tok = reply.field("tokenizer")?
+            let expected = if n == 0 { "byte" } else { "byte_bpe" }
+            assert tok.field("kind")?.as_str()? == expected
+            assert tok.field("document_id")?.as_u64()? == 256 && tok.field("eos_id")?.as_u64()? == 256
+            assert tok.field("byte_first")?.as_u64()? == 0 && tok.field("byte_last")?.as_u64()? == 255
+            assert tok.field("merge_first")?.as_u64()? == 257
+            assert tok.field("merges")?.decode<Vec<Merge>>()? == pairs[0..n].to_vec()
+        }
+    }
+    // Equal vocabularies alone cannot establish the token mapping.
+    let a = TrainingState.new("1x32",Tokenizer.restore(pairs)?,false,42)?
+    let b = TrainingState.new("1x32",Tokenizer.restore([Merge { left: 66, right: 65 },pairs[1]])?,false,42)?
+    assert predictor_descriptor(a,[],128,Precision {},0) != predictor_descriptor(b,[],128,Precision {},0)
+}
+
+test "predictor descriptor reports frozen heads and the external tokenizer identity without rounding" {
+    let g = GPT { layers: 1, width: 16, absolute_head: 8, vocab: 258 }
+    let tok = Tokenizer.from_pairs([Merge { left: 65, right: 66 }],true)?
+    let m = Btp2Model { g, tok, positions: 128, wpe: zeros(128*g.width), flat: zeros(g.count()), identity: std.u64.MAX }
+    let identity = m.identity
+    let s = m.frozen(42)?
+    let text = predictor_descriptor(s,[],128,Precision {},identity)
+    let reply = std.json.Cursor.new(text)
+    let arch = reply.field("architecture")?
+    assert arch.field("name")?.as_str()? == "gpt2"
+    let config = arch.field("config")?
+    assert config.field("position")?.as_str()? == "absolute" && config.field("head_width")?.as_u64()? == 8
+    let tokenizer = reply.field("tokenizer")?
+    assert tokenizer.field("kind")?.as_str()? == "gpt2_bpe"
+    assert tokenizer.field("identity")?.as_str()? == "18446744073709551615"
+}
+
+// A valid table with no suffix entries still enables the local repetition vote at depth one.
+priv fn predictor_index_bytes(version: u32, depth: u32) -> Vec<u8> {
+    let header = std.bytes.Bytes.new()
+    for word in [version,257,depth,1000,1000] { header.push_u32_le(word) }
+    let rows = std.bytes.Bytes.new()
+    for _ in 6..ROWS { rows.push_u32_le(0) }
+    let crc = std.hash.crc32_from(std.hash.crc32(header.view_of()),rows.view_of())
+    header.push_u32_le(crc)
+    header.push_bytes(rows.view_of())
+    std.bytes.Bytes.into_vec(move header)
+}
+
+test "predictor descriptor exposes a missing index and distinguishes disabled and unknown tables" {
+    let s = TrainingState.new("1x32",Tokenizer.restore([])?,false,42)?
+    let bytes = predictor_index_bytes(1,1)
+    let index = unpack_index(bytes,s.g.vocab)?
+    let before = predictor_descriptor(s,index,128,Precision {},0)
+    let live = std.json.Cursor.new(before)
+    assert live.field("prediction")?.as_str()? == "indexed" && live.field("logits")?.as_str()? == "base"
+    let table = live.field("components")?.field("index")?
+    assert table.bool_or("loaded",false)? && table.bool_or("active",false)?
+    assert table.field("crc32")?.as_u64()? == index[5]
+    let restored = restore_training(checkpoint(s,false),1,false)?
+    let missing = predictor_descriptor(restored,[],128,Precision {},0)
+    let base = std.json.Cursor.new(missing)
+    assert base.field("prediction")?.as_str()? == "base"
+    assert !base.field("components")?.field("index")?.bool_or("loaded",true)?
+    assert predictor_descriptor(restored,unpack_index(bytes,restored.g.vocab)?,128,Precision {},0) == before
+    let disabled = unpack_index(predictor_index_bytes(1,0),257)?
+    let text = predictor_descriptor(restored,disabled,128,Precision {},0)
+    let off = std.json.Cursor.new(text)
+    let inactive = off.field("components")?.field("index")?
+    assert off.field("prediction")?.as_str()? == "base"
+    assert inactive.bool_or("loaded",false)? && !inactive.bool_or("active",true)?
+    let refused = try { let _ = unpack_index(predictor_index_bytes(2,1),257)?; false }
+        catch { std.Malformed { .. } => true }
+    assert refused
+}
+
+test "predictor descriptor separates rank four, recall and translation from the saved base" {
+    let s = TrainingState.new("1x32",Tokenizer.restore([])?,false,42)?
+    let bytes = checkpoint(s,false)
+    let index = unpack_index(predictor_index_bytes(1,1),257)?
+    for recall in [false,true] {
+        s.adapter = .Some(Adapter.new(s.g,recall,42))
+        let text = predictor_descriptor(s,[],128,Precision {},0)
+        let adapted = std.json.Cursor.new(text)
+        let name = if recall { "rank4_recall" } else { "rank4" }
+        assert adapted.field("prediction")?.as_str()? == "adapted"
+        assert adapted.field("components")?.field("adapter")?.as_str()? == name
+    }
+    let t = Translation.new(s.g,s.p,[65u64,256].to_vec())?
+    s.translation = .Some(Translation.load(s.g,s.p,t.pack())?)
+    let both = predictor_descriptor(s,index,128,Precision {},0)
+    let live = std.json.Cursor.new(both)
+    assert live.field("prediction")?.as_str()? == "indexed_adapted"
+    let parts = live.field("components")?
+    assert parts.field("translation")?.as_str()? == "BTA1" && parts.field("adapter")?.as_str()? == "rank4_recall"
+    assert checkpoint(s,false) == bytes
+    let restored = restore_training(bytes,1,false)?
+    let text = predictor_descriptor(restored,index,128,Precision {},0)
+    let missing = std.json.Cursor.new(text).field("components")?
+    assert missing.field("adapter")?.as_str()? == "absent" && missing.field("translation")?.as_str()? == "absent"
+    restored.translation = .Some(Translation.load(restored.g,restored.p,t.pack())?)
+    let translated = predictor_descriptor(restored,[],128,Precision {},0)
+    assert std.json.Cursor.new(translated).field("prediction")?.as_str()? == "adapted"
+    restored.adapter = .Some(Adapter.new(restored.g,true,42))
+    assert predictor_descriptor(restored,index,128,Precision {},0) == both
+}
+
+test "predictor descriptor tracks session precision, context and the average on resume" {
+    let s = TrainingState.new("1x32",Tokenizer.restore([])?,false,42)?
+    s.smooth(1.0)
+    let mixed = Precision { bf16: true }
+    let text = predictor_descriptor(s,[],512,mixed,0)
+    let reply = std.json.Cursor.new(text)
+    assert reply.field("dtype")?.as_str()? == "bf16" && reply.field("storage")?.as_str()? == "fp32"
+    assert reply.field("components")?.bool_or("average",false)?
+    let resumed = restore_training(checkpoint(s,true),1,true)?
+    assert predictor_descriptor(resumed,[],512,mixed,0) == text
+    assert predictor_descriptor(resumed,[],128,mixed,0) != text
+    let exported = restore_training(checkpoint(s,false),1,false)?
+    let plain = predictor_descriptor(exported,[],512,mixed,0)
+    assert !std.json.Cursor.new(plain).field("components")?.bool_or("average",true)?
+}
+
 test "BT03 and BTR3 preserve custom geometry, tokenizer, average and next update" {
     provide { std.tasks.PoolTasks } {
         let tok = Tokenizer.learn(["one two three one two three"],8)?
