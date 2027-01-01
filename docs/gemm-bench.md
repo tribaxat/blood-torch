@@ -1,6 +1,6 @@
 # BF16 matrix product timing
 
-[#135](https://github.com/tribaxat/blood-torch/issues/135) asks whether tensor-core `cublasGemmEx` beats `cublasSgemm` at the matrix shapes of a 1B model. This page is the protocol. It changes no library code: the FP32 default of [precision](precision.md) stays, and the weights and activations are not stored in BF16. The measurement itself has not been recorded yet. This page gains a link to its record when it exists.
+[#135](https://github.com/tribaxat/blood-torch/issues/135) asks whether tensor-core `cublasGemmEx` beats `cublasSgemm` at the matrix shapes of a 1B model. This page is the protocol. It changes no library code: the FP32 default of [precision](precision.md) stays, and the weights and activations are not stored in BF16. The measurement is recorded in [benchmarks/gemm](../benchmarks/gemm/README.md).
 
 ## What is timed
 
@@ -26,7 +26,7 @@ On an idle machine with the CUDA 13 toolkit in `.tools/cu13` or `BLOODTORCH_CUDA
 pwsh -NoProfile -File verify/gemm_bench.ps1
 ```
 
-The script refuses when a BloodTorch process runs or the GPU shows 40% utilization or more. It writes a new folder in `runs/` with `raw.txt`, `windows.csv`, `clocks.csv`, `checks.csv` and `results.json`, which holds the driver, the clocks, the revision and whether the checkout was clean. `-Smoke` marks the record as a smoke run, which is never evidence. `-Summary <folder>` prints medians and the ratio, and calls the ratio an estimate. Copy the folder into `benchmarks/gemm/` with a README by hand, as for [earlier records](../benchmarks/AGENTS.md).
+The script refuses when a BloodTorch process runs or the GPU shows 40% utilization or more. It writes a new folder in `runs/` with `raw.txt`, `windows.csv`, `clocks.csv`, `checks.csv` and `results.json`, which holds the driver, the clocks, the revision and whether the checkout was clean. `-Smoke` marks the record as a smoke run, which is never evidence. `-Summary <folder>` prints medians and the ratio, and calls the ratio an estimate. The first record is in `benchmarks/gemm/`. Copy a new folder into a new directory with a README by hand, as for [earlier records](../benchmarks/AGENTS.md).
 
 ## Record check
 

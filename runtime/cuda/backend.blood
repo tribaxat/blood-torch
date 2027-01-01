@@ -6,6 +6,9 @@ struct Backend { trainer: GpuTrainer, decoder: Option<Decoder> = .None, scorer: 
 
 fn cuda_backend() -> bool { true }
 
+// The CUDA worker trains on device 0 only and never falls back to the CPU, as CudaBackend.open refuses auto and cpu.
+fn device_served(r: DeviceRequest) -> bool { r == DeviceRequest.Cuda { index: 0 } }
+
 fn open_backend(s: TrainingState, context: u64, rows: u64, workers: u64, accumulating: bool, precision: Precision, recompute: bool) -> Backend needs { TrainingHost } fails { std.Malformed } {
     Backend { trainer: GpuTrainer.open_recompute(s.g,s.p,s.opt,rows,context,accumulating,precision,recompute)? }
 }

@@ -12,9 +12,11 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Autograd](autograd.md) | Record operations and compute gradients (0.5.0) |
 | [Parameters](parameters.md) | Name, find and share trainable tensors (0.5.0) |
 | [Paired inputs](paired-inputs.md) | Give a host normalized pixels with text, a target mask and a stable example identity, or split such examples by scene |
+| [Patch embedding](patch-embedding.md) | Turn an image into one embedding per patch with learned row and column positions, and check its gradients |
 | [Layers](layers.md) | Build a model from layers and compute its loss (0.5.0) |
 | [CUDA tensors](cuda-tensors.md) | Keep tensors on the GPU and run backward there (0.5.0) |
 | [Backend contract](backend.md) | Open the CPU or CUDA adapter by explicit device request, see where each operation ran and what a refusal leaves behind ([#54](https://github.com/tribaxat/blood-torch/issues/54)) |
+| [Conformance suite](conformance.md) | Check that a CPU or CUDA candidate gives the same loss, gradient, clip, moments, replay and reloaded state on a pinned fixture with answer masks, repeated inputs and padding ([#55](https://github.com/tribaxat/blood-torch/issues/55)) |
 | [Vulkan backend](vulkan.md) | Check the Vulkan kernels and training update that are to bring GPU training to AMD, Intel and Apple, or time the matrix product ([#107](https://github.com/tribaxat/blood-torch/issues/107)) |
 | [Composable GPT](composable-gpt.md) | Build the GPT from public layers or compare it with the specialized trainer (0.5.0) |
 | [Frozen GPT-2 on the tape](gpt2-tape.md) | Run a GPT-2-shaped model with absolute positions on the CPU tape with a frozen backbone and train an adapter over it ([#141](https://github.com/tribaxat/blood-torch/issues/141)) |
@@ -57,7 +59,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [PyTorch comparison](pytorch-comparison.md) | Repeat CPU and CUDA workloads and read the [two v4 runs at 714ffee](../benchmarks/pytorch-comparison-v4-99/README.md) with the composed GPT split into task groups, the [two v3 runs at d5e579f](../benchmarks/pytorch-comparison-91-101/README.md) or the v0.5.0 baseline |
 | [Large workspace](large-workspace.md) | Repeat the 20 GiB CUDA load, capture and gradient-norm check, or read the planner limits at 2^32 |
 | [Vulkan timing](vulkan.md#timing-protocol) | Time the Vulkan matrix product, alone or against PyTorch |
-| [BF16 matrix product timing](gemm-bench.md) | Time `cublasGemmEx` with BF16 against `cublasSgemm` at 1B shapes ([#135](https://github.com/tribaxat/blood-torch/issues/135)) |
+| [BF16 matrix product timing](gemm-bench.md) | Time `cublasGemmEx` with BF16 against `cublasSgemm` at 1B shapes ([#135](https://github.com/tribaxat/blood-torch/issues/135)). [Record](../benchmarks/gemm/README.md) |
 | [GPU comparison](../GPU.md) | Set up CUDA or repeat the v0.2 comparison |
 
 ## Project

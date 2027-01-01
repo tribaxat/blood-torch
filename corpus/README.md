@@ -2,7 +2,7 @@
 
 Record for [#137](https://github.com/tribaxat/blood-torch/issues/137), part of the 1B roadmap. [#136](https://github.com/tribaxat/blood-torch/issues/136) and [#139](https://github.com/tribaxat/blood-torch/issues/139) use it. The machine-readable parts are [record.json](record.json) and [manifest.json](manifest.json). Check them with `pwsh -NoProfile -File verify/corpus_record.ps1`. No corpus text and no download is part of the repository.
 
-Status: the choice, the terms, the split, the methods and the manifest are fixed. The counts before and after each step are **pending**, because they need the corpus text. Nothing here is estimated.
+Status: the choice, the terms, the split, the methods and the manifest are fixed. The two shards in use were downloaded with the owner's approval, and their hashes match the manifest. The counts up to the held-out overlap step come from a run on them on 2027-01-01. The benchmark step is **pending**, because no benchmark file is approved for download, so the near-duplicate count is **provisional**. Nothing here is estimated.
 
 ## The corpus
 
@@ -24,30 +24,36 @@ Every file of the config falls under the same terms, so no file is excluded for 
 
 A document is held out when SHA-256 of its UTF-8 `id`, taken as the first 8 bytes in big-endian order modulo 1000, is 0. That is about 0.1 percent of documents, about 1,000,000 tokens. The rule needs no stored list and does not depend on order. No training document may share an id, an exact normalized text or a near-duplicate with a held-out document. Training documents that do are removed. Held-out documents are never removed.
 
-Only the method is checked so far, on a synthetic fixture of 19 training documents where planted copies are found. That the real training data shares nothing with the real held-out set is **unverified** until the corpus is downloaded and the hashed index reproduces the fixture results.
+The rule carved 1,034 of the 965,086 documents of the subset (0.107 percent), 1,162,254 tokens. No id occurs twice in the two shards. The method is checked on a synthetic fixture of 19 training documents and on the real shards with planted copies (see [Counts](#counts)). Every training document that matched a held-out document in the run was removed, 80 of them. The isolation holds for the methods above only: a shorter overlap, a translation or a paraphrase is not found.
 
 ## Cleaning
 
 The [reference implementation](../verify/corpus_record.ps1) defines the method. Text is lowercased and cut into words of the ASCII letters and digits. A document is its set of 8-word windows, or one shingle if it has fewer than 8 words.
 
 1. **Held-out overlap.** Remove a training document when the windows it shares with a held-out document are 0.5 or more of either document's windows. This finds exact copies, copies with a few words changed and a held-out text embedded in a longer document.
-2. **Benchmark text.** The same test against the text of public benchmarks. Proposed: HellaSwag, ARC, MMLU, PIQA and OpenBookQA. Their files are not downloaded yet and each needs the owner's approval with source and size.
+2. **Benchmark text.** The same test against the text of public benchmarks. Proposed: HellaSwag, ARC, MMLU, PIQA and OpenBookQA. Their files are not downloaded and each needs the owner's approval with source and size, so this step is **pending**.
 3. **Near-duplicates within training.** Remove the later of two documents whose window Jaccard similarity is 0.8 or more.
 
-The check [verify/corpus_record.ps1](../verify/corpus_record.ps1) plants a copy, a one-word change and an embedded copy of held-out documents, a benchmark copy, a near-duplicate pair and a short exact copy, into 10 synthetic training documents, plus one document sharing under half of its text with a held-out document. All planted items are found and removed, 13 clean documents stay including the partial overlap, and a control without the held-out set removes nothing. The reference implementation is quadratic. A run on 1B tokens needs a hashed index and must give the same removals on that fixture.
+The check [verify/corpus_record.ps1](../verify/corpus_record.ps1) plants a copy, a one-word change and an embedded copy of held-out documents, a benchmark copy, a near-duplicate pair and a short exact copy, into 10 synthetic training documents, plus one document sharing under half of its text with a held-out document. All planted items are found and removed, 13 clean documents stay including the partial overlap, and a control without the held-out set removes nothing. The reference implementation is quadratic. The run on the real shards uses a hashed index, described under [Counts](#counts).
 
 ## Counts
 
-Pending. Fill in `before` and `after` of each step in [record.json](record.json) after the download. The check demands that `after` never exceeds `before` and that each step starts where the previous one ended.
+Run on 2027-01-01 on the two downloaded shards, 1,455,000 documents. The subset is the documents in manifest order while the sum of `token_count` stays at or below 1,000,000,000: the first 965,086 documents, 999,998,963 tokens. Counts are documents.
 
-| Step | Documents before | After |
-| --- | --- | --- |
-| First 1,000,000,000 tokens | pending | pending |
-| Held-out carve | pending | pending |
-| Held-out overlap | pending | pending |
-| Benchmark text | pending | pending |
-| Near-duplicates | pending | pending |
+| Step | Documents before | After | Removed |
+| --- | --- | --- | --- |
+| First 1,000,000,000 tokens | 1,455,000 | 965,086 | 489,914 not used |
+| Held-out carve | 965,086 | 964,052 | 1,034 held out |
+| Held-out overlap | 964,052 | 963,972 | 80 |
+| Benchmark text | pending | pending | pending |
+| Near-duplicates | pending (provisional 963,972) | pending (provisional 959,262) | provisional 4,710 |
+
+The near-duplicate count starts after the held-out overlap and does not apply the benchmark step. It must be repeated in the same way after the owner approves the benchmark files. The check demands that `after` never exceeds `before`, that each step starts where the previous one ended, and that the counts match the run.
+
+How the run was made. [verify/corpus_counts.py](../verify/corpus_counts.py) is a record-only helper outside the training path. It ran with CPython 3.13.14 (`-I`) and pyarrow 27.0.0, taken in place from an unpacked wheel in the machine's uv cache, with nothing installed; a reproducer needs CPython 3.13 and pyarrow 27.0.0 from any source, which this repository neither pins nor installs. The helper output is not committed: `counts_run` holds its counts, and `verify/corpus_record.ps1` ties them to the step counts but cannot re-run the 1,000,000,000-token run, so the 80 and 4,710 removals rest on the 2027-01-01 run. The command is in `counts_run` of [record.json](record.json). The helper finds the held-out documents from the id, tests every training document against an index of the held-out 8-word windows, and finds near-duplicates with a prefix filter on 64-bit window hashes (exact for Jaccard 0.8). That gave 2,298,040 candidate pairs, each verified with the exact Jaccard of its two hash sets, of which 4,736 passed. A hash collision could only merge two windows. The later document of a pair is removed only when its partner was kept, as in the reference. A quadratic reference of the same rules and the helper agree on 2,176 real documents (the first 1,500 of the subset, all 80 held-out removals, 300 near-duplicate removals and their partners): 80 held-out and 300 near-duplicate removals in both.
+
+Isolation check on the real shards. Five documents were appended to the real training stream and went through the same code. A copy of a real held-out document under a new id, the same copy with one word replaced, and a held-out document inside a longer text were all found and removed at the held-out overlap step. One fifth of a held-out document followed by unrelated text was kept, as it must be. A copy of a real training document was removed as a near-duplicate. The planted documents are not in the counts. The helper lowercases with Python's `str.lower` and the PowerShell reference with the invariant culture. They agree on ASCII, and other characters were not compared.
 
 ## Manifest
 
-[manifest.json](manifest.json) lists all 14 files with size and SHA-256. The hash is the Hugging Face LFS object id, read from the Hub API without downloading any file. It has not yet been recomputed from downloaded bytes. `verify/corpus_record.ps1 -Shards <folder>` hashes the downloaded files and fails on any difference in size or content. The self-test flips one byte of a synthetic file and requires the failure.
+[manifest.json](manifest.json) lists all 14 files with size and SHA-256. The hash is the Hugging Face LFS object id, read from the Hub API without downloading any file. For the two shards in use it was recomputed from the downloaded bytes on 2027-01-01 and matches. The other 12 files are not downloaded, so their hashes are still the Hub's. `verify/corpus_record.ps1 -Shards <folder>` hashes the downloaded files and fails on any difference in size or content. The self-test flips one byte of a synthetic file and requires the failure.

@@ -1,0 +1,206 @@
+namespace bloodtorch
+
+// Reusable CPU reference and comparison harness for a backend candidate. See docs/conformance.md.
+// It holds no device code. A candidate computes the same quantities on its own hardware and
+// compares them here, one named measure per quantity, each with its own tolerance.
+//
+// The fixture is independent of any input type: rows of token ids with an answer mask, padding
+// after the last real position, and repeated rows. A later image and text trainer reuses it
+// unchanged by giving its own ids and masks.
+
+// A value passes when its largest absolute difference is at most abs + rel * scale, with scale the
+// largest absolute value of the reference. An all-zero reference then needs a difference of at most abs.
+@derive(Copy)
+struct Tolerance { abs: f64, rel: f64 }
+
+// One compared quantity. Nothing is averaged across measures, so a loose bound on one cannot hide another.
+struct Measure {
+    name: str, tol: Tolerance, count: u64, worst_abs: f64, scale: f64,
+    worst_at: u64, nonfinite: u64, same_length: bool
+}
+
+priv fn cf_abs(x: f64) -> f64 { if x < 0.0 { 0.0-x } else { x } }
+
+fn Measure.bound(m: Measure) -> f64 { m.tol.abs+m.tol.rel*m.scale }
+
+fn Measure.ok(m: Measure) -> bool {
+    m.same_length && m.count > 0 && m.nonfinite == 0 && m.worst_abs <= m.bound()
+}
+
+fn Measure.line(m: Measure) -> str {
+    let relative = if m.scale > 0.0 { m.worst_abs/m.scale } else { m.worst_abs }
+    "measure ${m.name} n=${m.count} worst_abs=${m.worst_abs} relative_to_scale=$relative at=${m.worst_at} bound=${m.bound()} tol_abs=${m.tol.abs} tol_rel=${m.tol.rel} ${if m.ok() { "pass" } else { "FAIL" }}"
+}
+
+// Compare two vectors of one quantity. A length mismatch or a non-finite value fails whatever the bound.
+fn measure(name: str, got: [f32], want: [f32], tol: Tolerance) -> Measure {
+    let worst: f64 = 0.0
+    let scale: f64 = 0.0
+    let at: u64 = 0
+    let bad: u64 = 0
+    let n = std.num.min(got.len(),want.len())
+    for i in 0..n {
+        let a = got[i]
+        let b = want[i]
+        if !std.f32.is_finite(a) || !std.f32.is_finite(b) { bad = bad+1; continue }
+        let d = cf_abs(a.to_f64()-b.to_f64())
+        if d > worst { worst = d; at = i }
+        let s = cf_abs(b.to_f64())
+        if s > scale { scale = s }
+    }
+    Measure { name: name.clone(), tol, count: n, worst_abs: worst, scale, worst_at: at, nonfinite: bad, same_length: got.len() == want.len() }
+}
+
+fn measure_scalar(name: str, got: f64, want: f64, tol: Tolerance) -> Measure {
+    // Compare in f64: the vector form rounds to f32, which is coarser than some bounds.
+    let finite = std.f64.is_finite(got) && std.f64.is_finite(want)
+    let d = if finite { cf_abs(got-want) } else { 0.0 }
+    Measure { name: name.clone(), tol, count: 1, worst_abs: d, scale: if finite { cf_abs(want) } else { 0.0 }, worst_at: 0, nonfinite: if finite { 0 } else { 1 }, same_length: true }
+}
+
+// Bounds pinned before the first comparison on hardware, by the error each stage can add in FP32.
+// Each is reported separately. See docs/conformance.md for the reasoning and the measured values.
+struct Limits {
+    loss: Tolerance, norm: Tolerance, clip: Tolerance, gradient: Tolerance, second: Tolerance,
+    weights: Tolerance, update: Tolerance, logits: Tolerance, replay_loss: Tolerance, repeat: Tolerance
+}
+
+fn Limits.pinned() -> Limits {
+    Limits {
+        loss: Tolerance { abs: 0.0, rel: 0.0001 },
+        norm: Tolerance { abs: 0.0, rel: 0.001 },
+        clip: Tolerance { abs: 0.0, rel: 0.001 },
+        gradient: Tolerance { abs: 0.0, rel: 0.001 },
+        second: Tolerance { abs: 0.0, rel: 0.002 },
+        weights: Tolerance { abs: 0.0, rel: 0.001 },
+        update: Tolerance { abs: 0.0, rel: 0.01 },
+        logits: Tolerance { abs: 0.0, rel: 0.0001 },
+        replay_loss: Tolerance { abs: 0.0, rel: 0.0001 },
+        repeat: Tolerance { abs: 0.0, rel: 0.000001 }
+    }
+}
+
+// The pinned fixture: four rows of 128 positions on a one-layer model of width 32. Token ids run 1 to 250,
+// and id 0 is padding. Each row is a prompt and an answer, and only the answer positions carry mask 1.
+//   row 0: prompt A, answer X, 45 real positions, the rest padding
+//   row 1: a repeat of row 0 to the last id
+//   row 2: prompt A again with answer Y, so one prompt recurs with a different target
+//   row 3: a longer prompt B and answer Z that fill all 128 positions, with no padding
+struct Case { g: GPT, rows: u64, context: u64, lengths: Vec<u64>, x: Vec<u64>, y: Vec<u64>, mask: Vec<f32> }
+
+priv fn cf_token(stream: u64, i: u64, salt: u64) -> u64 { (stream*7919+i*104729+salt*31+13) % 250 + 1 }
+
+fn Case.batch(c: Case) -> Batch { Batch { x: c.x.clone(), y: c.y.clone() } }
+
+fn Case.valid(c: Case) -> u64 {
+    let n: u64 = 0
+    for m in c.mask { if m == 1.0 { n = n+1 } }
+    n
+}
+
+// Build one row from a prompt stream and an answer stream. Positions past the real ones stay padding.
+priv fn cf_row(mut c: Case, r: u64, prompt: u64, plen: u64, answer: u64, alen: u64, salt: u64) {
+    let t = Vec.new<u64>()
+    for i in 0..plen { t.push(cf_token(prompt,i,salt)) }
+    for i in 0..alen { t.push(cf_token(answer,i,salt)) }
+    let positions = plen+alen-1
+    c.lengths[r] = positions
+    for i in 0..positions {
+        c.x[r*c.context+i] = t[i]
+        c.y[r*c.context+i] = t[i+1]
+        if i+1 >= plen { c.mask[r*c.context+i] = 1.0 }
+    }
+}
+
+fn conformance_case(salt: u64) -> Case fails { std.Malformed } {
+    let g = model("1x32")?
+    let n = 4*128
+    let c = Case { g, rows: 4, context: 128, lengths: Vec.filled<u64>(4,0), x: Vec.filled<u64>(n,0), y: Vec.filled<u64>(n,0), mask: zeros(n) }
+    cf_row(mut c,0,1,40,2,6,salt)
+    cf_row(mut c,1,1,40,2,6,salt)
+    cf_row(mut c,2,1,40,3,6,salt)
+    cf_row(mut c,3,4,119,5,10,salt)
+    c
+}
+
+// The refusal for a malformed answer mask, or "" when it is valid. Padding is never a target, every
+// value is 0 or 1, and at least one target remains, so a zero divisor cannot reach a backend.
+fn answer_mask_error(mask: [f32], lengths: [u64], context: u64) -> str {
+    if context == 0 || lengths.is_empty() || mask.len() != lengths.len()*context { return "mask length does not match rows times context" }
+    let valid: u64 = 0
+    for r in 0..lengths.len() {
+        if lengths[r] > context { return "row longer than the context" }
+        for i in 0..context {
+            let m = mask[r*context+i]
+            if !(m == 0.0 || m == 1.0) { return "mask value is not 0 or 1" }
+            if m == 1.0 && i >= lengths[r] { return "target inside padding" }
+            if m == 1.0 { valid = valid+1 }
+        }
+    }
+    if valid == 0 { return "no target" }
+    ""
+}
+
+// A copy of the mask that keeps only the rows where keep is true, for splitting one batch into chunks.
+fn mask_rows(mask: [f32], context: u64, keep: [bool]) -> Vec<f32> {
+    let out = zeros(mask.len())
+    for i in 0..mask.len() { if keep[i/context] { out[i] = mask[i] } }
+    out
+}
+
+// What the CPU computes for one update. The gradient is the mean over valid targets. It is reduced and
+// clipped exactly as the worker does: the sum over rows, one division, one global norm, one clip.
+struct Reference { loss: f64, valid: u64, gradient: Vec<f32>, norm: f32, clip: f32 }
+
+fn reference_gradient(c: Case, p: [f32], mask: [f32]) -> Reference needs { std.tasks.Tasks } fails { std.Malformed } {
+    let part = masked_chunk(c.g,p,c.batch(),mask,c.context,4)?
+    let valid: u64 = 0
+    for m in mask { if m == 1.0 { valid = valid+1 } }
+    if valid == 0 { fail std.Malformed { at: 0 } }
+    let grad = part.1
+    let squared: f64 = 0.0
+    for i in 0..grad.len() {
+        grad[i] = grad[i]/valid.to_f32()
+        squared = squared+grad[i].to_f64()*grad[i].to_f64()
+    }
+    let norm = std.f64.sqrt(squared).to_f32()
+    Reference { loss: part.0, valid, gradient: grad, norm, clip: std.f32.min(1.0,1.0/(norm+0.000001)) }
+}
+
+// Gradient, clip and one AdamW update on the CPU. p and opt are replaced in place.
+fn reference_step(c: Case, mut p: [f32], mut opt: AdamW, mask: [f32], rate: f32, decay: f32) -> Reference needs { std.tasks.Tasks } fails { std.Malformed } {
+    let r = reference_gradient(c,p,mask)?
+    let _ = opt.apply(mut p,r.gradient,rate,0.95,decay,true)
+    r
+}
+
+// What one update changed: after minus before. The weights bound is relative to the weights, which is
+// looser than the step itself (rate * decay * w is 1e-4 of a weight), so the update is compared as its own
+// quantity against its own scale. A device that skips decay or uses another rate is refused here.
+fn update_delta(after: [f32], before: [f32]) -> Vec<f32> {
+    let out = Vec.new<f32>()
+    for i in 0..after.len() { out.push(after[i]-before[i]) }
+    out
+}
+
+// The last position's logits of one row, for comparing inference.
+fn reference_logits(c: Case, p: [f32], row: u64) -> Vec<f32> {
+    let lo = row*c.context
+    let pred = c.g.forward(p,c.x[lo..(lo+c.context)],c.context)
+    let last = (c.lengths[row]-1)*c.g.vocab
+    let out = zeros(c.g.vocab)
+    for k in 0..c.g.vocab { out[k] = pred.logits[last+k] }
+    out
+}
+
+// The training state a checkpoint holds, so a file can carry it between backends.
+fn conformance_state(c: Case, p: [f32], opt: AdamW) -> TrainingState fails { std.Malformed } {
+    let tok = Tokenizer.restore(Vec.new<Merge>())?
+    TrainingState { g: c.g, p: copy_of(p), opt: AdamW { first: copy_of(opt.first), second: copy_of(opt.second), step: opt.step }, rng: Random { state: 1 }, tok, average: Vec.new<f32>() }
+}
+
+priv fn copy_of(x: [f32]) -> Vec<f32> {
+    let out = Vec.new<f32>()
+    for v in x { out.push(v) }
+    out
+}

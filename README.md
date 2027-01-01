@@ -52,8 +52,9 @@ A [Vulkan backend](docs/vulkan.md) is in progress. So far it has the matrix prod
 | Ship a worker and know its licences and notices | [Worker notices](docs/worker-notices.md) |
 | Use BloodTorch in a Blood package | [Install with the Scheduler grant](docs/library.md#install-from-github) · [One update](examples/one-step/main.blood) |
 | Build a model from layers | [Classifier](docs/classifier.md) · [GPT](docs/composable-gpt.md) · [Frozen GPT-2 for adapters](docs/gpt2-tape.md) · [LoRA adapters on it](docs/lora.md) · [BTP2 base of several GB](docs/btp2.md) · [Custom layer](docs/extending.md) |
-| Choose a backend or model size | [Supported operations](docs/compatibility.md) · [CUDA tensors](docs/cuda-tensors.md) · [Backend contract and device choice](docs/backend.md) · [Model shapes](docs/configuration.md#model-shapes) |
+| Choose a backend or model size | [Supported operations](docs/compatibility.md) · [CUDA tensors](docs/cuda-tensors.md) · [Backend contract and device choice](docs/backend.md) · [Conformance suite](docs/conformance.md) · [Model shapes](docs/configuration.md#model-shapes) |
 | Pair pictures with text for a host that trains on both | [Paired inputs](docs/paired-inputs.md) (input type and fixture only, no model reads it yet) |
+| Turn an image into patch embeddings | [Patch embedding](docs/patch-embedding.md) (CPU layer with gradients, no model reads it yet) |
 
 The dedicated GPT trainer can split a CPU batch across eight task groups. It merges gradients in a fixed order. To reproduce the next CPU update exactly, keep the data, worker count and optimizer settings the same. The composed GPT uses a single CPU thread unless the caller splits the batch with [`GptTape.parallel_backward`](docs/composable-gpt.md#threads). Then the group count is part of the recipe as well.
 
@@ -483,6 +484,7 @@ These studies compare configurations within BloodTorch. Each report records its 
 | [Accumulation](benchmarks/accumulation/README.md) | The 16-row enabled path processed 63,462 targets/s on CPU and 1,682,174 on CUDA. |
 | [Attention](benchmarks/attention/README.md) | At 4,096 positions tiling reduced sampled GPU growth from 204 to 84 MiB and cut throughput by 52%. |
 | [Precision](benchmarks/precision/README.md) | FP32 reached 2.30M targets/s. BF16 and FP16 each reached 1.63M on the same model. |
+| [BF16 matrix products](benchmarks/gemm/README.md) | cuBLAS BF16 ran 2.72 and 2.53 times faster than FP32 at the 1B shapes 2048×4096×1024 and 2048×2048×2048. |
 | [Streaming](benchmarks/stream/README.md) | Resident → streamed rates were 77,840 → 70,901 on CPU and 273,334 → 193,745 on CUDA, at 5.91486 bits/byte. |
 | [Vocabulary](benchmarks/vocabulary/README.md) | CPU and CUDA recorded 4.709327 bits/byte with 32,768 entries on a 32-target holdout. |
 | [Cached decoding](benchmarks/decode/README.md) | Cold → warm time to first token was 11.00 → 1.27 ms. Decode speed rose from 2,570 to 2,909 tokens/s. |
