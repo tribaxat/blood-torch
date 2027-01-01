@@ -8,13 +8,13 @@ Check it with `pwsh -NoProfile -File verify/worker_notices.ps1`. It builds both 
 
 | Item | Value |
 | --- | --- |
-| Source revision | `0e213b3`, the merge base of the commit that carries this page (main at the time), built by `runtime/build.ps1` and `runtime/build.ps1 -Gpu` on 31 December 2026 |
+| Source revision | `d2ac2fa`, the source of the integrated worker changes (#140, #145, #146, #131, #132) before this hash update, built by `runtime/build.ps1` and `runtime/build.ps1 -Gpu` on 1 January 2027 |
 | Blood | 0.0.25 (`#02fef4fd`), archive pinned by SHA-256 in `bootstrap.ps1` |
 | C compiler and linker | LLVM-MinGW 20261215 (clang 23, lld), pinned in `bootstrap.ps1` |
 | MSVC libraries and SDK | MSVC 14.44.35207, Windows SDK 10.0.26100.0 (link inputs, found by `scripts/windows.ps1`) |
 | CUDA | cuBLAS 13, file version `6,14,11,1341` for both DLLs, from `.tools/cu13` (placed by hand, not by `bootstrap.ps1`). The CUDA Toolkit version is **not recorded**: `.tools/cu13` holds only the two DLLs, `cuda.lib` and the licence text, with no version file. |
-| `bloodtorch-cpu.exe` | 1,068,032 bytes, SHA-256 `55D51631C3BE9879D1DD3A0E3E8568E8C82CBCC7E75342D91E63C4EDC33BF395` |
-| `bloodtorch-cuda.exe` | 1,360,384 bytes, SHA-256 `05C21DE34325233E8396CD117601D6604F0978F62CEEA4DFBCAA938968460158` |
+| `bloodtorch-cpu.exe` | 1,081,856 bytes, SHA-256 `E8481A4CD6869E41C2E281623DEA70D9C115E9BD8213C6EBDBD95517196A92DC` |
+| `bloodtorch-cuda.exe` | 1,379,840 bytes, SHA-256 `D9AAAC4ED245E790B6D6D0375410D82767396BD27C22B5BB04094C481D73DC2E` |
 | `cublas64_13.dll` | 51,572,848 bytes, SHA-256 `91200C2FF57B8477E94254A4501030D75E1BB35A2DE3A476E7AB66DF897CB046` |
 | `cublasLt64_13.dll` | 455,685,232 bytes, SHA-256 `8F54D7B3E5173BF2659F45BAD6AE789FFEF8218AB6254F10C0CC0CC5E3EC874C` |
 | `cuda.lib` (link input only) | 824,626 bytes, SHA-256 `A04F39CC51CFF314ED64892E5DCF49D9DC7601D50B6538A981AE74E787233AA9` |
