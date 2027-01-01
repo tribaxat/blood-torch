@@ -115,6 +115,25 @@ What the measurements say about the cause, which is an explanation and not a pro
 - The trained state is extreme. After 40 steps at a rate of 0.01 the adapter entries `B` reach about 0.4, the final stream reaches 37,501 and the largest scaled attention score of the float64 forward is 7,407 (recorded by the script as `attention_score_max`). One FP32 step at 7,407 is 4.9e-4, and a softmax that saturated on such scores multiplies a rounding of the score into its weights. The model of the bound leaves out this amplification, as it says, and the adapter forward, which rounds the two terms of every projection separately, lands just above it. The merged model, which rounds once, lands two orders below it.
 
 So the proposed script does not pass. The decision belongs to the owner: accept the merge criterion on the held-out loss (6.6e-6 measured against 4e-5) and the merged model against float64 (9.2e-6), with the adapter forward's distance to float64 recorded and not bounded; or ask for a fixture whose training does not drive the stream to the thousands (a lower rate or fewer steps, which changes the fixture and so needs a yes); or a bound that includes the attention scores, which would be derived before a new run and is not done here.
+
+### The second bound, derived after the failed run and before the next one
+
+Owner decision of 2027-01-01: derive a new bound that includes the amplification through attention scores and softmax, commit it before the run, keep the failed run in the record, and leave the fixture as it is (same rate, 40 steps, same seed). The failed run above stays as measured. The derivation, with the same text at the top of [`verify/lora.ps1`](../verify/lora.ps1), extends the first one by an attention term:
+
+- Assumption A1: the absolute error of every FP32 attention score is at most `e * M`, with `M` the largest absolute scaled score of the float64 forward over all blocks (`attention_score_max`), which also has to cover the error that `q` and `k` inherit from the stream.
+- Fact: softmax moves its weights by at most twice the largest change of a score, in the 1-norm (the sum of `p_i * |d_i - p.d|` is at most `2 * max |d|`). The attention output of a row then moves by at most `2 * e * M * V`, with `V` the largest absolute value entry of the value part of any qkv projection of the float64 forward (`value_max`, a new record line of the program; it was not known before this run).
+- Assumption A2: that error enters the residual stream with a gain of at most 1 through the output projection and the later blocks. The weights of the output projection and its adapter path are not bounded by the model. It adds `2 * L * e * M * V` to the stream error, in the unit of the first bound's `2 * L * e * S`.
+
+With the final norm and head of the first bound:
+
+    B_adapter = 2L * e * (S + M*V) * G * sqrt(W) * R / sigma
+    B_merged  = L * e * (3*S + 2*M*V) * G * sqrt(W) * R / sigma
+
+and the merged model is within `B_adapter + B_merged` of the adapter forward. Still left out: the error of `sigma`, the head product, LayerNorm and GELU amplification beyond `S`, and output-projection weights above 1. `M` and `V` are maxima over the whole run, so the bound can be loose by orders of magnitude where the softmax is not saturated.
+
+What the second bound knew: the failed run had already shown the adapter forward at 7.28e-4, the merged model at 9.2e-6, `S` = 37,501 and `M` = 7,407, and the attention term was added because of that run, so the bound is not a blind prediction. `V` was not known. The assumptions A1 and A2 and the factor 2 of the softmax step are mine and untested except by this run. If the run fails, it is reported and the bound is not changed again. The program gained the `value_max` line and the script reads it; the fixture, the rate, the steps and the seed are unchanged.
+
+The result of the run at the clean committed revision is recorded below.
 ## Limits
 
 CPU only and one thread, as the [frozen GPT-2](gpt2-tape.md#limits). Contexts up to 128 positions from a BTP1 file. The adapter targets the four linear projections only: no adapter on the embedding, the tied head, the norms or the biases, no dropout and no adapter stack. A merge of an adapter made with a position table longer than 128 rows needs the caller to keep that table: BTP1 stores 128 positions. The base hash and the tokenizer identity detect a different base or tokenizer, and BLAKE3 is not a signature: a file is not authenticated. Stage 2 (GPT-2 XL on one GPU, [#144](https://github.com/tribaxat/blood-torch/issues/144)) and a worker operation for adapters are not part of this.

@@ -17,8 +17,9 @@
 #   first run of this script measured 7.4e-4 between the two at this size, and that bound had no derivation for a trained adapter.
 #   It is recorded and the unit tests keep 2e-5 on the tiny model.
 #
-# The largest attention score of the float64 forward is recorded too (reload,attention_score_max): softmax amplifies the rounding of
-# large scores, which the model below leaves out.
+# The largest attention score and the largest value entry of the float64 forward are recorded (reload,attention_score_max and
+# reload,value_max): softmax amplifies the rounding of large scores. The first bound leaves that out and failed; the second (step 4
+# below) includes it.
 #
 # Derivation of B (committed before the run that checks it; when it fails, report it, never widen it). It is the model of the
 # stress bound of #141 (docs/gpt2-tape.md), with the quantities measured on the float64 forward of the adapted model:
@@ -39,6 +40,29 @@
 #      against the float64 forward of the adapter); it is not bounded on its own.
 #   The model leaves out amplification through attention and softmax, the error of the row standard deviation and the rounding of
 #   the head product, as for #141. The factors 2 and 3 are assumptions that this run tests, not a proof.
+#
+# FIRST BOUND FAILED, SECOND BOUND (2027-01-01, owner decision): the first bound above was checked at GPT-2 small at revision
+# 41edb67 and the adapter forward missed it: 7.28e-4 against B_adapter = 6.67e-4 (merged against float64 9.2e-6 and merged against
+# the adapter 7.4e-4 passed). That run recorded S = 37501 and attention_score_max M = 7407. The second bound below was written with
+# those two numbers and the 7.28e-4 known, so that it is not a blind prediction: its attention term is the part the first model left
+# out, and it was added because of that run. It is committed before the run that checks it, at the same fixture (same rate, same 40
+# steps, same seed). If it fails, report it; never widen it or derive a third one to fit.
+#   4. Attention. A score is the scaled dot product q.k/8 of two rows of 64 values. Assumption A1: the FP32 forward's absolute error
+#      in every score is at most e*M, with M the largest absolute scaled score of the float64 forward over all blocks (one FP32 step
+#      of the largest score, which also has to cover the error q and k inherit from the stream). The softmax of scores that move
+#      by at most d moves its weights by at most 2d in the 1-norm (the Jacobian diag(p)-p.p^T has an infinity-to-1 norm of 2:
+#      sum of p_i*|d_i - p.d| is at most 2*max|d|), so the attention output of one row moves by at most 2*e*M*V, with V the largest absolute value entry of the value
+#      part of any qkv projection of the float64 forward (recorded as value_max; not known before this run). Assumption A2: this
+#      error enters the residual stream with a gain of at most 1 through the output projection and the later blocks (the
+#      model does not bound the weights of the output projection or its adapter path). It adds
+#      2*L*e*M*V to the error of the stream, in the same unit as 2L*e*S, so with the same final norm and head as in 2.:
+#          B_adapter = 2L * e * (S + M*V) * G * sqrt(W) * R / sigma
+#          B_merged  = L * e * (3*S + 2*M*V) * G * sqrt(W) * R / sigma
+#      (the merged weights are still one more half rounding per addition, 3 against 2, and the attention term is the same).
+#      Merged against adapter is within B_adapter + B_merged. Also not modelled, as before: the error of sigma, the head product,
+#      the LayerNorm and GELU amplification beyond S, and weights of the output projection above 1. The bound can be loose by
+#      orders of magnitude when the softmax is not saturated, because M and V are maxima over the whole run; that is the price of
+#      a bound that uses only recorded maxima.
 # Not run in CI: the full model peaks near 4 GB, the base and merged files are 0.5 GB each and are deleted at the end. Run it alone, and
 # take the bigmem lock first when other work shares the machine. -Small uses 2 layers, 128 channels and 300 tokens to check the script.
 # Writes the raw output, hashes and metadata to a new folder in runs/.
@@ -64,7 +88,7 @@ $meta = [ordered]@{
     shape = $shape -join 'x'
     program_sha256 = (Get-FileHash "$PSScriptRoot/lora.blood.txt").Hash
     library_sha256 = (Get-FileHash "$root/lora.blood").Hash
-    bounds = 'held-out loss falls by 1.0; unloaded predictions exact; adapted differ by 1e-4; merged vs adapter loss 4e-5; adapter and merged logits within the derived bound of a float64 forward (adapter 2L, merged 3L times e*S*sqrt(W)*R/sigma); resumed run bit-identical'
+    bounds = 'held-out loss falls by 1.0; unloaded predictions exact; adapted differ by 1e-4; merged vs adapter loss 4e-5; adapter and merged logits within the derived bound of a float64 forward (second bound: adapter 2L*e*(S+M*V), merged L*e*(3S+2M*V), times sqrt(W)*R/sigma; the first bound without M*V failed at 41edb67); resumed run bit-identical'
 }
 $outputs = @{}
 Push-Location $dir
@@ -121,12 +145,16 @@ if ((Num reload reload adapter_loss) -ne $after) { throw "Reloaded adapter loss 
 # kept when this one fails.
 $eps = [math]::Pow(2,-23)
 $layers = [double]$shape[0]
-$scaleB = $eps*(Num reload reload stream_max)*1.0*[math]::Sqrt([double]$shape[1])*(Num reload reload wte_norm_max)/(Num reload reload sigma_min)
-$boundAdapter = 2*$layers*$scaleB
-$boundMerged = 3*$layers*$scaleB
+$streamMax = Num reload reload stream_max
+$attnTerm = (Num reload reload attention_score_max)*(Num reload reload value_max)
+$scaleB = $eps*1.0*[math]::Sqrt([double]$shape[1])*(Num reload reload wte_norm_max)/(Num reload reload sigma_min)
+$boundAdapter = 2*$layers*$scaleB*($streamMax + $attnTerm)
+$boundMerged = $layers*$scaleB*(3*$streamMax + 2*$attnTerm)
+$boundFirstAdapter = 2*$layers*$scaleB*$streamMax   # the first bound, recorded for comparison only
+$meta.logit_bound_adapter_first = $boundFirstAdapter
 $meta.logit_bound_adapter = $boundAdapter
 $meta.logit_bound_merged = $boundMerged
-Write-Host "Logit bounds against float64: adapter $boundAdapter, merged $boundMerged (stream $(Num reload reload stream_max), sigma $(Num reload reload sigma_min), embedding norm $(Num reload reload wte_norm_max))"
+Write-Host "Logit bounds against float64: adapter $boundAdapter, merged $boundMerged (first bound of the adapter $boundFirstAdapter; attention score max $(Num reload reload attention_score_max), value max $(Num reload reload value_max), stream $(Num reload reload stream_max), sigma $(Num reload reload sigma_min), embedding norm $(Num reload reload wte_norm_max))"
 $logitFailures = @()
 if (-not ((Num reload reload adapter_vs_f64) -le $boundAdapter)) { $logitFailures += "Adapter forward differs from float64 by $(Num reload reload adapter_vs_f64), bound $boundAdapter" }
 if (-not ((Num reload reload merged_vs_f64) -le $boundMerged)) { $logitFailures += "Merged model differs from float64 by $(Num reload reload merged_vs_f64), bound $boundMerged" }

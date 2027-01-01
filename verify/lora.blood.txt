@@ -170,8 +170,9 @@ fn ref_dense(x: [f64], p: [f32], d: bloodtorch.Dense, a: [f32], b: [f32], rank: 
     y
 }
 
-// `scores` gets the largest absolute scaled attention score of every block (a record: softmax amplifies rounding of large scores).
-fn ref_forward(g: bloodtorch.GPT, p: [f32], spec: bloodtorch.LoraSpec, ps: bloodtorch.ParamSet, ids: [u64], time: u64, mut logits: Vec<f64>, mut scores: Vec<f64>) -> Vec<f64> {
+// `scores` gets the largest absolute scaled attention score of every block and `values` the largest absolute value entry of its
+// qkv projection: the quantities of the attention term of the bound in verify/lora.ps1.
+fn ref_forward(g: bloodtorch.GPT, p: [f32], spec: bloodtorch.LoraSpec, ps: bloodtorch.ParamSet, ids: [u64], time: u64, mut logits: Vec<f64>, mut scores: Vec<f64>, mut values: Vec<f64>) -> Vec<f64> {
     let w = g.width
     let n = ids.len()
     let none: [f32] = []
@@ -193,6 +194,9 @@ fn ref_forward(g: bloodtorch.GPT, p: [f32], spec: bloodtorch.LoraSpec, ps: blood
             } else { la.push(none); lb.push(none) }
         }
         let qkv = ref_dense(ref_ln(x,p,blk.n1,w),p,ds[0],la[0],lb[0],spec.rank,scale)
+        let vtop: f64 = 0.0
+        for r in 0..n { for j in 0..w { vtop = std.f64.max(vtop,std.f64.abs(qkv[r*3*w+2*w+j])) } }
+        values.push(vtop)
         let att = Vec.filled<f64>(n*w,0.0)
         let sc = Vec.filled<f64>(time,0.0)
         let top: f64 = 0.0
@@ -282,7 +286,8 @@ fn reload(dir: str, vocab: u64) needs { std.sys.Stdio, std.sys.Fs } fails { std.
     // The float64 reference of the adapted forward, and of the merged weights alone: see the derivation in verify/lora.ps1.
     let want = Vec.new<f64>()
     let scores = Vec.new<f64>()
-    let stream = ref_forward(base.g,base.p,file.spec,file.ps,held_ids,LEN,mut want,mut scores)
+    let values = Vec.new<f64>()
+    let stream = ref_forward(base.g,base.p,file.spec,file.ps,held_ids,LEN,mut want,mut scores,mut values)
     let w = base.g.width
     let smax: f64 = 0.0
     let sigma: f64 = 1.0e30
@@ -302,10 +307,14 @@ fn reload(dir: str, vocab: u64) needs { std.sys.Stdio, std.sys.Fs } fails { std.
     }
     let merged_want = Vec.new<f64>()
     let spare = Vec.new<f64>()
-    let _ = ref_forward(merged.g,merged.p,sp,empty,held_ids,LEN,mut merged_want,mut spare)
+    let spare_values = Vec.new<f64>()
+    let _ = ref_forward(merged.g,merged.p,sp,empty,held_ids,LEN,mut merged_want,mut spare,mut spare_values)
     let score_max: f64 = 0.0
     for s in scores { score_max = std.f64.max(score_max,s) }
+    let value_max: f64 = 0.0
+    for v in values { value_max = std.f64.max(value_max,v) }
     out("reload,attention_score_max,$score_max")?
+    out("reload,value_max,$value_max")?
     out("reload,stream_max,$smax")?
     out("reload,sigma_min,$sigma")?
     out("reload,wte_norm_max,$wn")?
