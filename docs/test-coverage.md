@@ -54,6 +54,7 @@ it already owns the behavior. The last column names extra scripts under `verify/
 | adapter, translation | Rank-four and recall gradients, target-only writes, history reset, BTA1 round trip and malformed data | training_tests, translation_tests | adapters.ps1 |
 | concordance, inspect | Suffix backoff, local repetition, row isolation, index checksum and context truncation | concordance_tests, training_tests | inspection.ps1 |
 | paired, paired_scenes | Channel order, 0 to 1 normalization, UTF-8 ids and target masks, identity and digest, refusals of nonfinite, out-of-range, mismatched and oversized input before allocation, the deterministic scene fixture, whole-composition splits and shared-scene refusals | paired_tests | vision_inputs.ps1 |
+| reference | Exact IDs for empty, multilingual and whitespace text, both context boundaries, rows and greedy tokens bit equal to the cached decoder, equal bytes after a reload, a swapped token order and a swapped position mapping each refused, each damaged field, another model, tokenizer or version refused, unsupported models | reference_tests | None. Run `reference` and `reference-check` [by hand](reference-fixtures.md#create-and-check) for a clean process |
 
 For example, when editing [Translation.apply](../translation.blood), extend
 [translation_tests.blood](../translation_tests.blood) using the [root conventions](../AGENTS.md#files-and-tests).
@@ -73,7 +74,7 @@ to the shared protocol only. Check device-specific implementations separately.
 
 | Entry point or operations | What to verify | Checks under `verify/` |
 | --- | --- | --- |
-| CLI main and files | `config`, `plan`, `train`, `train-v3`, `score`, `eval`, overwrite refusal and malformed checkpoints | config.ps1, memory.ps1, cli.ps1 |
+| CLI main and files | `config`, `plan`, `train`, `train-v3`, `score`, `eval`, overwrite refusal and malformed checkpoints. `reference` and `reference-check` have no script yet | config.ps1, memory.ps1, cli.ps1 |
 | Open, `plan`, `context` | Model defaults, budgets, refusal without replacing the job, frozen model restrictions | config.ps1, batches.ps1, memory.ps1, worker-boundaries.ps1 |
 | Opening reply fields | Order and values of the old fields, version, protocol, limits against source constants, refusals beyond a limit with the `open_failed` reply, CUDA device name and memory | worker_handshake.ps1, training_tests |
 | [Predictor descriptor](../runtime/README.md#predictor-descriptor) | Exact JSON equality across byte, merged, memory and reattached index reloads. Missing and disabled components, combined readouts, frozen identity, precision, average, unsupported versions and formats | [training_tests.blood](../training_tests.blood) with `.tools/bin/blood.exe test -k "predictor descriptor"` after [session setup](stack.md#commands). These exercise the encoder and version selection in memory. The handshake script checks the default opening reply only. |

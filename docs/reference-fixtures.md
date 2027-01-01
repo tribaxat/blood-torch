@@ -1,0 +1,112 @@
+# Reference tokens and logits
+
+Use this fixture to check another runtime against BloodTorch's CPU path
+([#153](https://github.com/tribaxat/blood-torch/issues/153)). It holds the exact
+token IDs, every logit at every position and a greedy continuation for five short
+texts, with fingerprints of the model and tokenizer that produced them.
+
+## Create and check
+
+Build with `pwsh -NoProfile -File build.ps1`, then use two fresh paths:
+
+```powershell
+.\bloodtorch.exe reference runs/reference.bt runs/reference.json
+.\bloodtorch.exe reference-check runs/reference.bt runs/reference.json
+```
+
+The first command writes a synthetic BT03 model and its fixture, and prints the
+BLAKE3 of both files. The second is a separate process. It loads the model file,
+captures everything again, requires equal bytes, runs the
+[negative controls](#negative-controls) and prints their distances. A difference
+gives `Reference refused:` with the case and position, and a nonzero exit code.
+Neither command needs a GPU, Python or PyTorch, and existing files are never
+replaced.
+
+The model has 2 layers of width 32, a vocabulary of 264 (bytes, the document
+marker and seven merges) and seeded weights. It is not trained, so its
+continuations are not meaningful text. Its weights are eight times wider than
+the training initialization, which makes attention and its positions visible in
+the logits.
+
+## Cases
+
+| Name | Text | Checks |
+| --- | --- | --- |
+| `empty` | No bytes | The document marker 256 alone gives one row |
+| `multilingual` | English, French, Chinese, Russian, Hebrew and a joined emoji | Multi-byte characters, with and without merges |
+| `whitespace` | Repeated spaces, tab, CR, LF and U+3000 | Whitespace is kept, one token per character unless a single space joins the next word |
+| `context_full` | 127 digits | Exactly 128 IDs, one full window |
+| `context_crossed` | 130 digits | 131 IDs, so a second window of 3 starts again at position 0 |
+
+## Layout
+
+The file is one line of JSON. `reference_version` is 1. A change to any rule
+below needs a new version.
+
+| Field | Meaning |
+| --- | --- |
+| `context` | Window length in tokens |
+| `model_blake3` | BLAKE3 of the weight-only model file, as written by `reference` |
+| `tokenizer_blake3` | BLAKE3 of the tokenizer kind and merge pairs in rank order (`Tokenizer.identity` in [lora.blood](../lora.blood)) |
+| `scoring` | Raw logits for the next token, before softmax. Windows are consecutive without overlap, and positions restart at 0 in each, as in the worker's `score` |
+| `greedy` | At most 16 tokens at temperature 0. The lowest ID wins a tie. Each step reads the newest `context` tokens from position 0, as in the worker's `generate`. ID 256 ends the text and is not stored |
+| `precision` | FP32 arithmetic and storage. Each logit is the unsigned integer value of its IEEE 754 binary32 bits |
+| `predictor` | The [predictor descriptor](../runtime/README.md#predictor-descriptor) of the loaded model |
+| `cases` | `name`, `text`, `ids`, `positions`, `logits`, `greedy` and `stop` (`length` or `eos`) |
+
+`ids` starts with the document marker. `positions[i]` is the position of `ids[i]`
+in its window. `logits[i]` is the whole vocabulary row after reading `ids[i]`.
+
+## Compare another runtime
+
+1. Check `model_blake3` against the model file before loading it.
+2. Encode each `text` and require equal `ids`.
+3. Run the windows given by `positions` and compare each row with `logits`.
+4. Continue greedily and require equal `greedy` and `stop`.
+
+IDs, positions and continuations must be exact. `reference-check` uses tolerance
+0, which compares bits and is meant for repeats of one build on one machine.
+Another runtime, compiler or processor may round differently, so choose and
+record an absolute logit tolerance for it. Keep it below both distances that
+`reference-check` prints. Otherwise it would also accept wrong positions or
+tokens. No tolerance for another runtime has been measured here.
+
+In Blood, `reference_check(text, state, tolerance)` takes that tolerance and
+returns a `ReferenceError` naming the first mismatch. `reference_fixture(state, context)`
+captures the same texts for your own model. It refuses learned memory, adapters,
+translation readouts and imported GPT-2 models. See [reference.blood](../reference.blood).
+
+## Negative controls
+
+`reference_positioned` is a second forward pass with an explicit position for
+each token. With the recorded positions it must reproduce every first window bit
+for bit. The check then makes one change at a time in each case that has two
+different neighbouring tokens (all but `empty`):
+
+- **Token order.** Swap the two tokens and keep the positions.
+- **Position mapping.** Swap the two positions and keep the tokens.
+
+Each must move at least one logit by more than 0.001, and by more than the
+tolerance in use. The printed `token_order` and `positions` are the smallest such
+distances over the cases. Adding one offset to all positions is not a control:
+rotary attention depends on relative positions, so the logits stay the same up to
+rounding.
+
+## Tests and record
+
+[reference_tests.blood](../reference_tests.blood) checks hand-written IDs, both
+context boundaries, bit equality with the [cached decoder](library.md#cached-cpu-decoding),
+a byte-identical repeat after a reload, both controls fed to the checker as
+fixtures, and a refusal for each damaged field. After the
+[session setup](stack.md#commands):
+
+```powershell
+.tools\bin\blood.exe test -k "reference fixture"
+.tools\bin\blood.exe test -k "reference check"
+.tools\bin\blood.exe test -k "reference rows"
+.tools\bin\blood.exe test -k "reference capture"
+```
+
+When recording a run, keep the build revision, both BLAKE3 values, the commands,
+the tolerance and the full output of `reference-check`, including any failure.
+No run is recorded yet.

@@ -26,6 +26,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Extending](extending.md) | Add your own layer, backward rule and device declaration, or see which operators a convolutional or policy model still needs (0.5.0) |
 | [Optimizers](optimizers.md) | Update named parameters, schedule the rate and save the state (0.5.0) |
 | [Worker guide](../runtime/README.md) | Control training through JSON lines or [inspect a loaded predictor](../runtime/README.md#predictor-descriptor) |
+| [Reference fixtures](reference-fixtures.md) | Check another runtime against exact token IDs, logits and greedy continuations ([#153](https://github.com/tribaxat/blood-torch/issues/153)) |
 | [Worker notices](worker-notices.md) | List the licences, notices and DLLs a host must know before it ships a worker ([#150](https://github.com/tribaxat/blood-torch/issues/150)) |
 | [Configuration](configuration.md) | Choose a model shape or look up historical settings |
 | [Memory](memory.md) | Estimate or limit memory before training |

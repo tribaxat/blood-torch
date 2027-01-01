@@ -1,0 +1,174 @@
+namespace bloodtorch
+
+priv fn rf_refusal(text: str, s: TrainingState, tolerance: f32) -> Option<ReferenceError> {
+    try { let _ = reference_check(text,s,tolerance)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn rf_capture_refusal(s: TrainingState, context: u64) -> Option<ReferenceError> {
+    try { let _ = reference_fixture(s,context)?; Option.None } catch { e => .Some(e) }
+}
+
+// Replace the first rows of a case by the logits of another forward pass.
+priv fn rf_replace_rows(mut cases: [ReferenceCase], item: u64, logits: [f32], vocab: u64) {
+    for r in 0..(logits.len()/vocab) {
+        for j in 0..vocab { cases[item].logits[r][j] = logits[r*vocab+j].to_bits().to_u64() }
+    }
+}
+
+test "reference fixture records exact ids for empty, multilingual and whitespace text" {
+    let s = reference_model()?
+    let cases = ref_cases(s,128)?
+    assert cases.len() == 5 && s.g.vocab == 264
+    assert cases[0].text == "" && cases[0].ids == [256u64].to_vec() && cases[0].logits.len() == 1
+    // "the", " café" and the first character of the Chinese greeting use merges.
+    let expected = [256u64,258,32,99,97,102,260,32,262,229,165,189]
+    for i in 0..expected.len() { assert cases[1].ids[i] == expected[i] }
+    assert cases[2].ids == [256u64,32,32,9,259,13,10,10,227,128,128,32,32,98,32,32].to_vec()
+    for c in cases {
+        assert s.tok.text(c.ids)? == c.text
+        assert c.positions.len() == c.ids.len() && c.logits.len() == c.ids.len()
+        for row in c.logits { assert row.len() == s.g.vocab }
+        if c.stop == "length" { assert c.greedy.len() == REFERENCE_GREEDY } else { assert c.stop == "eos" && c.greedy.len() < REFERENCE_GREEDY }
+    }
+}
+
+test "reference fixture restarts positions after a full context and not one token earlier" {
+    let s = reference_model()?
+    let cases = ref_cases(s,128)?
+    assert cases[3].ids.len() == 128 && cases[3].positions[127] == 127
+    let c = cases[4]
+    assert c.ids.len() == 131 && c.positions[127] == 127 && c.positions[128] == 0 && c.positions[130] == 2
+    // The second window sees none of the first.
+    let pred = s.g.forward(s.p,c.ids[128..131],3)
+    for j in 0..(3*s.g.vocab) { assert c.logits[128+j/s.g.vocab][j%s.g.vocab] == pred.logits[j].to_bits().to_u64() }
+    // The first continuation step instead reads the newest 128 tokens.
+    let recent = s.g.forward(s.p,c.ids[3..131],128)
+    let id = draw_token(mut recent.logits,127*s.g.vocab,s.g.vocab,0.0,mut Random { state: 9 })
+    let first = if c.greedy.is_empty() { 256u64 } else { c.greedy[0] }
+    assert id == first
+}
+
+test "reference rows and greedy continuations equal the cached decoder bit for bit" {
+    let s = reference_model()?
+    for c in ref_cases(s,128)? {
+        let d = CachedDecoder.new(s.g,128)
+        for i in 0..c.ids.len() {
+            let row = d.logits(s.p,1,c.ids[(i-c.positions[i])..(i+1)])
+            for j in 0..row.len() { assert row[j].to_bits().to_u64() == c.logits[i][j] }
+        }
+        let all = c.ids.clone()
+        for id in c.greedy {
+            let n = std.num.min(128,all.len())
+            let row = d.logits(s.p,1,all[(all.len()-n)..all.len()])
+            assert draw_token(mut row,0,s.g.vocab,0.0,mut Random { state: 1 }) == id
+            all.push(id)
+        }
+    }
+}
+
+test "reference fixture repeats byte for byte from a reloaded model and passes its check" {
+    let s = reference_model()?
+    let text = reference_fixture(s,128)?
+    let loaded = restore_training(checkpoint(s,false),7,false)?
+    assert reference_fixture(loaded,128)? == text
+    let report = reference_check(text,loaded,0.0)?
+    // The empty text has no two tokens to swap.
+    assert report.cases == 5 && report.controls == 4
+    assert report.token_order > REFERENCE_MARGIN && report.positions > REFERENCE_MARGIN
+    let doc = std.json.Cursor.new(text)
+    assert doc.field("precision")?.field("dtype")?.as_str()? == "fp32"
+    assert doc.field("scoring")?.field("logits")?.as_str()? == "raw"
+    assert doc.field("predictor")?.field("prediction")?.as_str()? == "base"
+    assert doc.field("model_blake3")?.as_str()? == reference_blake3(checkpoint(s,false))
+}
+
+test "reference check rejects a changed token order and a changed position mapping independently" {
+    let s = reference_model()?
+    let cases = ref_cases(s,128)?
+    let n = cases[1].ids.len()
+    let v = s.g.vocab
+    // Control: the same path without a perturbation is accepted.
+    let same = cases.clone()
+    rf_replace_rows(mut same,1,reference_positioned(s.g,s.p,cases[1].ids,cases[1].positions),v)
+    assert rf_refusal(ref_json(s,128,same),s,0.0) is .None
+    let order = cases.clone()
+    rf_replace_rows(mut order,1,reference_positioned(s.g,s.p,ref_swapped(cases[1].ids,1),cases[1].positions),v)
+    assert rf_refusal(ref_json(s,128,order),s,REFERENCE_MARGIN) is .Some(ReferenceError.Logits { .. })
+    let places = cases.clone()
+    rf_replace_rows(mut places,1,reference_positioned(s.g,s.p,cases[1].ids,ref_swapped(cases[1].positions,1)),v)
+    assert rf_refusal(ref_json(s,128,places),s,REFERENCE_MARGIN) is .Some(ReferenceError.Logits { .. })
+    // Rotary attention depends on relative positions, so a common offset is no negative control.
+    let shifted = Vec.new<u64>()
+    for i in 0..n { shifted.push(i+1) }
+    assert ref_distance(cases[1].logits,reference_positioned(s.g,s.p,cases[1].ids,shifted),v) < REFERENCE_MARGIN
+}
+
+test "reference check names each damaged field and applies the tolerance to logits only" {
+    let s = reference_model()?
+    let cases = ref_cases(s,128)?
+    let text = ref_json(s,128,cases)
+    assert rf_refusal(text,s,0.0) is .None
+    let bit = cases.clone()
+    bit[1].logits[2][3] = bit[1].logits[2][3] ^ 1
+    assert rf_refusal(ref_json(s,128,bit),s,0.0) == .Some(ReferenceError.Logits { item: 1, position: 2, id: 3 })
+    assert rf_refusal(ref_json(s,128,bit),s,0.0001) is .None
+    bit[1].logits[2][3] = 2143289344 // NaN
+    assert rf_refusal(ref_json(s,128,bit),s,0.0001) == .Some(ReferenceError.Logits { item: 1, position: 2, id: 3 })
+    bit[1].logits[2][3] = 4294967296 // One past 32 bits
+    assert rf_refusal(ref_json(s,128,bit),s,0.0001) == .Some(ReferenceError.Logits { item: 1, position: 2, id: 3 })
+    let ids = cases.clone()
+    ids[2].ids[3] = 10
+    assert rf_refusal(ref_json(s,128,ids),s,0.0001) == .Some(ReferenceError.Tokens { item: 2, at: 3 })
+    let places = cases.clone()
+    places[4].positions[128] = 128
+    assert rf_refusal(ref_json(s,128,places),s,0.0001) == .Some(ReferenceError.Positions { item: 4, at: 128 })
+    let greedy = cases.clone()
+    greedy[0].greedy.push(65)
+    assert rf_refusal(ref_json(s,128,greedy),s,0.0001) == .Some(ReferenceError.Greedy { item: 0 })
+    let renamed = cases.clone()
+    renamed[3].name = "other"
+    assert rf_refusal(ref_json(s,128,renamed),s,0.0001) == .Some(ReferenceError.Case { item: 3 })
+    let short = Vec.new<ReferenceCase>()
+    for i in 0..4 { short.push(cases[i].clone()) }
+    assert rf_refusal(ref_json(s,128,short),s,0.0001) == .Some(ReferenceError.Case { item: 4 })
+}
+
+test "reference check refuses another model, tokenizer, version, header and invalid tolerance" {
+    let s = reference_model()?
+    let text = reference_fixture(s,128)?
+    assert rf_refusal(text,s,0.0) is .None
+    let weights = s.clone()
+    weights.p[0] = weights.p[0]+1.0
+    assert rf_refusal(text,weights,0.0001) == .Some(ReferenceError.Model)
+    // The same vocabulary size with one other merge.
+    let pairs = s.tok.merges.clone()
+    pairs[6] = Merge { left: 65, right: 66 }
+    let tokens = s.clone()
+    tokens.tok = Tokenizer.restore(pairs)?
+    assert rf_refusal(text,tokens,0.0001) == .Some(ReferenceError.Tokenizer)
+    let prefix = "{\"reference_version\":1"
+    assert text.starts_with(prefix)
+    let rest = text[prefix.len()..text.len()]
+    assert rf_refusal("{\"reference_version\":2$rest",s,0.0001) == .Some(ReferenceError.Version { found: 2 })
+    assert rf_refusal("$prefix,\"note\":0$rest",s,0.0001) == .Some(ReferenceError.Header)
+    assert rf_refusal("{}",s,0.0) == .Some(ReferenceError.Format)
+    assert rf_refusal("$text ",s,0.0) is .Some(_)
+    let invalid: [f32; 3] = [-0.001,std.f32.from_bits(0x7fc00000),std.f32.from_bits(0x7f800000)]
+    for bad in invalid {
+        assert rf_refusal(text,s,bad) == .Some(ReferenceError.Tolerance)
+    }
+}
+
+test "reference capture refuses learned memory, readouts and unsupported contexts" {
+    let s = reference_model()?
+    assert rf_capture_refusal(s,128) is .None
+    for context in [0u64,127,4128] { assert rf_capture_refusal(s,context) == .Some(ReferenceError.Unsupported) }
+    let adapted = s.clone()
+    adapted.adapter = .Some(Adapter.new(s.g,false,42))
+    assert rf_capture_refusal(adapted,128) == .Some(ReferenceError.Unsupported)
+    let memory = TrainingState.new("1x32",Tokenizer.restore([])?,true,42)?
+    assert rf_capture_refusal(memory,128) == .Some(ReferenceError.Unsupported)
+    let broken = s.clone()
+    broken.p[0] = std.f32.from_bits(0x7f800000)
+    assert rf_capture_refusal(broken,128) is .Some(ReferenceError.Nonfinite { .. })
+}

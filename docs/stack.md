@@ -79,6 +79,7 @@ No single local command matches CI. `build.ps1` covers its library step. Select 
 | Correctness thresholds against the CPU reference | [Baseline](baseline.md#what-must-match) |
 | Library API | [Library guide](library.md) |
 | Paired image and text inputs, preprocessing version 1 | [Paired inputs](paired-inputs.md) |
+| Reference tokens, logits and continuations, version 1 | [Reference fixtures](reference-fixtures.md) |
 
 ## Boundaries
 
