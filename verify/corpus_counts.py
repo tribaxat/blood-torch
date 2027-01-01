@@ -6,10 +6,12 @@ Run with an isolated interpreter that can import pyarrow, for example
   py -V:Astral/CPython3.13.14 -I verify/corpus_counts.py --shards <folder> --libs <folder holding pyarrow> --out <json>
 
 Method: the one in corpus/README.md, with a hashed index instead of the
-quadratic reference in verify/corpus_record.ps1. --crosscheck N compares the
-indexed removals of the first N documents with a quadratic reference written
-from the same rules; a planted copy of a held-out document and of a training
-document is appended to the real stream and must be removed.
+quadratic reference in verify/corpus_record.ps1. The benchmark step uses the
+same shingle test against one reference text per benchmark row (see
+benchmark_references). --crosscheck N compares the indexed removals of the
+first N documents with a quadratic reference written from the same rules;
+planted copies of held-out, benchmark and training documents are appended to
+the real stream and must be removed.
 """
 import argparse, array, bisect, hashlib, json, os, re, sys, time
 from concurrent.futures import ProcessPoolExecutor
@@ -37,58 +39,95 @@ def is_heldout(doc_id):
     return int.from_bytes(hashlib.sha256(doc_id.encode('utf-8')).digest()[:8], 'big') % 1000 == 0
 
 
+def benchmark_references(folder):
+    """One reference text per benchmark row: the prompt and every answer choice, joined by a space.
+    Returns (texts, rows per file name). The answer key is a letter or index, so it adds no text."""
+    texts, per = [], {}
+    for name in sorted(os.listdir(folder)):
+        if not name.endswith('.parquet'):
+            continue
+        t = pq.ParquetFile(os.path.join(folder, name)).read().to_pylist()
+        cols = set(t[0])
+        for r in t:
+            if 'endings' in r:                       # HellaSwag
+                parts = [r['ctx']] + list(r['endings'])
+            elif 'goal' in r:                        # PIQA
+                parts = [r['goal'], r['sol1'], r['sol2']]
+            elif 'question_stem' in r:               # OpenBookQA
+                parts = [r['question_stem']] + list(r['choices']['text'])
+            elif isinstance(r.get('choices'), dict):  # ARC
+                parts = [r['question']] + list(r['choices']['text'])
+            elif 'choices' in r:                     # MMLU
+                parts = [r['question']] + list(r['choices'])
+            else:
+                raise SystemExit(f'unknown benchmark columns in {name}: {sorted(cols)}')
+            texts.append(' '.join(parts))
+        per[name] = len(t)
+    return texts, per
+
+
 def contained(n, ref_size, doc_size):
     return n > 0 and (n / ref_size >= 0.5 or n / doc_size >= 0.5)
 
 
 # ---- workers ----
-HIDX = HSIZE = HELD = None
+HIDX = HSIZE = BIDX = BSIZE = HELD = None
 
 
-def init(hdocs, held, libs):
-    global HIDX, HSIZE, HELD, pq
+def build_index(docs):
+    idx, size = {}, {}
+    for g, t in docs:
+        sh = shingles(t)
+        size[g] = len(sh)
+        for s in sh:
+            v = idx.get(s)
+            idx[s] = g if v is None else ((v,) if type(v) is int else v) + (g,)
+    return idx, size
+
+
+def init(hdocs, bdocs, held, libs):
+    global HIDX, HSIZE, BIDX, BSIZE, HELD, pq
     sys.path.insert(0, libs)
     import pyarrow.parquet as pq
-    HIDX, HSIZE, HELD = {}, {}, held
-    for g, t in hdocs:
-        sh = shingles(t)
-        HSIZE[g] = len(sh)
-        for s in sh:
-            v = HIDX.get(s)
-            HIDX[s] = g if v is None else ((v,) if type(v) is int else v) + (g,)
+    HELD = held
+    HIDX, HSIZE = build_index(hdocs)
+    BIDX, BSIZE = build_index(bdocs)
 
 
-def matches_heldout(sh):
+def matches(idx, size, sh):
     cnt = {}
     for s in sh:
-        v = HIDX.get(s)
+        v = idx.get(s)
         if v is None:
             continue
         for g in ((v,) if type(v) is int else v):
             cnt[g] = cnt.get(g, 0) + 1
-    return any(contained(n, HSIZE[g], len(sh)) for g, n in cnt.items())
+    return any(contained(n, size[g], len(sh)) for g, n in cnt.items())
 
 
 def process(task):
-    """Stage A: held-out overlap, then prefix entries of the survivors for the near-duplicate join."""
+    """Stage A: held-out overlap, benchmark text, then prefix entries of the survivors for the near-duplicate join."""
     if task[0] == 'rg':
         _, path, rg, start, take = task
         texts = pq.ParquetFile(path).read_row_group(rg, columns=['text']).column(0).to_pylist()[:take]
         docs = [(start + i, t) for i, t in enumerate(texts) if start + i not in HELD]
     else:
         docs = task[1]
-    removed, parts, kept = [], [array.array('Q') for _ in range(PARTS)], 0
+    removed, removed_b, parts, kept = [], [], [array.array('Q') for _ in range(PARTS)], 0
     for g, t in docs:
         sh = shingles(t)
-        if matches_heldout(sh):
+        if matches(HIDX, HSIZE, sh):
             removed.append(g)
+            continue
+        if matches(BIDX, BSIZE, sh):
+            removed_b.append(g)
             continue
         kept += 1
         hs = sorted({h64(s) for s in sh})
         n = len(hs)
         for h in hs[:n - (4 * n + 4) // 5 + 1]:  # prefix filter, exact for Jaccard 0.8
             parts[h % PARTS].extend((h, g << 32 | n))
-    return removed, kept, [p.tobytes() for p in parts]
+    return removed, removed_b, kept, [p.tobytes() for p in parts]
 
 
 def join_partition(path):
@@ -134,15 +173,19 @@ def read_texts(path, rg, start, take, want):
     return {g: t[g - start] for g in want}
 
 
-def reference(docs, heldout):
+def reference(docs, heldout, bench):
     """Quadratic reference for the same rules; docs and heldout are lists of (id, text)."""
     hs = [shingles(t) for _, t in heldout]
-    steps = {'heldout_overlap': [], 'near_duplicate': []}
+    bs = [shingles(t) for _, t in bench]
+    steps = {'heldout_overlap': [], 'benchmark': [], 'near_duplicate': []}
     kept = []
     for i, t in docs:
         s = shingles(t)
         if any(contained(len(h & s), len(h), len(s)) for h in hs):
             steps['heldout_overlap'].append(i)
+            continue
+        if any(contained(len(b & s), len(b), len(s)) for b in bs):
+            steps['benchmark'].append(i)
             continue
         dup = False
         for k in kept:
@@ -161,6 +204,7 @@ def main():
     global LIBS
     ap = argparse.ArgumentParser()
     ap.add_argument('--shards', required=True)
+    ap.add_argument('--benchmarks', required=True, help='folder of the benchmark Parquet files')
     ap.add_argument('--libs', required=True)
     ap.add_argument('--out', required=True)
     ap.add_argument('--tmp', required=True, help='new empty folder for hashed partitions; removed at the end')
@@ -199,6 +243,10 @@ def main():
     held_tokens = sum(toks[g] for g in held)
     log(f'held-out {len(held)} documents, {held_tokens} tokens')
 
+    btexts, bper = benchmark_references(a.benchmarks)
+    bdocs = list(enumerate(btexts))
+    log(f'benchmark references {len(bdocs)} from {len(bper)} files')
+
     # Held-out texts.
     hdocs = []
     for f, rg, start, n in groups:
@@ -212,6 +260,8 @@ def main():
     train_g = next(g for g in range(1, n_sub) if g not in held)
     train_text = read_texts(*next((f, rg, s, n) for f, rg, s, n in groups if s <= train_g < s + n), [train_g])[train_g]
     h0, h1, h2 = hdocs[0][1], hdocs[1][1], hdocs[2][1]
+    b0, b1, b2 = btexts[0], btexts[len(btexts) // 2], btexts[-1]
+    bw = b2.split(' ')
     w0 = h0.split(' ')
     w2 = h2.split(' ')
     plants = {
@@ -220,16 +270,20 @@ def main():
         'heldout_embedded': train_text[:3000] + ' ' + h1 + ' ' + train_text[3000:6000],
         'heldout_fifth_only': ' '.join(w2[:max(8, len(w2) // 5)]) + ' ' + ' '.join(f'qx{i}' for i in range(4 * len(w2))),
         'training_exact': train_text,
+        'benchmark_exact': b0,
+        'benchmark_embedded': train_text[:3000] + ' ' + b1 + ' ' + train_text[3000:6000],
+        'benchmark_quarter_only': ' '.join(bw[:max(8, len(bw) // 4)]) + ' ' + ' '.join(f'qy{i}' for i in range(4 * len(bw))),
     }
     names = list(plants)
     tasks.append(('docs', [(n_sub + i, plants[k]) for i, k in enumerate(names)]))
 
     os.makedirs(a.tmp)
     files_out = [open(os.path.join(a.tmp, f'p{p:02d}.bin'), 'wb') for p in range(PARTS)]
-    removed_heldout, kept_count = [], 0
-    with ProcessPoolExecutor(a.workers, initializer=init, initargs=(hdocs, held, LIBS)) as ex:
-        for i, (rem, kept, parts) in enumerate(ex.map(process, tasks, chunksize=1)):
+    removed_heldout, removed_bench, kept_count = [], [], 0
+    with ProcessPoolExecutor(a.workers, initializer=init, initargs=(hdocs, bdocs, held, LIBS)) as ex:
+        for i, (rem, remb, kept, parts) in enumerate(ex.map(process, tasks, chunksize=1)):
             removed_heldout += rem
+            removed_bench += remb
             kept_count += kept
             for fo, b in zip(files_out, parts):
                 fo.write(b)
@@ -237,7 +291,7 @@ def main():
                 log(f'stage A {i}/{len(tasks)}')
         for fo in files_out:
             fo.close()
-        log(f'stage A done: held-out overlap removed {len(removed_heldout)}, survivors {kept_count}')
+        log(f'stage A done: held-out overlap removed {len(removed_heldout)}, benchmark removed {len(removed_bench)}, survivors {kept_count}')
 
         # Stage B.
         pairs, biggest, total = set(), 0, 0
@@ -284,8 +338,9 @@ def main():
     log(f'stage C done: {sum(len(v) for v in edges.values())} verified pairs, near-duplicates removed {len(removed_dup)}')
 
     real_heldout_rem = [g for g in removed_heldout if g < n_sub]
+    real_bench = [g for g in removed_bench if g < n_sub]
     real_dup = sorted(g for g in removed_dup if g < n_sub)
-    planted = {k: ('heldout_overlap' if n_sub + i in removed_heldout else 'near_duplicate' if n_sub + i in removed_dup else 'kept')
+    planted = {k: ('heldout_overlap' if n_sub + i in removed_heldout else 'benchmark' if n_sub + i in removed_bench else 'near_duplicate' if n_sub + i in removed_dup else 'kept')
                for i, k in enumerate(names)}
     res = {
         'pyarrow': pyarrow.__version__, 'python': sys.version.split()[0],
@@ -295,16 +350,20 @@ def main():
         'training_documents': n_sub - len(held),
         'heldout_overlap_removed': len(real_heldout_rem),
         'after_heldout_overlap': n_sub - len(held) - len(real_heldout_rem),
+        'benchmark_references': len(bdocs), 'benchmark_rows_per_file': bper,
+        'benchmark_removed': len(real_bench),
+        'after_benchmark': n_sub - len(held) - len(real_heldout_rem) - len(real_bench),
         'near_duplicate_removed': len(real_dup),
-        'after_near_duplicate': n_sub - len(held) - len(real_heldout_rem) - len(real_dup),
+        'after_near_duplicate': n_sub - len(held) - len(real_heldout_rem) - len(real_bench) - len(real_dup),
+        'after_near_duplicate_tokens': run - held_tokens - sum(toks[g] for g in real_heldout_rem + real_bench + real_dup),
         'candidate_pairs': len(pairs), 'largest_prefix_group': biggest,
         'planted': planted,
     }
     if a.crosscheck:
-        # First N documents, 100 held-out removals and 300 duplicate removals, plus every document
+        # First N documents, 100 held-out removals, 300 benchmark removals and 300 duplicate removals, plus every document
         # an edge of these reaches, so no omitted document can change a compared status.
         subset = {g for g in range(a.crosscheck) if g not in held}
-        subset |= set(sorted(real_heldout_rem)[:100]) | set(sorted(g for g in edges if g < n_sub)[:300])
+        subset |= set(sorted(real_heldout_rem)[:100]) | set(sorted(real_bench)[:300]) | set(sorted(g for g in edges if g < n_sub)[:300])
         todo = list(subset)
         while todo:
             for i in edges.get(todo.pop(), ()):
@@ -317,12 +376,12 @@ def main():
             w = [g for g in want_g if start <= g < start + n]
             if w:
                 texts.update(read_texts(f, rg, start, n, w))
-        ref = reference([(g, texts[g]) for g in want_g], [(g, t) for g, t in hdocs])
-        got = {'heldout_overlap': sorted(g for g in real_heldout_rem if g in subset), 'near_duplicate': sorted(g for g in real_dup if g in subset)}
+        ref = reference([(g, texts[g]) for g in want_g], [(g, t) for g, t in hdocs], bdocs)
+        got = {'heldout_overlap': sorted(g for g in real_heldout_rem if g in subset), 'benchmark': sorted(g for g in real_bench if g in subset), 'near_duplicate': sorted(g for g in real_dup if g in subset)}
         res['crosscheck'] = {'documents': len(want_g), 'reference': {s: len(v) for s, v in ref.items()},
                              'indexed': {s: len(v) for s, v in got.items()}, 'identical': ref == got}
         log(f"crosscheck {res['crosscheck']}")
-    res['removed_positions'] = {'heldout_overlap': sorted(real_heldout_rem), 'near_duplicate': real_dup}
+    res['removed_positions'] = {'heldout_overlap': sorted(real_heldout_rem), 'benchmark': sorted(real_bench), 'near_duplicate': real_dup}
     with open(a.out, 'w') as f:
         json.dump(res, f)
     log('done ' + json.dumps({k: v for k, v in res.items() if k != 'removed_positions'}))

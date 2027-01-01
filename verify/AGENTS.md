@@ -30,10 +30,10 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | Accumulation into the single gradient buffer: plan bytes, eight micro-batches against one batch, refusal of each overwriting write (CI runs only a Blood test of the counter with hand-written calls. Detection on a real graph needs `-Gpu`) | `accumulate_in_place.ps1`*, whose planner part needs the CPU worker build and runs in CI. `-Gpu` needs the CUDA builds and the GPU alone and takes `-Before <previous cuda worker>` |
 | Default graphs of two revisions, module by module, and one ordinary step on each (outside CI, GPU alone, needs both checkouts built) | `default_identity.ps1 -Before <checkout>` |
 | Opening reply fields and reported limits | `worker_handshake.ps1`*, which needs the CPU worker build |
-| Optional `device` of the opening request, its refusals and `requested` in the reply | `worker_device.ps1`* (not in CI yet, run it locally), which needs the CPU worker build. `-Gpu` needs the CUDA worker and the GPU |
+| Optional `device` of the opening request, its refusals and `requested` in the reply | `worker_device.ps1`*, which needs the CPU worker build and runs in CI. `-Gpu` needs the CUDA worker and the GPU |
 | CPU `generate` with the key and value cache against uncached `logits`, with `-Reference <older worker>` for seeded sampling | `decode_cpu.ps1` |
 | Paired image and text inputs: pinned fixture hashes and refusals from an outside package | `vision_inputs.ps1`, which needs no worker and runs in CI |
-| Patch embedding: pinned digests of the reference scene and its patches, counts, and refusals of sizes and shapes that leave parameters unchanged, from an outside package | `vision_patches.ps1`, which needs no worker and can run in CI once the owner agrees |
+| Patch embedding: pinned digests of the reference scene and its patches, counts, and refusals of sizes and shapes that leave parameters unchanged, from an outside package | `vision_patches.ps1`, which needs no worker and runs in CI |
 | BTP2 frozen base file: bounded chunked load, typed refusals and the CPU worker ([guide](../docs/btp2.md)) | `btp2.ps1`, which needs the CPU worker build and runs in CI. It also runs `btp2_tests.blood` and `runtime/btp2_file_tests.blood`, and checks that the root package needs no file access when installed by Git URL with only the Scheduler grant. `-Xl` generates the 6.23 GB GPT-2 XL shape file (7 GB disk, 9 GB memory, bigmem lock, alone) and deletes it |
 
 Run these CPU checks locally after the CLI and worker builds. They are outside CI.
@@ -56,7 +56,7 @@ See the [coverage map](../docs/test-coverage.md) for inputs, expectations and re
 | Conformance of a backend candidate with the CPU reference, see [conformance](../docs/conformance.md#check) | `conformance.ps1`, and with `-Gpu` the CUDA measures alone on an idle GPU |
 | Root scratch exclusion and invalid UTF-8 in an archive | `build-inputs.ps1` with Git and the pinned compiler, then `candidate.ps1` after commit |
 | Licences, notices and DLLs of the two workers against the [inventory](../docs/worker-notices.md) | `worker_notices.ps1`, which builds both workers and needs the CUDA 13 DLLs, or `-CpuOnly` |
-| Corpus record, manifest hashes and the decontamination method on synthetic text (needs no build); with `-Shards <folder>` also the hashes of the approved downloads | `corpus_record.ps1`; the counts themselves come from the record-only `corpus_counts.py` (Python with pyarrow, not a CI check) |
+| Corpus record, manifest hashes and the decontamination method on synthetic text (needs no build); with `-Shards <folder>` also the hashes of the approved downloads, and with `-Benchmarks <folder>` those of the benchmark files (not checked otherwise) | `corpus_record.ps1`; the counts themselves come from the record-only `corpus_counts.py` (Python with pyarrow, not a CI check) |
 
 After changing `worker-fixture.ps1`, run all five worker checks above, `worker_errors.ps1` and
 `resume.ps1`. Check `resume.ps1 -PassThru` as well because the baseline

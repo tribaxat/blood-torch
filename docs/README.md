@@ -29,6 +29,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Extending](extending.md) | Add your own layer, backward rule and device declaration, or see which operators a convolutional or policy model still needs (0.5.0) |
 | [Optimizers](optimizers.md) | Update named parameters, schedule the rate and save the state (0.5.0) |
 | [Worker guide](../runtime/README.md) | Control training through JSON lines or [inspect a loaded predictor](../runtime/README.md#predictor-descriptor) |
+| [Reference fixtures](reference-fixtures.md) | Check another runtime against exact token IDs, logits and greedy continuations ([#153](https://github.com/tribaxat/blood-torch/issues/153)) |
 | [Worker notices](worker-notices.md) | List the licences, notices and DLLs a host must know before it ships a worker ([#150](https://github.com/tribaxat/blood-torch/issues/150)) |
 | [Configuration](configuration.md) | Choose a model shape or look up historical settings |
 | [Memory](memory.md) | Estimate or limit memory before training |
@@ -62,6 +63,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Vulkan timing](vulkan.md#timing-protocol) | Time the Vulkan matrix product, alone or against PyTorch |
 | [BF16 matrix product timing](gemm-bench.md) | Time `cublasGemmEx` with BF16 against `cublasSgemm` at 1B shapes ([#135](https://github.com/tribaxat/blood-torch/issues/135)). [Record](../benchmarks/gemm/README.md) |
 | [Recompute step time](../benchmarks/recompute-cost-131/README.md) | Time the CUDA step at 24x512 with and without recompute with `verify/recompute_timing.ps1` ([#131](https://github.com/tribaxat/blood-torch/issues/131)). Recompute took 1.322 times the device time of the plain step |
+| [Default graph identity of recompute](../benchmarks/default-identity-131/README.md) | See the 36 generated files of the 18 default graphs of v0.6.2 and this release compared byte for byte with `verify/default_identity.ps1` ([#131](https://github.com/tribaxat/blood-torch/issues/131)) |
 | [GPU comparison](../GPU.md) | Set up CUDA or repeat the v0.2 comparison |
 
 ## Project
