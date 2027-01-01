@@ -1,0 +1,170 @@
+Reports in runs/accumulate-in-place-42a36ec61a744635986c75403ccc9a2d
+
+parameters_bytes       : 83968
+plain_workspace        : 4836096
+accumulating_workspace : 4838144
+packet_bytes           : 2048
+gradient_vectors       : 1
+
+
+Planner part passed.
+run fp32-large
+run fp32-8-micro
+
+dtype        : fp32
+expected     : fp32-large
+actual       : fp32-8-micro
+loss_error   : 2.80141830444336E-06
+norm_error   : 5.00000000069889E-07
+weight_error : 1.86264514923096E-06
+m_error      : 3.46917659044266E-08
+v_error      : 4.65661287307739E-09
+ema_error    : 1.86171382665634E-06
+
+
+run fp32-step
+
+dtype        : fp32
+expected     : fp32-step
+actual       : fp32-8-micro
+loss_error   : 8.98317718878161E-07
+norm_error   : 0
+weight_error : 1.86078250408173E-06
+m_error      : 3.3993273973465E-08
+v_error      : 4.88944351673126E-09
+ema_error    : 1.85985118150711E-06
+
+
+run fp32-4-4
+
+dtype        : fp32
+expected     : fp32-large
+actual       : fp32-4-4
+loss_error   : 1.9073486328125E-06
+norm_error   : 1.00000000058387E-07
+weight_error : 1.44541263580322E-06
+m_error      : 2.98023223876953E-08
+v_error      : 6.05359673500061E-09
+ema_error    : 1.44448131322861E-06
+
+
+run cpu-8-micro
+
+dtype        : fp32
+expected     : cpu-8-micro
+actual       : fp32-8-micro
+loss_error   : 4.27942723035812E-07
+norm_error   : 8.00000000023005E-07
+weight_error : 1.25356018543243E-06
+m_error      : 2.44472175836563E-08
+v_error      : 3.02679836750031E-09
+ema_error    : 1.25449150800705E-06
+
+
+run fp32-before-8-micro
+
+dtype        : fp32
+expected     : fp32-before-8-micro
+actual       : fp32-8-micro
+loss_error   : 2.98023223876953E-07
+norm_error   : 1.00000000058387E-07
+weight_error : 5.96046447753906E-08
+m_error      : 1.21071934700012E-08
+v_error      : 3.25962901115417E-09
+ema_error    : 5.96046447753906E-08
+
+
+run bf16-large
+run bf16-8-micro
+
+dtype        : bf16
+expected     : bf16-large
+actual       : bf16-8-micro
+loss_error   : 8.94069671630859E-07
+norm_error   : 6.99999999964618E-07
+weight_error : 1.16843730211258E-05
+m_error      : 1.43423676490784E-07
+v_error      : 1.14669091999531E-08
+ema_error    : 6.33485615253448E-06
+
+
+run bf16-step
+
+dtype        : bf16
+expected     : bf16-step
+actual       : bf16-8-micro
+loss_error   : 3.91921615605639E-06
+norm_error   : 0
+weight_error : 1.16834416985512E-05
+m_error      : 1.48080289363861E-07
+v_error      : 1.11176632344723E-08
+ema_error    : 6.33485615253448E-06
+
+
+run bf16-4-4
+
+dtype        : bf16
+expected     : bf16-large
+actual       : bf16-4-4
+loss_error   : 4.76837158203125E-07
+norm_error   : 1.00000000058387E-07
+weight_error : 9.87015664577484E-06
+m_error      : 9.25283529795706E-08
+v_error      : 8.09086486697197E-09
+ema_error    : 9.8375603556633E-06
+
+
+run bf16-before-8-micro
+
+dtype        : bf16
+expected     : bf16-before-8-micro
+actual       : bf16-8-micro
+loss_error   : 2.38418579101562E-07
+norm_error   : 4.00000000011502E-07
+weight_error : 9.03382897377014E-08
+m_error      : 2.23517417907715E-08
+v_error      : 3.95812094211578E-09
+ema_error    : 2.25845724344254E-08
+
+
+run fp16-large
+run fp16-8-micro
+
+dtype        : fp16
+expected     : fp16-large
+actual       : fp16-8-micro
+loss_error   : 3.814697265625E-06
+norm_error   : 1.39999999992924E-06
+weight_error : 6.15809112787247E-05
+m_error      : 9.13976691663265E-07
+v_error      : 3.06172296404839E-08
+ema_error    : 6.15743920207024E-05
+
+
+run fp16-4-4
+
+dtype        : fp16
+expected     : fp16-large
+actual       : fp16-4-4
+loss_error   : 4.76837158203125E-06
+norm_error   : 2.99999999953116E-07
+weight_error : 2.01985239982605E-05
+m_error      : 5.29107637703419E-07
+v_error      : 3.77185642719269E-08
+ema_error    : 2.01957300305367E-05
+
+
+run fp16-before-8-micro
+
+dtype        : fp16
+expected     : fp16-before-8-micro
+actual       : fp16-8-micro
+loss_error   : 1.78813934326172E-07
+norm_error   : 1.00000000058387E-07
+weight_error : 1.30943953990936E-06
+m_error      : 1.67638063430786E-08
+v_error      : 2.79396772384644E-09
+ema_error    : 3.27825546264648E-07
+
+
+Eight micro-batches in the gradient buffer match one large batch, the CPU reference and the former two-vector path.

@@ -3,7 +3,9 @@ namespace bloodtorch
 // This small code generator specializes Blood's tensor operations for a
 // given width. NVIDIA's driver assembles the resulting PTX at startup.
 // One thread owns one scalar, or one lane of a row reduced by a warp.
-struct Kernel { body: str = "", regs: u64 = 0 }
+// stored lists the base offset of every plain store. accounted marks a kernel whose writes into the gradient are
+// counted elsewhere (a product) or are the sanctioned clear and commit. Finish counts the other stores into the gradient range.
+struct Kernel { body: str = "", regs: u64 = 0, stored: Vec<u64> = Vec.new<u64>(), accounted: bool = false }
 
 fn Kernel.line(mut k: Kernel, text: str) { k.body.push("  $text;\n") }
 
@@ -34,6 +36,7 @@ fn Kernel.read(mut k: Kernel, at: u64, index: str) -> str {
 
 fn Kernel.store(mut k: Kernel, at: u64, index: str, x: str) {
     let addr = k.address(at,index)
+    k.stored.push(at)
     k.line("st.global.f32 $addr, $x")
 }
 
@@ -63,6 +66,7 @@ fn Kernel.warp(mut k: Kernel, value: str, op: str) -> str {
 fn Kernel.sum(mut k: Kernel, v: str) -> str { k.warp(v,"add.f32") }
 
 fn Kernel.finish(k: Kernel, mut plan: Plan, threads: u64) {
+    if !k.accounted { for at in k.stored { plan.writes.store(at) } }
     let id = plan.kernels
     let n = k.regs+1
     plan.kernels = id+1

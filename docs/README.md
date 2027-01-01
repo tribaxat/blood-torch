@@ -37,7 +37,7 @@ Start with the [project README](../README.md) for installation and the [project 
 
 | Read | When you |
 | --- | --- |
-| [Accumulation](accumulation.md) | Need an effective batch larger than one chunk |
+| [Accumulation](accumulation.md) | Need an effective batch larger than one chunk, or read the [in-place accumulation record](../benchmarks/accumulate-in-place-132/README.md) (default graphs identical, CUDA parity) |
 | [Streaming](stream.md) | Train on documents from disk with a resumable cursor |
 | [Attention](attention.md) | Use contexts above 512 |
 | [Precision](precision.md) | Use BF16 or FP16 on CUDA |

@@ -58,13 +58,20 @@ if (!$Gpu) { return }
 $cuda = if ($env:BLOODTORCH_CUDA) { $env:BLOODTORCH_CUDA } else { "$root/.tools/cu13" }
 $env:Path = "$cuda\bin\x86_64;$cuda\bin;$old"
 try {
-    # The graph builder asserts plan == allocation. This also refuses an overwriting backward product by name.
+    # The graph builder asserts plan == allocation. Each overwriting mutation (product, bias, layer norm, embedding, clear) is refused by name
+    # and a correct graph is not. The counter itself is a Blood test in budget_tests.blood, which CI runs.
     foreach ($size in 'small','medium') {
         $lines = @(& "$root/gpu/run.ps1" accumulate-plan $size)
-        if ($LASTEXITCODE -or $lines.Count -ne 3) { throw "accumulate-plan $size failed" }
+        if ($LASTEXITCODE -or $lines.Count -ne 18) { throw "accumulate-plan $size failed" }
+        $reason = @{product='backward product\(s\)';bias='kernel store\(s\)';layer_norm='kernel store\(s\)';embedding='kernel store\(s\)';clear='clear\(s\)'}
+        $kinds = 0
         foreach ($line in $lines) {
-            if ($line -notmatch 'overwrites=0 ' -or $line -notmatch 'refusal=accumulation refused: \d+ backward product') { throw "Unexpected plan line: $line" }
+            if ($line -match 'mutation=(\w+) ') {
+                $kinds++
+                if ($line -notmatch "refusal=accumulation refused: \d+ $($reason[$Matches[1]]) overwrite the gradient instead of adding to it$") { throw "Unnamed refusal: $line" }
+            } elseif ($line -notmatch 'overwrites=0 refusal=$') { throw "Unexpected plan line: $line" }
         }
+        if ($kinds -ne 15) { throw "Expected 15 refused mutations, saw $kinds" }
         $lines | Set-Content "$dir/accumulate-plan-$size.txt"
     }
     $window = @(0..1031 | ForEach-Object { ($_*17+$_*$_+42)%61+64 })
