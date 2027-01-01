@@ -11,6 +11,7 @@ Work from the active checkout root. Before editing a directory, read its local g
 | [Verification](verify/AGENTS.md) | Which checks to run locally and in CI |
 | [Benchmarks](benchmarks/AGENTS.md) | Measurement protocols and immutable evidence |
 | [Examples](examples/AGENTS.md) | Workspace members and independent consumers |
+| [Corpus](corpus/AGENTS.md) | The 1B-token corpus record, its manifest and licence terms |
 
 ## Commands
 

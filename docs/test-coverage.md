@@ -17,13 +17,13 @@ if ($LASTEXITCODE) { throw 'Workspace check failed' }
 .tools/bin/blood.exe test -k translation
 pwsh -NoProfile -File build.ps1
 pwsh -NoProfile -File runtime/build.ps1
-foreach ($test in 'cli','adapters','inspection','worker-boundaries','profile-replay','snapshot-writers') {
+foreach ($test in 'cli','adapters','inspection','worker-boundaries','profile-replay','snapshot-writers','vision_inputs') {
     pwsh -NoProfile -File "verify/$test.ps1"
     if ($LASTEXITCODE) { throw "$test failed" }
 }
 ```
 
-The six scripts above are local checks. Run the additional checks from the
+The seven scripts above are local checks. Run the additional checks from the
 [CPU workflow](../.github/workflows/cpu.yml) and [verification guide](../verify/AGENTS.md)
 for the areas touched. A zero-match Blood filter exits with code 2.
 Use a fresh folder under `runs/` for generated models and fixtures.
@@ -45,9 +45,11 @@ it already owns the behavior. The last column names extra scripts under `verify/
 | gpt, attention, kernels, memory | Shape limits, bit-exact projection gradients across tiles and tails, residual gradients, recomputation, batch isolation, causal memory and loss stability | checks, training_tests, gpt_tape_tests | config.ps1, attention.ps1, batches.ps1 |
 | budget, training | Precision limits, memory estimates, weighted gradients, averaging, refusal and replay | training_tests | memory.ps1, precision.ps1, accumulation.ps1 |
 | random, stories, tokenizer | Seeded draws, shifted targets, distinct documents, Unicode, merge order and external word boundaries by letter and number category | stories, training_tests, tokenizer_tests | vocabulary.ps1, stream.ps1, worker-boundaries.ps1 |
+| cpu_decode | Last-token logits bit equal to `GPT.forward` on 4x128 and 12x768 models, greedy and seeded sampling, rebuild after a new stamp, a restore or a different prefix, a stale stamp as the counterexample, windows past the cache size | cpu_decode_tests | decode_cpu.ps1 |
 | checkpoint, model_io | BT01–BT03, BTR1–BTR3, BTP1, invalid headers, writer agreement and exact CPU resume | checks, training_tests | resume.ps1, snapshots.ps1, snapshot-writers.ps1, v040-checkpoints.ps1, worker-boundaries.ps1 |
 | adapter, translation | Rank-four and recall gradients, target-only writes, history reset, BTA1 round trip and malformed data | training_tests, translation_tests | adapters.ps1 |
 | concordance, inspect | Suffix backoff, local repetition, row isolation, index checksum and context truncation | concordance_tests, training_tests | inspection.ps1 |
+| paired, paired_scenes | Channel order, 0 to 1 normalization, UTF-8 ids and target masks, identity and digest, refusals of nonfinite, out-of-range, mismatched and oversized input before allocation, the deterministic scene fixture, whole-composition splits and shared-scene refusals | paired_tests | vision_inputs.ps1 |
 
 For example, when editing [Translation.apply](../translation.blood), extend
 [translation_tests.blood](../translation_tests.blood) using the [root conventions](../AGENTS.md#files-and-tests).
@@ -76,6 +78,7 @@ to the shared protocol only. Check device-specific implementations separately.
 | `stream`, `encode`, `score` | Byte boundaries, BPE, partial windows, bounded host streaming and cursor recovery | worker-boundaries.ps1, stream.ps1, vocabulary.ps1, batches.ps1 |
 | `score` with `cuda` | CPU agreement at every window and batch boundary, square and tiled attention, current weights after an update, restore, rehearsal and context change, exact budget boundary | decode.ps1 |
 | `logits`, `generate`, `prefill`, `decode`, `reset` | Absolute positions, seed replay, unavailable CPU cache, CUDA invalidation and fallback | worker-boundaries.ps1, decode.ps1 |
+| `generate` on the CPU | Greedy text equals an uncached `logits` oracle for 200 tokens past the context, after steps and after a restore. Seeded sampling replays and equals a worker built before the cache with `-Reference`. Not covered: adapters, index and translation, which skip the cache | decode_cpu.ps1 |
 | `adapt`, `load_adapter`, `save_adapter`, `clear_adapter` in adjust | Readout changes the score, clearing restores baseline, fresh process restores adapted score, base bytes remain identical | adapters.ps1 |
 | `index`, `read`, `ablated`, `xray` | Known continuation, corrupt checksum, four ordered losses, isolated head masking on live and averaged models and normalized attention | inspection.ps1 |
 | `projection`, `quiz` in lessons | Score answer tokens only, reject wrong batch sizes, compare folded exports with and without averaging and preserve the live model | inspection.ps1 |
@@ -88,7 +91,10 @@ A missing reply or failed process in a successful session fails the check.
 
 ## CUDA, packaging and tools
 
+- Run `verify/corpus_record.ps1` after changing [corpus/](../corpus/README.md). It reads the record and manifest, needs no build and downloads nothing. It rejects a malformed or duplicate manifest entry, a missing read date, an unclear part status, a step that adds documents or breaks the count chain, and a changed or missing shard byte, and finds planted copies of held-out and benchmark text and a near-duplicate pair in 18 synthetic documents. The counts of the real corpus stay pending until an approved download.
+
 - Follow the [Vulkan guide](../vulkan/AGENTS.md) for `bloodtorch-vulkan.exe check`. It compares 70 matrix products, plain, transposed, batched, split along k and with every training shape of widths 64 to 320, with a float64 CPU result under the bound of the CUDA tensor check, GELU with its slope on special values and the hidden layers of widths 64 and 320, and the forward and backward pass of layer norm on 9 shapes, each under [its own bound](vulkan.md#check), then the first two training updates of the three presets, 8 × 320 and a batch with partial workgroups against the CPU model within the limits of the CUDA check, and AdamW alone against float64. On macOS the program is `bloodtorch-vulkan` and needs the [setup with the Vulkan SDK](vulkan.md#macos). `devices` reports a computer without Vulkan as `vulkan unavailable`. Not in CI, which has no GPU. [vulkan-benchmark.ps1](../verify/vulkan-benchmark.ps1) times training shapes on Vulkan and, where installed, cuBLAS and PyTorch, and fails if a PyTorch product misses the bound. It runs on Windows and macOS. `vulkan-torch-variants.py` and `vulkan-torch-ramp.py` there repeat two side trials of the [PyTorch record](../benchmarks/vulkan-torch-780m-108/README.md). The second needs CUDA or ROCm.
+- [gemm_bench.ps1](../verify/gemm_bench.ps1) times `cublasSgemm` against BF16 `cublasGemmEx` at 2048×4096×1024 and 2048×2048×2048 on the RTX 3090 for [#135](https://github.com/tribaxat/blood-torch/issues/135), after checking that both give the same product within 1e-4 of the largest value. Protocol: [gemm-bench.md](gemm-bench.md). `-SelfTest` runs without a GPU, accepts one synthetic record and rejects nine (no driver, no clocks, no maximum clock, no BF16 rows, a missing window, zero times, text for times, no windows file, no raw file). Not in CI. No measurement is recorded yet.
 
 - Follow the [CUDA guide](../gpu/AGENTS.md) on an idle GPU. The trainer checks
   exercise main, train, plan, session, cuda, emit, ops, attention_gpu, tiled,
@@ -107,6 +113,7 @@ A missing reply or failed process in a successful session fails the check.
   The [CUDA suite](cuda-tensors.md#check) also checks exact zero and overflow
   boundaries, a refused release through a different context, mixed-context
   tape leaves, and singleton broadcasts over shared matrix products.
+- [worker_notices.ps1](../verify/worker_notices.ps1) builds both workers and compares the [notice inventory](worker-notices.md) with them: the `.dll` names in each executable, any DLL beside it, every listed notice file, the sizes and SHA-256 of the executables, the cuBLAS DLLs and the `.tools` notice files, the Blood version and the cuBLAS file version. It refuses a removed row, a listed DLL the file lacks, a CUDA worker without cuBLAS, a missing notice file, a term not marked unverified, a DLL beside the worker, a changed executable or cuBLAS or notice hash, a changed size, another Blood version and another cuBLAS version. It needs the CUDA 13 DLLs (`-CpuOnly` skips the CUDA worker) and is not in CI.
 - The root build exercises the workspace, CLI, one-step and tensor packages.
   `gpu/library.ps1 -Run` builds the CUDA example. Classifier, custom-layer and GPT
   consumers have separate scripts. `examples.ps1 -Local` checks local sources,

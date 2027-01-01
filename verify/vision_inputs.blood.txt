@@ -1,0 +1,110 @@
+namespace vision_demo
+
+// Paired image and text inputs from outside the library. `fixture` prints the
+// reproducible hashes and `refuse <case>` builds one input with a single fault.
+// `refuse control` builds the valid base. See docs/paired-inputs.md.
+@derive(Copy, Eq, Show)
+enum Outcome { Refused, BadArgs, Broken { at: u64 } }
+
+const SCENES: u64 = 48
+const SALT: u64 = 1
+
+fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${line}\n")?
+}
+
+fn side_report(all: [bloodtorch.PairedExample], name: str, side: bloodtorch.PairedSplit) -> Vec<bloodtorch.PairedExample> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let part = bloodtorch.paired_partition(all,SALT,side)
+    say("${name} examples ${part.len()} digest ${bloodtorch.paired_set_digest(part)}")?
+    part
+}
+
+fn mask_of(a: u8, b: u8, c: u8) -> Vec<u8> {
+    let m = Vec.new<u8>()
+    m.push(a)
+    m.push(b)
+    m.push(c)
+    m
+}
+
+// The valid base is a 2 by 2 image with the text "q", a newline and "a". Each case changes one thing.
+fn build(kind: str) -> bloodtorch.PairedExample fails { bloodtorch.PairedError } {
+    let pixels = Vec.filled<f32>(12,0.5)
+    let mask = mask_of(0,0,1)
+    let text = "q\na"
+    let width: u64 = 2
+    let height: u64 = 2
+    if kind == "control" { }
+    else if kind == "nan" { pixels[5] = std.f32.from_bits(0x7fc00000) }
+    else if kind == "infinity" { pixels[7] = std.f32.from_bits(0x7f800000) }
+    else if kind == "above-one" { pixels[0] = 1.5 }
+    else if kind == "below-zero" { pixels[11] = -0.25 }
+    else if kind == "short-pixels" { pixels = Vec.filled<f32>(11,0.5) }
+    else if kind == "long-pixels" { pixels = Vec.filled<f32>(13,0.5) }
+    else if kind == "zero-width" { width = 0 }
+    else if kind == "wide" { width = 257 }
+    else if kind == "tall" { height = 257 }
+    else if kind == "huge" { width = std.u64.MAX }
+    else if kind == "empty-text" { text = "" }
+    else if kind == "long-text" { for _ in 0..9 { text = "${text}${text}" } }
+    else if kind == "mask-short" { text = "q\nab" }
+    else if kind == "mask-value" { mask[2] = 2 }
+    else if kind == "mask-empty" { mask[2] = 0 }
+    else if kind == "mask-first" { mask[0] = 1 }
+    else { }
+    bloodtorch.PairedExample.new(1,2,3,move pixels,width,height,text,mask.view_of())?
+}
+
+fn known(kind: str) -> bool {
+    let names = ["control","nan","infinity","above-one","below-zero","short-pixels","long-pixels","zero-width","wide","tall","huge","empty-text","long-text","mask-short","mask-value","mask-empty","mask-first"]
+    let found = false
+    for n in names { if n == kind { found = true } }
+    found
+}
+
+// Whether the input was refused, and the line to report.
+fn attempt(kind: str) -> (bool, str) {
+    try { let e = build(kind)?; (false, "accepted identity ${e.identity()} digest ${e.digest()}") } catch { e => (true, "refused ${e}") }
+}
+
+fn overlap(a: [bloodtorch.PairedExample], b: [bloodtorch.PairedExample]) -> (bool, str) {
+    try { bloodtorch.paired_disjoint(a,b)?; (false, "accepted") } catch { e => (true, "refused ${e}") }
+}
+
+pub fn main() fails { bloodtorch.PairedError, std.sys.IoError, Outcome } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 0 { fail Outcome.BadArgs }
+        if args[0] == "fixture" {
+            let all = bloodtorch.paired_scenes(SCENES)?
+            say("examples ${all.len()} digest ${bloodtorch.paired_set_digest(all)}")?
+            say("first identity ${all[0].identity()} digest ${all[0].digest()}")?
+            let train = side_report(all,"train",.Train)?
+            let validation = side_report(all,"validation",.Validation)?
+            let held = side_report(all,"test",.Test)?
+            if train.is_empty() || validation.is_empty() || held.is_empty() { fail Outcome.Broken { at: 0 } }
+            if train.len()+validation.len()+held.len() != all.len() { fail Outcome.Broken { at: 1 } }
+            bloodtorch.paired_disjoint(train,validation)?
+            bloodtorch.paired_disjoint(train,held)?
+            bloodtorch.paired_disjoint(validation,held)?
+            say("partitions disjoint")?
+        } else if args[0] == "refuse" {
+            if args.len() != 2 { fail Outcome.BadArgs }
+            let result = if args[1] == "same-scene" || args[1] == "same-composition" {
+                // One example in two partitions, or a distinct scene that only shares a composition.
+                let all = bloodtorch.paired_scenes(SCENES)?
+                let train = bloodtorch.paired_partition(all,SALT,.Train)
+                let other = Vec.new<bloodtorch.PairedExample>()
+                if args[1] == "same-scene" { other.push(train[0].clone()) } else {
+                    other.push(bloodtorch.PairedExample.new(train[0].scene()+1,train[0].composition(),0,Vec.filled<f32>(12,0.0),2,2,"q\na",[0u8,0,1])?)
+                }
+                overlap(train,other)
+            } else {
+                if !known(args[1]) { fail Outcome.BadArgs }
+                attempt(args[1])
+            }
+            say(result.1)?
+            if result.0 { fail Outcome.Refused }
+        } else { fail Outcome.BadArgs }
+    }
+}

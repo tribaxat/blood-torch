@@ -9,7 +9,7 @@ pwsh -NoProfile -File runtime/build.ps1
 pwsh -NoProfile -File runtime/build.ps1 -Gpu
 ```
 
-The outputs are `runs/bloodtorch-cpu.exe` and `runs/bloodtorch-cuda.exe`. Select an alternate directory with `-OutputDirectory`. For CUDA set `BLOODTORCH_CUDA` or pass `-Cuda` with the CUDA toolkit root. Place the cuBLAS DLLs alongside the executable or on the child process PATH. The regular byte training CLI and the standalone GPU benchmark remain separate.
+The outputs are `runs/bloodtorch-cpu.exe` and `runs/bloodtorch-cuda.exe`. Select an alternate directory with `-OutputDirectory`. For CUDA set `BLOODTORCH_CUDA` or pass `-Cuda` with the CUDA toolkit root. Place the cuBLAS DLLs alongside the executable or on the child process PATH. The [worker notices](../docs/worker-notices.md) list what a host must ship or require. The regular byte training CLI and the standalone GPU benchmark remain separate.
 
 ## Example
 
@@ -47,7 +47,7 @@ The opening object requires an array of UTF-8 strings named `docs`. For inferenc
 | `context` | Rebuild for a different context while retaining weights and moments |
 | `score`, `read` | Measure bits per original UTF-8 byte through the last partial window, or return four answer losses for each question |
 | `logits` | Return the last position's raw logits for `ids`, using inference weights without the external index or adapter readouts |
-| `generate`, `xray`, `ablated` | Sample, inspect the next-token distribution or score with a selected head muted |
+| `generate`, `xray`, `ablated` | Sample, inspect the next-token distribution or score with a selected head muted. `generate` decodes with a [key and value cache](../docs/library.md#cached-cpu-decoding) held for the call unless an index, adapter, translation or auxiliary memory needs the full forward pass. The text is the same either way |
 | `save`, `restore` | Write an unused file, or restore a resumable snapshot with matching shape and tokenization |
 | `index` | Attach a validated external continuation table. The frozen table participates in scoring only |
 | `adapt`, `load_adapter`, `save_adapter`, `clear_adapter` | Train or manage rank-four, story recall and translation readouts separately from the base |
