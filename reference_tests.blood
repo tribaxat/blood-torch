@@ -4,6 +4,10 @@ priv fn rf_refusal(text: str, s: TrainingState, tolerance: f32) -> Option<Refere
     try { let _ = reference_check(text,s,tolerance)?; Option.None } catch { e => .Some(e) }
 }
 
+priv fn rf_file_refusal(text: str, model: [u8], tolerance: f32) -> Option<ReferenceError> {
+    try { let _ = reference_check_model(text,model,tolerance)?; Option.None } catch { e => .Some(e) }
+}
+
 priv fn rf_capture_refusal(s: TrainingState, context: u64) -> Option<ReferenceError> {
     try { let _ = reference_fixture(s,context)?; Option.None } catch { e => .Some(e) }
 }
@@ -157,6 +161,53 @@ test "reference check refuses another model, tokenizer, version, header and inva
     for bad in invalid {
         assert rf_refusal(text,s,bad) == .Some(ReferenceError.Tolerance)
     }
+}
+
+test "reference check refuses a model file with another header although its loaded weights are equal" {
+    let s = reference_model()?
+    let text = reference_fixture(s,128)?
+    let file = checkpoint(s,false)
+    assert rf_file_refusal(text,file,0.0) is .None
+    // BT03 stores the context at byte 32 and the worker count at byte 36.
+    assert file[3] == 51 && file[32] == 128 && file[33] == 0 && file[36] == 8
+    for k in 0..2 {
+        let changed = file.clone()
+        if k == 0 { changed[36] = 1 } else {
+            changed[32] = 0
+            changed[33] = 1
+        }
+        // The file loads and saves as the original, so a check of the state cannot see the change.
+        let loaded = restore_training(changed,1,false)?
+        assert checkpoint(loaded,false) == file
+        assert rf_refusal(text,loaded,0.0) is .None
+        assert rf_file_refusal(text,changed,0.0) == .Some(ReferenceError.Model)
+        assert rf_file_refusal(text,changed,REFERENCE_MARGIN) == .Some(ReferenceError.Model)
+    }
+}
+
+test "reference check refuses damaged, resumable and mislabelled model files" {
+    let s = reference_model()?
+    let text = reference_fixture(s,128)?
+    let file = checkpoint(s,false)
+    assert rf_file_refusal(text,file,0.0) is .None
+    let weight = file.clone()
+    weight[weight.len()-4] = weight[weight.len()-4] ^ 1
+    assert rf_file_refusal(text,weight,0.0001) == .Some(ReferenceError.Model)
+    assert rf_file_refusal(text,file[0..(file.len()-1)],0.0) == .Some(ReferenceError.Model)
+    assert rf_file_refusal(text,checkpoint(s,true),0.0) == .Some(ReferenceError.Model)
+    // A matching fingerprint does not admit bytes that are no model, or a file that checkpoint() would not write.
+    let prefix = "{\"reference_version\":1,\"context\":128,\"model_blake3\":\""
+    assert text.starts_with(prefix)
+    let rest = text[(prefix.len()+64)..text.len()]
+    assert rf_file_refusal("$prefix${reference_blake3(file)}$rest",file,0.0) is .None
+    let partial = file[0..20].to_vec()
+    assert rf_file_refusal("$prefix${reference_blake3(partial)}$rest",partial,0.0) == .Some(ReferenceError.Model)
+    let workers = file.clone()
+    workers[36] = 1
+    assert rf_file_refusal("$prefix${reference_blake3(workers)}$rest",workers,0.0) == .Some(ReferenceError.Model)
+    // The fixture and tolerance are validated first.
+    assert rf_file_refusal("{}",workers,0.0) == .Some(ReferenceError.Format)
+    assert rf_file_refusal(text,workers,-0.001) == .Some(ReferenceError.Tolerance)
 }
 
 test "reference capture refuses learned memory, readouts and unsupported contexts" {

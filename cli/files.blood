@@ -45,17 +45,17 @@ fn write_reference(model_path: str, fixture_path: str) needs { std.sys.Fs, std.s
     std.sys.Stdio.write_out("reference model_blake3=${bloodtorch.reference_blake3(bloodtorch.checkpoint(s,false))} fixture_blake3=${bloodtorch.reference_blake3(data.view_of())}\n")?
 }
 
-// Recomputes the fixture from the model file. Exits with an error on any difference in a bit.
+// Checks the fingerprint of the model file, then recomputes the fixture from the
+// same bytes. Exits with an error on any difference in a bit.
 fn check_reference(model_path: str, fixture_path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
     let model = std.sys.Fs.read_regular_bounded_nofollow(model_path,600000048)?
-    let s = bloodtorch.restore_training(model.view_of(),1,false)?
     let data = std.sys.Fs.read_regular_bounded_nofollow(fixture_path,67108864)?
     let text = std.text.from_utf8_lossy(data.view_of())
-    let report = try { bloodtorch.reference_check(text,s,0.0)? } catch {
+    let report = try { bloodtorch.reference_check_model(text,model.view_of(),0.0)? } catch {
         e => {
             std.sys.Stdio.eprintln("Reference refused: ${e}")
             fail std.Malformed { at: 0 }
         }
     }
-    std.sys.Stdio.write_out("reference verified fixture_blake3=${bloodtorch.reference_blake3(data.view_of())} cases=${report.cases} rows=${report.rows} tolerance=0\nnegative controls refused=${report.controls} margin=${report.margin} token_order=${report.token_order} positions=${report.positions}\n")?
+    std.sys.Stdio.write_out("reference verified model_blake3=${bloodtorch.reference_blake3(model.view_of())} fixture_blake3=${bloodtorch.reference_blake3(data.view_of())} cases=${report.cases} rows=${report.rows} tolerance=0\nnegative controls refused=${report.controls} margin=${report.margin} token_order=${report.token_order} positions=${report.positions}\n")?
 }

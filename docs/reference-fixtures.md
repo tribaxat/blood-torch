@@ -15,10 +15,13 @@ Build with `pwsh -NoProfile -File build.ps1`, then use two fresh paths:
 ```
 
 The first command writes a synthetic BT03 model and its fixture, and prints the
-BLAKE3 of both files. The second is a separate process. It loads the model file,
-captures everything again, requires equal bytes, runs the
-[negative controls](#negative-controls) and prints their distances. A difference
-gives `Reference refused:` with the case and position, and a nonzero exit code.
+BLAKE3 of both files. The second is a separate process. It compares the BLAKE3 of
+the model file's original bytes with `model_blake3` before loading them, captures
+everything again, requires equal bytes, runs the
+[negative controls](#negative-controls) and prints both BLAKE3 values and the
+control distances. A difference gives `Reference refused:` with the reason, and a
+nonzero exit code. Any changed byte of the model file gives `Model`, including a
+header field such as the worker count that does not affect the logits.
 Neither command needs a GPU, Python or PyTorch, and existing files are never
 replaced.
 
@@ -71,9 +74,16 @@ record an absolute logit tolerance for it. Keep it below both distances that
 `reference-check` prints. Otherwise it would also accept wrong positions or
 tokens. No tolerance for another runtime has been measured here.
 
-In Blood, `reference_check(text, state, tolerance)` takes that tolerance and
-returns a `ReferenceError` naming the first mismatch. `reference_fixture(state, context)`
-captures the same texts for your own model. It refuses learned memory, adapters,
+In Blood, `reference_check_model(text, model_bytes, tolerance)` takes that
+tolerance, checks the fingerprint of the given file bytes before loading them and
+returns a `ReferenceError` naming the first mismatch. `reference_check(text, state, tolerance)`
+checks a state already in memory. It hashes `checkpoint(state, false)`, so it
+cannot notice a header field that loading discards. Use the first for files.
+
+`reference_fixture(state, context)` captures the same texts for your own model.
+Its `model_blake3` is that of `checkpoint(state, false)`, so write the model file
+with that function. A worker snapshot of the same weights can have another header
+and is then refused. The capture refuses learned memory, adapters,
 translation readouts and imported GPT-2 models. See [reference.blood](../reference.blood).
 
 ## Negative controls
@@ -97,7 +107,8 @@ rounding.
 [reference_tests.blood](../reference_tests.blood) checks hand-written IDs, both
 context boundaries, bit equality with the [cached decoder](library.md#cached-cpu-decoding),
 a byte-identical repeat after a reload, both controls fed to the checker as
-fixtures, and a refusal for each damaged field. After the
+fixtures, a refusal for each damaged field, and a refusal of model files whose
+header, weights or length changed. After the
 [session setup](stack.md#commands):
 
 ```powershell

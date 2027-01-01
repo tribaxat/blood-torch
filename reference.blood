@@ -284,16 +284,35 @@ priv fn ref_controls(s: TrainingState, context: u64, cases: [ReferenceCase], mar
     report
 }
 
-// Captures the corpus again from `s` and compares it with the stored fixture.
-// Tolerance is the largest accepted absolute logit difference. 0 requires
-// equal bytes. IDs, positions and continuations are always exact. Both
-// perturbations must then move the logits past the tolerance and the margin.
-fn reference_check(text: str, s: TrainingState, tolerance: f32) -> ReferenceReport fails { ReferenceError } {
+priv fn ref_open(text: str, tolerance: f32) -> StoredReference fails { ReferenceError } {
     if !std.f32.is_finite(tolerance) || tolerance < 0.0 { fail ReferenceError.Tolerance }
     let doc = std.json.Cursor.new(text)
     let version = try { ref_version(doc)? } catch { _ => fail ReferenceError.Format }
     if version != REFERENCE_VERSION { fail ReferenceError.Version { found: version } }
-    let stored = try { ref_read(doc)? } catch { _ => fail ReferenceError.Format }
+    try { ref_read(doc)? } catch { _ => fail ReferenceError.Format }
+}
+
+// Captures the corpus again from `s` and compares it with the stored fixture.
+// Tolerance is the largest accepted absolute logit difference. 0 requires
+// equal bytes. IDs, positions and continuations are always exact. Both
+// perturbations must then move the logits past the tolerance and the margin.
+// The model hash is that of checkpoint(s,false). A loaded state no longer shows
+// every header field of its file, so check a file with reference_check_model.
+fn reference_check(text: str, s: TrainingState, tolerance: f32) -> ReferenceReport fails { ReferenceError } {
+    let stored = ref_open(text,tolerance)?
+    ref_verify(text,stored,s,tolerance)?
+}
+
+// reference_check for a model file. Its original bytes must have the recorded
+// fingerprint before anything is loaded from them.
+fn reference_check_model(text: str, model: [u8], tolerance: f32) -> ReferenceReport fails { ReferenceError } {
+    let stored = ref_open(text,tolerance)?
+    if stored.model != reference_blake3(model) { fail ReferenceError.Model }
+    let s = try { restore_training(model,1,false)? } catch { _ => fail ReferenceError.Model }
+    ref_verify(text,stored,s,tolerance)?
+}
+
+priv fn ref_verify(text: str, stored: StoredReference, s: TrainingState, tolerance: f32) -> ReferenceReport fails { ReferenceError } {
     ref_supported(s,stored.context)?
     // The model file contains the merges, so name a tokenizer mismatch first.
     if stored.tokenizer != ref_hex(s.tok.identity()) { fail ReferenceError.Tokenizer }
