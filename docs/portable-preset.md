@@ -27,11 +27,19 @@ seed sets every initial weight through the [initialization](configuration.md#mod
 of `small`. Weights are normal draws with standard deviation 0.02 from Park-Miller
 and Box-Muller, in embedding, qkv, out, up, down order per block. The out and down
 weights use 0.02 divided by the square root of 4. Normalization scales start at 1
-and all biases at 0. The same seed then drives the batch generator. One seed gives
-the same bits in every build that rounds FP32 the same way.
+and all biases at 0. The same seed then drives the batch generator.
+
+Initialization is deterministic within one build: the tests create the state twice
+from seed 42 in one process and require equal bits. Equal bits across builds,
+compilers or machines are not promised. The normal draws in
+[random.blood](../random.blood) use `ln`, `sin` and `cos`, whose last digits can
+differ between math libraries even when FP32 rounding is the same. To give
+another build or a converter the same weights, pass it the BT03 or BTR3 file, not
+the seed.
 
 Train with `TrainingState.advance(ids, rate, PORTABLE_WORKERS)`. An exact resume
-needs the same documents in order, the same rates and the same group count.
+needs the same build, the same documents in order, the same rates and the same
+group count.
 The [snapshot guide](snapshots.md) lists what the file owns and what the
 application owns.
 
@@ -178,11 +186,17 @@ build) and any failure. The `reference-check` results from the CPU run at
 | `6a80d3a` | `pwsh -NoProfile -File runtime/build.ps1` | 0 | The same two lines as at `507e1ae` |
 | `6a80d3a` | `pwsh -NoProfile -File verify/snapshots.ps1` | 0 | The same losses, gradient norm and `reload=verified` as at `507e1ae` |
 | `6a80d3a` | `pwsh -NoProfile -File verify/snapshot-writers.ps1` | 0 | `BT01 and BTR1 match the library byte for byte`; `BT02 and BTR2 match the library byte for byte`; `BT03 and BTR3 match the library byte for byte` |
+| `6a5ae59` | `pwsh -NoProfile -File build.ps1` | 0 | The same five lines as at `de37858` |
+| `6a5ae59` | The coordinator's focused run of the `portable` tests | 0 | `ok listed=0 picked=8 executed=8 passed=8 failed=0 skipped=0 refused=0` |
+| `6a5ae59` | `pwsh -NoProfile -File runtime/build.ps1` | 0 | The same two lines as at `507e1ae` |
+| `6a5ae59` | `pwsh -NoProfile -File verify/snapshots.ps1` | 0 | The same losses, gradient norm and `reload=verified` as at `507e1ae` |
+| `6a5ae59` | `pwsh -NoProfile -File verify/snapshot-writers.ps1` | 0 | The same three lines as at `6a80d3a` |
+| `6a5ae59` | The coordinator's comparison with v0.4.0 checkpoints | 0 | `v0.4.0 checkpoints: 30 comparisons, 23 identical, 7 with every old value equal and new fields added, 0 changed` |
 
 `build.ps1` stops with an error if `blood test` fails, but its records keep only
 the example output. The focused run names the tests it executed. None failed:
 
-| Passed test at `6a80d3a` | Fixture and tolerance |
+| Passed test at `6a80d3a` and `6a5ae59` | Fixture and tolerance |
 | --- | --- |
 | `portable training resumes one update exactly and the reloaded inference file repeats the reference trace` | Story corpus with seed 51037, 16 documents, state seed 42, rate 0.003, tolerance 0 |
 | `portable preset is the 257-ID rotary small layout and initializes deterministically from its seed` | State seed 42, equal bits. Seed 43 as the counterexample |
@@ -200,7 +214,7 @@ from its v0.3.1 hash or does not reload, so exit code 0 covers the existing pres
 checkpoints. Its BT01 case has the geometry of this preset. The other three use
 memory and 8 merges.
 
-At `6a80d3a` the library and worker writers agreed byte for byte in all three
+At `6a80d3a` and `6a5ae59` the library and worker writers agreed byte for byte in all three
 checkpoint generations, for inference and resume files. Each
 `verify/snapshot-writers.ps1` case trains two updates from seed 42 at rate 0.002
 with 8 groups on one synthetic document, `A little tree. ` repeated 64 times. The

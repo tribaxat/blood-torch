@@ -48,7 +48,8 @@ struct PortableTrace { cases: u64, rows: u64 }
 fn portable_model() -> GPT { GPT { layers: PORTABLE_LAYERS, width: PORTABLE_WIDTH } }
 
 // A fresh state. The seed fixes the weights (Park-Miller draws, Box-Muller
-// normals, docs/configuration.md) and starts the batch generator.
+// normals, docs/configuration.md) and starts the batch generator. Equal bits are
+// tested within one build only: ln, sin and cos can differ between math libraries.
 fn portable_state(seed: u64) -> TrainingState fails { PortableError } {
     if seed == 0 || seed >= 2147483647 { fail PortableError.Seed }
     try { TrainingState.configured(portable_model(),Tokenizer.restore([])?,seed)? } catch { _ => fail PortableError.Format }
