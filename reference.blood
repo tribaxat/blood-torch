@@ -1,0 +1,349 @@
+namespace bloodtorch
+
+// Reference token IDs, logits and greedy continuations for an independent
+// runtime. Contract: docs/reference-fixtures.md. Plain rotary models only.
+const REFERENCE_VERSION: u64 = 1
+const REFERENCE_GREEDY: u64 = 16
+// A perturbed forward pass must move at least one logit by more than this.
+const REFERENCE_MARGIN: f32 = 0.001
+
+@derive(Copy, Eq, Show)
+enum ReferenceError {
+    // Not a fixture of this layout, or bytes that differ from what the capture writes.
+    Format,
+    Version { found: u64 },
+    // A readout, learned memory, an imported model or a context outside the supported range.
+    Unsupported,
+    Tolerance,
+    Tokenizer,
+    Model,
+    // The scoring mode, precision or predictor description differs.
+    Header,
+    Nonfinite { row: u64, id: u64 },
+    // The case list differs from the reference corpus. `item` is the first such case.
+    Case { item: u64 },
+    Tokens { item: u64, at: u64 },
+    Positions { item: u64, at: u64 },
+    Logits { item: u64, position: u64, id: u64 },
+    Greedy { item: u64 },
+    // The unperturbed second forward pass does not reproduce the capture.
+    Baseline { item: u64 },
+    // A perturbed forward pass stayed within the margin.
+    Control { item: u64 }
+}
+
+// One text. positions[i] is the position of ids[i] within its scoring window.
+// logits[i] holds the FP32 bits of the whole vocabulary row after ids[i].
+@derive(std.Json)
+struct ReferenceCase { name: str, text: str, ids: Vec<u64>, positions: Vec<u64>, logits: Vec<Vec<u64>>, greedy: Vec<u64>, stop: str }
+
+// The distances are the smallest over the perturbed cases of the largest logit change.
+struct ReferenceReport { cases: u64, rows: u64, controls: u64, margin: f32, token_order: f32, positions: f32 }
+
+priv struct StoredReference { context: u64, tokenizer: str, model: str, cases: Vec<ReferenceCase> }
+
+// Seeded synthetic weights, not a trained model. Wider than the training
+// initialization, so attention and its positions visibly move the logits.
+fn reference_model() -> TrainingState fails { std.Malformed } {
+    // 257 "th", 258 "the", 259 " a", 260 U+00E9, 261 and 262 U+4F60, 263 " the".
+    let tok = Tokenizer.restore([
+        Merge { left: 116, right: 104 }, Merge { left: 257, right: 101 }, Merge { left: 32, right: 97 },
+        Merge { left: 195, right: 169 }, Merge { left: 228, right: 189 }, Merge { left: 261, right: 160 },
+        Merge { left: 32, right: 258 }
+    ])?
+    let s = TrainingState.new("2x32",move tok,false,42)?
+    for i in 0..(s.g.vocab*s.g.width) { s.p[i] = s.p[i]*8.0 }
+    for k in 0..s.g.layers {
+        let b = s.g.block(k)
+        for i in b.qkv.offset..s.g.start(k+1) { s.p[i] = s.p[i]*8.0 }
+    }
+    s
+}
+
+priv fn ref_hex(d: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let s = ""
+    for x in d {
+        let hi = (x >> 4).to_u64()
+        let lo = (x & 15).to_u64()
+        s = "${s}${digits[hi..hi+1]}${digits[lo..lo+1]}"
+    }
+    s
+}
+
+// Lowercase hex BLAKE3 of the bytes.
+fn reference_blake3(data: [u8]) -> str { ref_hex(lora_hash_bytes(data)) }
+
+priv fn ref_supported(s: TrainingState, context: u64) fails { ReferenceError } {
+    if s.g.absolute_head != 0 || s.g.memory || s.tok.external || s.adapter.is_some() || s.translation.is_some() ||
+        !s.g.config_error(context,false).is_empty() { fail ReferenceError.Unsupported }
+}
+
+priv fn ref_digits(n: u64) -> str {
+    let b = std.bytes.Bytes.with_capacity(n)
+    for i in 0..n { b.push_byte((48+i%10).to_u8()) }
+    std.bytes.Bytes.into_str_lossy(move b)
+}
+
+priv fn ref_bits(row: [f32], at: u64) -> Vec<u64> fails { ReferenceError } {
+    let out = Vec.with_capacity<u64>(row.len())
+    for j in 0..row.len() {
+        if !std.f32.is_finite(row[j]) { fail ReferenceError.Nonfinite { row: at, id: j } }
+        out.push(row[j].to_bits().to_u64())
+    }
+    out
+}
+
+// Windows as in the worker's score: consecutive, without overlap, each
+// starting again at position 0. Greedy steps use the newest tokens as in
+// the worker's generate at temperature 0.
+fn reference_case(s: TrainingState, context: u64, name: str, text: str) -> ReferenceCase fails { ReferenceError } {
+    ref_supported(s,context)?
+    let ids = s.tok.documents([text.clone()])
+    let v = s.g.vocab
+    let positions = Vec.new<u64>()
+    let logits = Vec.new<Vec<u64>>()
+    let start: u64 = 0
+    while start < ids.len() {
+        let n = std.num.min(context,ids.len()-start)
+        let pred = s.g.forward(s.inference(),ids[start..(start+n)],n)
+        for r in 0..n {
+            positions.push(r)
+            logits.push(ref_bits(pred.logits[(r*v)..((r+1)*v)],start+r)?)
+        }
+        start = start+n
+    }
+    let all = ids.clone()
+    let greedy = Vec.new<u64>()
+    let stop = "length"
+    let rng = Random { state: 1 }
+    for _ in 0..REFERENCE_GREEDY {
+        let n = std.num.min(context,all.len())
+        let pred = s.g.forward(s.inference(),all[(all.len()-n)..all.len()],n)
+        let id = draw_token(mut pred.logits,(n-1)*v,v,0.0,mut rng)
+        if id == 256 {
+            stop = "eos"
+            break
+        }
+        greedy.push(id)
+        all.push(id)
+    }
+    ReferenceCase { name: name.clone(), text: text.clone(), ids, positions, logits, greedy, stop }
+}
+
+// Count the document marker and any digit merges. After a digit, alternating
+// punctuation and digits start separate words, so each extra byte adds one ID.
+priv fn ref_boundary(s: TrainingState, context: u64, name: str, target: u64) -> ReferenceCase fails { ReferenceError } {
+    let text = ref_digits(target-1)
+    let count = s.tok.documents([text.clone()]).len()
+    if count < target {
+        let b = std.bytes.Bytes.with_capacity(text.len()+target-count)
+        b.push_str(text)
+        for i in 0..(target-count) { b.push_byte(if i%2 == 0 { 33 } else { 48 }) }
+        text = std.bytes.Bytes.into_str_lossy(move b)
+    }
+    let c = reference_case(s,context,name,text)?
+    if c.ids.len() != target { fail ReferenceError.Tokenizer }
+    c
+}
+
+priv fn ref_cases(s: TrainingState, context: u64) -> Vec<ReferenceCase> fails { ReferenceError } {
+    let out = Vec.new<ReferenceCase>()
+    out.push(reference_case(s,context,"empty","")?)
+    out.push(reference_case(s,context,"multilingual","the caf\u{e9} \u{4f60}\u{597d} \u{41f}\u{440}\u{438}\u{432}\u{435}\u{442} \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{1f469}\u{200d}\u{1f52c}")?)
+    out.push(reference_case(s,context,"whitespace","  \u{9} a\u{d}\n\n\u{3000}  b  ")?)
+    out.push(ref_boundary(s,context,"context_full",context)?)
+    out.push(ref_boundary(s,context,"context_crossed",context+3)?)
+    out
+}
+
+// The descriptor of the state that loading checkpoint(s,false) gives. That file
+// holds the average, if any, as its plain weights. The descriptor reads no weights.
+priv fn ref_predictor(s: TrainingState, context: u64) -> str {
+    let exported = TrainingState { g: s.g, p: Vec.new<f32>(), tok: s.tok.clone(), average: Vec.new<f32>(), opt: AdamW.new(0), rng: Random { state: 1 } }
+    predictor_descriptor(exported,[],context,Precision {},0)
+}
+
+// Everything before the cases. The model hash covers the weight-only file of checkpoint().
+priv fn ref_header(s: TrainingState, context: u64) -> str {
+    let scoring = "{\"logits\":\"raw\",\"row\":\"next_token\",\"windows\":\"consecutive\",\"window_tokens\":$context,\"positions\":\"restart_at_zero\"}"
+    let greedy = "{\"temperature\":0,\"tie\":\"lowest_id\",\"window\":\"newest\",\"window_tokens\":$context,\"max_tokens\":$REFERENCE_GREEDY,\"stop_id\":256}"
+    let precision = "{\"dtype\":\"fp32\",\"storage\":\"fp32\",\"logits\":\"ieee754_binary32_bits\"}"
+    let predictor = ref_predictor(s,context)
+    "{\"reference_version\":$REFERENCE_VERSION,\"context\":$context,\"model_blake3\":\"${reference_blake3(checkpoint(s,false))}\",\"tokenizer_blake3\":\"${ref_hex(s.tok.identity())}\",\"scoring\":$scoring,\"greedy\":$greedy,\"precision\":$precision,\"predictor\":$predictor,\"cases\":"
+}
+
+priv fn ref_json(s: TrainingState, context: u64, cases: Vec<ReferenceCase>) -> str {
+    "${ref_header(s,context)}${std.json.encode(cases)}}"
+}
+
+// The whole fixture as one line of JSON. Equal models give equal bytes in one build.
+fn reference_fixture(s: TrainingState, context: u64) -> str fails { ReferenceError } {
+    ref_supported(s,context)?
+    ref_json(s,context,ref_cases(s,context)?)
+}
+
+priv fn ref_version(doc: std.json.Cursor) -> u64 fails { std.json.Bad, std.Malformed } {
+    doc.field("reference_version")?.as_u64()?
+}
+
+priv fn ref_read(doc: std.json.Cursor) -> StoredReference fails { std.json.Bad, std.Malformed } {
+    StoredReference {
+        context: doc.field("context")?.as_u64()?
+        tokenizer: doc.field("tokenizer_blake3")?.as_str()?.clone()
+        model: doc.field("model_blake3")?.as_str()?.clone()
+        cases: doc.field("cases")?.decode<Vec<ReferenceCase>>()?
+    }
+}
+
+// First index where the lists differ, including a missing tail.
+priv fn ref_mismatch(a: [u64], b: [u64]) -> Option<u64> {
+    let n = std.num.min(a.len(),b.len())
+    for i in 0..n { if a[i] != b[i] { return .Some(i) } }
+    if a.len() != b.len() { return .Some(n) }
+    .None
+}
+
+// Tolerance 0 compares the bits, so it also separates the two zeros.
+priv fn ref_close(a: u64, b: u64, tolerance: f32) -> bool {
+    if a == b { return true }
+    if tolerance == 0.0 || a > 4294967295 || b > 4294967295 { return false }
+    std.f32.abs(std.f32.from_bits(a.to_u32())-std.f32.from_bits(b.to_u32())) <= tolerance
+}
+
+priv fn ref_compare(want: ReferenceCase, got: ReferenceCase, item: u64, tolerance: f32) fails { ReferenceError } {
+    if want.name != got.name || want.text != got.text { fail ReferenceError.Case { item } }
+    if ref_mismatch(want.ids,got.ids) is .Some(at) { fail ReferenceError.Tokens { item, at } }
+    if ref_mismatch(want.positions,got.positions) is .Some(at) { fail ReferenceError.Positions { item, at } }
+    if want.logits.len() != got.logits.len() { fail ReferenceError.Format }
+    for r in 0..got.logits.len() {
+        if want.logits[r].len() != got.logits[r].len() { fail ReferenceError.Format }
+        for j in 0..got.logits[r].len() {
+            if !ref_close(want.logits[r][j],got.logits[r][j],tolerance) { fail ReferenceError.Logits { item, position: r, id: j } }
+        }
+    }
+    if want.greedy != got.greedy || want.stop != got.stop { fail ReferenceError.Greedy { item } }
+}
+
+// Logits of one window with an explicit position per token. It repeats the
+// arithmetic of GPT.forward, so 0, 1, 2 and so on gives the same bits.
+// Causality follows the order of ids, never the positions.
+fn reference_positioned(g: GPT, p: [f32], ids: [u64], positions: [u64]) -> Vec<f32> {
+    assert g.absolute_head == 0 && !g.memory && ids.len() > 0 && ids.len() == positions.len()
+    let w = g.width
+    let n = ids.len()
+    let x = zeros(n*w)
+    for r in 0..n {
+        for j in 0..w { x[r*w+j] = p[ids[r]*w+j] }
+    }
+    for i in 0..g.layers {
+        let b = g.block(i)
+        let n1 = normalized(x,p,b.n1,w,g.epsilon)
+        let qkv = project(n1.y,p,b.qkv)
+        for r in 0..n {
+            let row = qkv.slice(r*3*w,(r+1)*3*w)
+            cpu_rotate_row(mut row,w,positions[r])
+            for j in 0..(3*w) { qkv[r*3*w+j] = row[j] }
+        }
+        let att = masked_heads(move qkv,w,n,32,false,n > 512)
+        add(mut x,project(att.y,p,b.out))
+        let n2 = normalized(x,p,b.n2,w,g.epsilon)
+        let pre = project(n2.y,p,b.up)
+        let slope = zeros(pre.len())
+        let hidden = gelu(pre,mut slope)
+        add(mut x,project(hidden,p,b.down))
+    }
+    let last = normalized(x,p,g.start(g.layers),w,g.epsilon)
+    project(last.y,p,g.head())
+}
+
+// Largest absolute difference between captured rows and one window of logits.
+priv fn ref_distance(rows: [Vec<u64>], logits: [f32], vocab: u64) -> f32 {
+    let d: f32 = 0.0
+    for r in 0..(logits.len()/vocab) {
+        for j in 0..vocab {
+            d = std.f32.max(d,std.f32.abs(std.f32.from_bits(rows[r][j].to_u32())-logits[r*vocab+j]))
+        }
+    }
+    d
+}
+
+// First index after the document marker whose token differs from the next one,
+// so that a swap changes the input. 0 when the window has none.
+priv fn ref_swap_at(ids: [u64]) -> u64 {
+    if ids.len() < 3 { return 0 }
+    for i in 2..ids.len() { if ids[i-1] != ids[i] { return i-1 } }
+    0
+}
+
+priv fn ref_swapped(values: [u64], at: u64) -> Vec<u64> {
+    let out = values.to_vec()
+    out[at] = values[at+1]
+    out[at+1] = values[at]
+    out
+}
+
+// Swap two tokens at fixed positions, then the same two positions at fixed tokens.
+priv fn ref_controls(s: TrainingState, context: u64, cases: [ReferenceCase], margin: f32) -> ReferenceReport fails { ReferenceError } {
+    let report = ReferenceReport { cases: cases.len(), rows: 0, controls: 0, margin, token_order: 0.0, positions: 0.0 }
+    let v = s.g.vocab
+    for item in 0..cases.len() {
+        report.rows = report.rows+cases[item].ids.len()
+        let n = std.num.min(context,cases[item].ids.len())
+        let ids = cases[item].ids.slice(0,n)
+        let order = cases[item].positions.slice(0,n)
+        let plain = reference_positioned(s.g,s.inference(),ids,order)
+        if ref_distance(cases[item].logits,plain,v) != 0.0 { fail ReferenceError.Baseline { item } }
+        let at = ref_swap_at(ids)
+        if at == 0 { continue }
+        let tokens = ref_distance(cases[item].logits,reference_positioned(s.g,s.inference(),ref_swapped(ids,at),order),v)
+        let places = ref_distance(cases[item].logits,reference_positioned(s.g,s.inference(),ids,ref_swapped(order,at)),v)
+        if !(tokens > margin) || !(places > margin) { fail ReferenceError.Control { item } }
+        if report.controls == 0 || tokens < report.token_order { report.token_order = tokens }
+        if report.controls == 0 || places < report.positions { report.positions = places }
+        report.controls = report.controls+1
+    }
+    report
+}
+
+priv fn ref_open(text: str, tolerance: f32) -> StoredReference fails { ReferenceError } {
+    if !std.f32.is_finite(tolerance) || tolerance < 0.0 { fail ReferenceError.Tolerance }
+    let doc = std.json.Cursor.new(text)
+    let version = try { ref_version(doc)? } catch { _ => fail ReferenceError.Format }
+    if version != REFERENCE_VERSION { fail ReferenceError.Version { found: version } }
+    try { ref_read(doc)? } catch { _ => fail ReferenceError.Format }
+}
+
+// Captures the corpus again from `s` and compares it with the stored fixture.
+// Tolerance is the largest accepted absolute logit difference. 0 requires
+// equal bytes. IDs, positions and continuations are always exact. Both
+// perturbations must then move the logits past the tolerance and the margin.
+// The model hash is that of checkpoint(s,false). A loaded state no longer shows
+// every header field of its file, so check a file with reference_check_model.
+fn reference_check(text: str, s: TrainingState, tolerance: f32) -> ReferenceReport fails { ReferenceError } {
+    let stored = ref_open(text,tolerance)?
+    ref_verify(text,stored,s,tolerance)?
+}
+
+// reference_check for a model file. Its original bytes must have the recorded
+// fingerprint before anything is loaded from them.
+fn reference_check_model(text: str, model: [u8], tolerance: f32) -> ReferenceReport fails { ReferenceError } {
+    let stored = ref_open(text,tolerance)?
+    if stored.model != reference_blake3(model) { fail ReferenceError.Model }
+    let s = try { restore_training(model,1,false)? } catch { _ => fail ReferenceError.Model }
+    ref_verify(text,stored,s,tolerance)?
+}
+
+priv fn ref_verify(text: str, stored: StoredReference, s: TrainingState, tolerance: f32) -> ReferenceReport fails { ReferenceError } {
+    ref_supported(s,stored.context)?
+    // The model file contains the merges, so name a tokenizer mismatch first.
+    if stored.tokenizer != ref_hex(s.tok.identity()) { fail ReferenceError.Tokenizer }
+    if stored.model != reference_blake3(checkpoint(s,false)) { fail ReferenceError.Model }
+    if !text.starts_with(ref_header(s,stored.context)) { fail ReferenceError.Header }
+    let cases = ref_cases(s,stored.context)?
+    if stored.cases.len() != cases.len() { fail ReferenceError.Case { item: std.num.min(stored.cases.len(),cases.len()) } }
+    for i in 0..cases.len() { ref_compare(stored.cases[i],cases[i],i,tolerance)? }
+    let report = ref_controls(s,stored.context,cases,std.f32.max(tolerance,REFERENCE_MARGIN))?
+    if tolerance == 0.0 && text != ref_json(s,stored.context,cases) { fail ReferenceError.Format }
+    report
+}
