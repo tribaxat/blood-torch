@@ -1,0 +1,218 @@
+device NVIDIA GeForce RTX 3090
+info dtype fp32 loss 0.0001 gradient 0.001 second 0.002 weights abs 0.0 update_later 0.01
+measure inference logits row 0 n=257 worst_abs=1.1920928955078125e-7 relative_to_scale=1.7696291467830398e-7 at=18 bound=6.736399531364441e-5 tol_abs=0.0 tol_rel=0.0001 pass
+case inference next id row 0 equals the reference pass
+measure inference logits row 1 n=257 worst_abs=1.1920928955078125e-7 relative_to_scale=1.7696291467830398e-7 at=18 bound=6.736399531364441e-5 tol_abs=0.0 tol_rel=0.0001 pass
+case inference next id row 1 equals the reference pass
+measure inference logits row 2 n=257 worst_abs=7.450580596923828e-8 relative_to_scale=1.54299233367345e-7 at=199 bound=4.8286569118499755e-5 tol_abs=0.0 tol_rel=0.0001 pass
+case inference next id row 2 equals the reference pass
+measure inference score n=1 worst_abs=5.245208740234375e-6 relative_to_scale=2.098069045777656e-8 at=0 bound=0.02500017218589783 tol_abs=0.0 tol_rel=0.0001 pass
+measure mask row 0 loss n=1 worst_abs=1.9073486328125e-6 relative_to_scale=5.6927369159130954e-8 at=0 bound=0.003350494956970215 tol_abs=0.0 tol_rel=0.0001 pass
+measure mask row 1 loss n=1 worst_abs=1.9073486328125e-6 relative_to_scale=5.6927369159130954e-8 at=0 bound=0.003350494956970215 tol_abs=0.0 tol_rel=0.0001 pass
+measure mask row 2 loss n=1 worst_abs=1.9073486328125e-6 relative_to_scale=5.728419853763752e-8 at=0 bound=0.003329624366760254 tol_abs=0.0 tol_rel=0.0001 pass
+measure mask row 3 loss n=1 worst_abs=7.152557373046875e-6 relative_to_scale=1.2933819379367572e-7 at=0 bound=0.005530120038986206 tol_abs=0.0 tol_rel=0.0001 pass
+measure repeated row loss n=1 worst_abs=0.0 relative_to_scale=0.0 at=0 bound=3.3504951477050777e-5 tol_abs=0.0 tol_rel=1e-6 pass
+case a row with another answer on the same prompt scores differently pass
+measure padding ids loss n=1 worst_abs=3.814697265625e-6 relative_to_scale=1.1385473183681156e-7 at=0 bound=3.3504951477050777e-5 tol_abs=0.0 tol_rel=1e-6 pass
+case a changed input id changes the loss pass
+measure step1 whole loss n=1 worst_abs=1.2874603271484375e-5 relative_to_scale=8.273776164403683e-8 at=0 bound=0.015560734319686891 tol_abs=0.0 tol_rel=0.0001 pass
+measure step1 whole norm n=1 worst_abs=4.76837158203125e-7 relative_to_scale=1.7184377544898913e-7 at=0 bound=0.002774829387664795 tol_abs=0.0 tol_rel=0.001 pass
+measure step1 whole clip n=1 worst_abs=5.960464477539063e-8 relative_to_scale=1.6539277020237543e-7 at=0 bound=0.00036038240790367126 tol_abs=0.0 tol_rel=0.001 pass
+measure step1 whole gradient n=20992 worst_abs=1.9371509552001953e-7 relative_to_scale=3.9495649068154845e-7 at=12548 bound=0.0004904719889163971 tol_abs=0.0 tol_rel=0.001 pass
+measure step1 whole second moment n=20992 worst_abs=9.89530235528946e-10 relative_to_scale=6.334371027510993e-7 at=12565 bound=3.1243204139173034e-6 tol_abs=0.0 tol_rel=0.002 pass
+measure step1 whole first moment n=20992 worst_abs=7.450580596923828e-9 relative_to_scale=4.215143006629893e-7 at=12548 bound=1.7675748094916342e-5 tol_abs=0.0 tol_rel=0.001 pass
+measure step1 whole weights n=20992 worst_abs=1.0039657354354858e-6 relative_to_scale=1.0020618603313017e-6 at=8804 bound=0.0010018999576568604 tol_abs=0.0 tol_rel=0.001 pass
+measure step1 whole update n=20992 worst_abs=1.0039657354354858e-6 relative_to_scale=0.0004780810059037239 at=8804 bound=2.0999908447265625e-5 tol_abs=0.0 tol_rel=0.01 pass
+case step1 whole step counters agree pass
+case step1 whole control a reference without row 3 is refused pass
+case step1 whole control the weights of the step before are refused pass
+case step1 whole control an update without weight decay is refused pass
+case step1 whole control an update at half the rate is refused pass
+info step1 whole pre-clip norm 2.7748294 clip 0.3603824
+measure step2 loss n=1 worst_abs=8.106231689453125e-6 relative_to_scale=5.20773570417809e-8 at=0 bound=0.015565750932693483 tol_abs=0.0 tol_rel=0.0001 pass
+measure step2 norm n=1 worst_abs=9.5367431640625e-7 relative_to_scale=3.7119021958314225e-7 at=0 bound=0.0025692334175109865 tol_abs=0.0 tol_rel=0.001 pass
+measure step2 clip n=1 worst_abs=1.4901161193847656e-7 relative_to_scale=3.8284575374289153e-7 at=0 bound=0.0003892210125923157 tol_abs=0.0 tol_rel=0.001 pass
+measure step2 gradient n=20992 worst_abs=2.384185791015625e-7 relative_to_scale=4.702280958936156e-7 at=12564 bound=0.0005070275068283081 tol_abs=0.0 tol_rel=0.001 pass
+measure step2 second moment n=20992 worst_abs=1.6298145055770874e-9 relative_to_scale=6.012871151987945e-7 at=20906 bound=5.4210857488214975e-6 tol_abs=0.0 tol_rel=0.002 pass
+measure step2 first moment n=20992 worst_abs=1.4901161193847656e-8 relative_to_scale=6.663543685859227e-7 at=12564 bound=2.236221730709076e-5 tol_abs=0.0 tol_rel=0.001 pass
+measure step2 weights n=20992 worst_abs=1.0058283805847168e-6 relative_to_scale=1.002024356406436e-6 at=8804 bound=0.0010037963390350341 tol_abs=0.0 tol_rel=0.001 pass
+measure step2 update n=20992 worst_abs=1.1199153959751129e-7 relative_to_scale=5.33265099052052e-5 at=11483 bound=2.1001100540161135e-5 tol_abs=0.0 tol_rel=0.01 pass
+case step2 step counters agree pass
+case step2 control a reference without row 3 is refused pass
+case step2 control the weights of the step before are refused pass
+case step2 control an update without weight decay is refused pass
+case step2 control an update at half the rate is refused pass
+measure replay loss against the continuing device n=1 worst_abs=1.52587890625e-5 relative_to_scale=9.802797130133112e-8 at=0 bound=0.015565750122070314 tol_abs=0.0 tol_rel=0.0001 pass
+measure replay loss against the CPU n=1 worst_abs=7.152557373046875e-6 relative_to_scale=4.595060915451256e-8 at=0 bound=0.015565750932693483 tol_abs=0.0 tol_rel=0.0001 pass
+case the device refuses a mask value of 0.5 pass
+measure step1 split 2 loss n=1 worst_abs=5.245208740234375e-6 relative_to_scale=3.370797696608908e-8 at=0 bound=0.015560734319686891 tol_abs=0.0 tol_rel=0.0001 pass
+measure step1 split 2 norm n=1 worst_abs=2.384185791015625e-7 relative_to_scale=8.592188772449456e-8 at=0 bound=0.002774829387664795 tol_abs=0.0 tol_rel=0.001 pass
+measure step1 split 2 clip n=1 worst_abs=2.9802322387695312e-8 relative_to_scale=8.269638510118772e-8 at=0 bound=0.00036038240790367126 tol_abs=0.0 tol_rel=0.001 pass
+measure step1 split 2 gradient n=20992 worst_abs=2.384185791015625e-7 relative_to_scale=4.861002962234442e-7 at=12571 bound=0.0004904719889163971 tol_abs=0.0 tol_rel=0.001 pass
+measure step1 split 2 second moment n=20992 worst_abs=8.149072527885437e-10 relative_to_scale=5.216540846185524e-7 at=12565 bound=3.1243204139173034e-6 tol_abs=0.0 tol_rel=0.002 pass
+measure step1 split 2 first moment n=20992 worst_abs=6.51925802230835e-9 relative_to_scale=3.688250130801156e-7 at=12565 bound=1.7675748094916342e-5 tol_abs=0.0 tol_rel=0.001 pass
+measure step1 split 2 weights n=20992 worst_abs=9.909272193908691e-7 relative_to_scale=9.890480699373887e-7 at=8804 bound=0.0010018999576568604 tol_abs=0.0 tol_rel=0.001 pass
+measure step1 split 2 update n=20992 worst_abs=9.909272193908691e-7 relative_to_scale=0.00047187216167120797 at=8804 bound=2.0999908447265625e-5 tol_abs=0.0 tol_rel=0.01 pass
+case step1 split 2 step counters agree pass
+case step1 split 2 control a reference without row 3 is refused pass
+case step1 split 2 control the weights of the step before are refused pass
+case step1 split 2 control an update without weight decay is refused pass
+case step1 split 2 control an update at half the rate is refused pass
+info step1 split 2 pre-clip norm 2.7748294 clip 0.3603824
+measure step1 split 4 loss n=1 worst_abs=9.059906005859375e-6 relative_to_scale=5.822286930506296e-8 at=0 bound=0.015560734319686891 tol_abs=0.0 tol_rel=0.0001 pass
+measure step1 split 4 norm n=1 worst_abs=7.152557373046875e-7 relative_to_scale=2.577656631734837e-7 at=0 bound=0.002774829387664795 tol_abs=0.0 tol_rel=0.001 pass
+measure step1 split 4 clip n=1 worst_abs=8.940696716308594e-8 relative_to_scale=2.480891553035631e-7 at=0 bound=0.00036038240790367126 tol_abs=0.0 tol_rel=0.001 pass
+measure step1 split 4 gradient n=20992 worst_abs=1.9371509552001953e-7 relative_to_scale=3.9495649068154845e-7 at=12548 bound=0.0004904719889163971 tol_abs=0.0 tol_rel=0.001 pass
+measure step1 split 4 second moment n=20992 worst_abs=1.1641532182693481e-9 relative_to_scale=7.452201208836463e-7 at=12565 bound=3.1243204139173034e-6 tol_abs=0.0 tol_rel=0.002 pass
+measure step1 split 4 first moment n=20992 worst_abs=9.313225746154785e-9 relative_to_scale=5.268928758287366e-7 at=12565 bound=1.7675748094916342e-5 tol_abs=0.0 tol_rel=0.001 pass
+measure step1 split 4 weights n=20992 worst_abs=9.909272193908691e-7 relative_to_scale=9.890480699373887e-7 at=8804 bound=0.0010018999576568604 tol_abs=0.0 tol_rel=0.001 pass
+measure step1 split 4 update n=20992 worst_abs=9.909272193908691e-7 relative_to_scale=0.00047187216167120797 at=8804 bound=2.0999908447265625e-5 tol_abs=0.0 tol_rel=0.01 pass
+case step1 split 4 step counters agree pass
+case step1 split 4 control a reference without row 3 is refused pass
+case step1 split 4 control the weights of the step before are refused pass
+case step1 split 4 control an update without weight decay is refused pass
+case step1 split 4 control an update at half the rate is refused pass
+info step1 split 4 pre-clip norm 2.7748294 clip 0.3603824
+info quarter weights pre-clip norm 0.561916 clip 1.0
+measure small weights loss n=1 worst_abs=2.384185791015625e-6 relative_to_scale=1.5343204924302197e-8 at=0 bound=0.01553903374671936 tol_abs=0.0 tol_rel=0.0001 pass
+measure small weights norm n=1 worst_abs=0.0 relative_to_scale=0.0 at=0 bound=0.0005619159936904907 tol_abs=0.0 tol_rel=0.001 pass
+measure small weights clip n=1 worst_abs=0.0 relative_to_scale=0.0 at=0 bound=0.001 tol_abs=0.0 tol_rel=0.001 pass
+measure small weights gradient n=20992 worst_abs=5.960464477539063e-8 relative_to_scale=5.613914536291361e-7 at=20909 bound=0.00010617305338382721 tol_abs=0.0 tol_rel=0.001 pass
+measure small weights second moment n=20992 worst_abs=5.238689482212067e-10 relative_to_scale=9.294456755009789e-7 at=20909 bound=1.1272717965766788e-6 tol_abs=0.0 tol_rel=0.002 pass
+measure small weights first moment n=20992 worst_abs=5.587935447692871e-9 relative_to_scale=5.263044785441014e-7 at=20909 bound=1.0617305524647237e-5 tol_abs=0.0 tol_rel=0.001 pass
+measure small weights weights n=20992 worst_abs=4.270114004611969e-6 relative_to_scale=1.694658006260765e-5 at=19233 bound=0.0002519749701023102 tol_abs=0.0 tol_rel=0.001 pass
+measure small weights update n=20992 worst_abs=4.270114004611969e-6 relative_to_scale=0.0021087052503771294 at=19233 bound=2.0249933004379273e-5 tol_abs=0.0 tol_rel=0.01 pass
+case small weights step counters agree pass
+case small weights control a reference without row 3 is refused pass
+case small weights control the weights of the step before are refused pass
+case small weights control an update without weight decay is refused pass
+case small weights control an update at half the rate is refused pass
+case the two weight scales cover a clipped and an unclipped update pass
+case a file that exists is not replaced pass
+case the reloaded CPU state has the saved step pass
+measure file cpu to device step3 loss n=1 worst_abs=1.239776611328125e-5 relative_to_scale=7.997242599965333e-8 at=0 bound=0.015502550983428957 tol_abs=0.0 tol_rel=0.0001 pass
+measure file cpu to device step3 norm n=1 worst_abs=2.384185791015625e-7 relative_to_scale=8.876713194550656e-8 at=0 bound=0.0026858880519866945 tol_abs=0.0 tol_rel=0.001 pass
+measure file cpu to device step3 clip n=1 worst_abs=2.9802322387695312e-8 relative_to_scale=8.004572852379107e-8 at=0 bound=0.0003723162114620209 tol_abs=0.0 tol_rel=0.001 pass
+measure file cpu to device step3 gradient n=20992 worst_abs=1.601874828338623e-7 relative_to_scale=2.4310123911528335e-7 at=12568 bound=0.0006589332222938538 tol_abs=0.0 tol_rel=0.001 pass
+measure file cpu to device step3 second moment n=20992 worst_abs=9.313225746154785e-10 relative_to_scale=2.1159160154846965e-7 at=12566 bound=8.803020231425762e-6 tol_abs=0.0 tol_rel=0.002 pass
+measure file cpu to device step3 first moment n=20992 worst_abs=5.922629497945309e-9 relative_to_scale=2.3747711630830488e-7 at=12568 bound=2.493979036808014e-5 tol_abs=0.0 tol_rel=0.001 pass
+measure file cpu to device step3 weights n=20992 worst_abs=1.8998980522155762e-7 relative_to_scale=1.8892234073802223e-7 at=11487 bound=0.0010056502819061279 tol_abs=0.0 tol_rel=0.001 pass
+measure file cpu to device step3 update n=20992 worst_abs=1.8998980522155762e-7 relative_to_scale=9.241005421389847e-5 at=11487 bound=2.055943012237549e-5 tol_abs=0.0 tol_rel=0.01 pass
+case file cpu to device step3 step counters agree pass
+case file cpu to device step3 control a reference without row 3 is refused pass
+case file cpu to device step3 control the weights of the step before are refused pass
+case file cpu to device step3 control an update without weight decay is refused pass
+case file cpu to device step3 control an update at half the rate is refused pass
+measure file device to cpu weights n=20992 worst_abs=0.0 relative_to_scale=0.0 at=0 bound=0.0 tol_abs=0.0 tol_rel=0.0 pass
+measure file device to cpu first moment n=20992 worst_abs=0.0 relative_to_scale=0.0 at=0 bound=0.0 tol_abs=0.0 tol_rel=0.0 pass
+measure file device to cpu next loss n=1 worst_abs=1.049041748046875e-5 relative_to_scale=6.725165991769767e-8 at=0 bound=0.015598748779296876 tol_abs=0.0 tol_rel=0.0001 pass
+info bf16 dtype bf16 loss 0.0125 gradient 0.0703125 second 0.28125 weights abs 0.004 update_later 0.28125
+measure bf16 inference logits row 0 n=257 worst_abs=1.1920928955078125e-7 relative_to_scale=1.7696291467830398e-7 at=18 bound=6.736399531364441e-5 tol_abs=0.0 tol_rel=0.0001 pass
+case bf16 inference next id row 0 equals the reference pass
+measure bf16 inference logits row 1 n=257 worst_abs=1.1920928955078125e-7 relative_to_scale=1.7696291467830398e-7 at=18 bound=6.736399531364441e-5 tol_abs=0.0 tol_rel=0.0001 pass
+case bf16 inference next id row 1 equals the reference pass
+measure bf16 inference logits row 2 n=257 worst_abs=7.450580596923828e-8 relative_to_scale=1.54299233367345e-7 at=199 bound=4.8286569118499755e-5 tol_abs=0.0 tol_rel=0.0001 pass
+case bf16 inference next id row 2 equals the reference pass
+measure bf16 inference score n=1 worst_abs=5.245208740234375e-6 relative_to_scale=2.098069045777656e-8 at=0 bound=0.02500017218589783 tol_abs=0.0 tol_rel=0.0001 pass
+measure bf16 mask row 0 loss n=1 worst_abs=7.82012939453125e-5 relative_to_scale=2.3340221355243692e-6 at=0 bound=0.41881186962127687 tol_abs=0.0 tol_rel=0.0125 pass
+measure bf16 mask row 1 loss n=1 worst_abs=7.82012939453125e-5 relative_to_scale=2.3340221355243692e-6 at=0 bound=0.41881186962127687 tol_abs=0.0 tol_rel=0.0125 pass
+measure bf16 mask row 2 loss n=1 worst_abs=0.0011920928955078125 relative_to_scale=3.5802624086023454e-5 at=0 bound=0.41620304584503176 tol_abs=0.0 tol_rel=0.0125 pass
+measure bf16 mask row 3 loss n=1 worst_abs=0.00017499923706054688 relative_to_scale=3.1644744748185996e-6 at=0 bound=0.6912650048732758 tol_abs=0.0 tol_rel=0.0125 pass
+measure bf16 repeated row loss n=1 worst_abs=0.0 relative_to_scale=0.0 at=0 bound=3.350502777099609e-5 tol_abs=0.0 tol_rel=1e-6 pass
+case bf16 a row with another answer on the same prompt scores differently pass
+measure bf16 padding ids loss n=1 worst_abs=0.0 relative_to_scale=0.0 at=0 bound=3.350502777099609e-5 tol_abs=0.0 tol_rel=1e-6 pass
+case bf16 a changed input id changes the loss pass
+measure bf16 step1 whole loss n=1 worst_abs=0.0012183189392089844 relative_to_scale=7.829443740759782e-6 at=0 bound=1.9450917899608613 tol_abs=0.0 tol_rel=0.0125 pass
+measure bf16 step1 whole norm n=1 worst_abs=1.6927719116210938e-5 relative_to_scale=6.100454028439114e-6 at=0 bound=0.1951051913201809 tol_abs=0.0 tol_rel=0.0703125 pass
+measure bf16 step1 whole clip n=1 worst_abs=2.205371856689453e-6 relative_to_scale=6.11953249748789e-6 at=0 bound=0.025339388055726886 tol_abs=0.0 tol_rel=0.0703125 pass
+measure bf16 step1 whole gradient n=20992 worst_abs=0.000728994607925415 relative_to_scale=0.0014863124182402088 at=12561 bound=0.03448631172068417 tol_abs=0.0 tol_rel=0.0703125 pass
+measure bf16 step1 whole second moment n=20992 worst_abs=2.557295374572277e-6 relative_to_scale=0.0016370250395451058 at=12557 bound=0.00043935755820712075 tol_abs=0.0 tol_rel=0.28125 pass
+measure bf16 step1 whole first moment n=20992 worst_abs=2.6242341846227646e-5 relative_to_scale=0.0014846524008664227 at=12561 bound=0.002485652075847611 tol_abs=0.0 tol_rel=0.140625 pass
+measure bf16 step1 whole weights n=20992 worst_abs=0.003995141480118036 relative_to_scale=0.003987565274941681 at=17355 bound=0.005001899957656861 tol_abs=0.004 tol_rel=0.001 pass
+info bf16 step1 whole update compared on 20979 of 20992 elements, sign of the first moment differs on 13
+measure bf16 step1 whole update n=20979 worst_abs=0.001365859992802143 relative_to_scale=0.6504123559548138 at=9599 bound=2.0999908447265625e-5 tol_abs=0.0 tol_rel=0.01 FAIL
+case bf16 step1 whole step counters agree pass
+case bf16 step1 whole control a reference without row 3 is refused pass
+case bf16 step1 whole control the weights of the step before give a zero update that is refused pass
+case bf16 step1 whole control the FP32 weights bound refuses a mixed update pass
+case bf16 step1 whole control the FP32 gradient bound refuses a mixed gradient pass
+case bf16 step1 whole control the FP16 gradient bound refuses a BF16 gradient FAIL
+case bf16 step1 whole control an update without weight decay is refused pass
+case bf16 step1 whole control an update at half the rate is refused pass
+info bf16 step1 whole pre-clip norm 2.7748294 clip 0.3603824
+measure bf16 step2 loss n=1 worst_abs=0.00014162063598632812 relative_to_scale=9.098162473533423e-7 at=0 bound=1.9457313001155854 tol_abs=0.0 tol_rel=0.0125 pass
+measure bf16 step2 norm n=1 worst_abs=0.00034999847412109375 relative_to_scale=0.00013629552658213064 at=0 bound=0.18055814690887928 tol_abs=0.0 tol_rel=0.0703125 pass
+measure bf16 step2 clip n=1 worst_abs=5.307793617248535e-5 relative_to_scale=0.000136300902187993 at=0 bound=0.02738090744242072 tol_abs=0.0 tol_rel=0.0703125 pass
+measure bf16 step2 gradient n=20992 worst_abs=0.0009401440620422363 relative_to_scale=0.0018629988907993037 at=12568 bound=0.03548251139000058 tol_abs=0.0 tol_rel=0.0703125 pass
+measure bf16 step2 second moment n=20992 worst_abs=4.5006163418293e-6 relative_to_scale=0.0016700641052335645 at=12571 bound=0.000757933987188153 tol_abs=0.0 tol_rel=0.28125 pass
+measure bf16 step2 first moment n=20992 worst_abs=3.7063262425363064e-5 relative_to_scale=0.0016572669279001566 at=12568 bound=0.003144949791021645 tol_abs=0.0 tol_rel=0.140625 pass
+measure bf16 step2 weights n=20992 worst_abs=0.0008569016354158521 relative_to_scale=0.0008536608494105544 at=11647 bound=0.005003796339035034 tol_abs=0.004 tol_rel=0.001 pass
+info bf16 step2 update compared on 20979 of 20992 elements, sign of the first moment differs on 13
+measure bf16 step2 update n=20979 worst_abs=0.0008569016354158521 relative_to_scale=0.408015434316021 at=11640 bound=0.0005906727164983749 tol_abs=0.0 tol_rel=0.28125 FAIL
+case bf16 step2 step counters agree pass
+case bf16 step2 control a reference without row 3 is refused pass
+case bf16 step2 control the weights of the step before give a zero update that is refused pass
+case bf16 step2 control the FP32 weights bound refuses a mixed update FAIL
+case bf16 step2 control the FP32 gradient bound refuses a mixed gradient pass
+case bf16 step2 control the FP16 gradient bound refuses a BF16 gradient FAIL
+info bf16 step2 control an update without weight decay is not resolvable by the bound 0.28125
+case bf16 step2 control an update at half the rate is refused pass
+measure bf16 replay loss against the continuing device n=1 worst_abs=0.0 relative_to_scale=0.0 at=0 bound=1.9457330703735352 tol_abs=0.0 tol_rel=0.0125 pass
+measure bf16 replay loss against the CPU n=1 worst_abs=0.00014162063598632812 relative_to_scale=9.098162473533423e-7 at=0 bound=1.9457313001155854 tol_abs=0.0 tol_rel=0.0125 pass
+case bf16 the device refuses a mask value of 0.5 pass
+measure bf16 step1 split 2 loss n=1 worst_abs=0.0012030601501464844 relative_to_scale=7.731384171403886e-6 at=0 bound=1.9450917899608613 tol_abs=0.0 tol_rel=0.0125 pass
+measure bf16 step1 split 2 norm n=1 worst_abs=1.7404556274414062e-5 relative_to_scale=6.272297803888103e-6 at=0 bound=0.1951051913201809 tol_abs=0.0 tol_rel=0.0703125 pass
+measure bf16 step1 split 2 clip n=1 worst_abs=2.2649765014648438e-6 relative_to_scale=6.284925267690266e-6 at=0 bound=0.025339388055726886 tol_abs=0.0 tol_rel=0.0703125 pass
+measure bf16 step1 split 2 gradient n=20992 worst_abs=0.0007290244102478027 relative_to_scale=0.0014863731807772367 at=12561 bound=0.03448631172068417 tol_abs=0.0 tol_rel=0.0703125 pass
+measure bf16 step1 split 2 second moment n=20992 worst_abs=2.5568297132849693e-6 relative_to_scale=0.0016367269514967523 at=12557 bound=0.00043935755820712075 tol_abs=0.0 tol_rel=0.28125 pass
+measure bf16 step1 split 2 first moment n=20992 worst_abs=2.6242341846227646e-5 relative_to_scale=0.0014846524008664227 at=12561 bound=0.002485652075847611 tol_abs=0.0 tol_rel=0.140625 pass
+measure bf16 step1 split 2 weights n=20992 worst_abs=0.003995141014456749 relative_to_scale=0.003987564810163452 at=17355 bound=0.005001899957656861 tol_abs=0.004 tol_rel=0.001 pass
+info bf16 step1 split 2 update compared on 20979 of 20992 elements, sign of the first moment differs on 13
+measure bf16 step1 split 2 update n=20979 worst_abs=0.0013658814132213593 relative_to_scale=0.6504225561989101 at=9599 bound=2.0999908447265625e-5 tol_abs=0.0 tol_rel=0.01 FAIL
+case bf16 step1 split 2 step counters agree pass
+case bf16 step1 split 2 control a reference without row 3 is refused pass
+case bf16 step1 split 2 control the weights of the step before give a zero update that is refused pass
+case bf16 step1 split 2 control the FP32 weights bound refuses a mixed update pass
+case bf16 step1 split 2 control the FP32 gradient bound refuses a mixed gradient pass
+case bf16 step1 split 2 control the FP16 gradient bound refuses a BF16 gradient FAIL
+case bf16 step1 split 2 control an update without weight decay is refused pass
+case bf16 step1 split 2 control an update at half the rate is refused pass
+info bf16 step1 split 2 pre-clip norm 2.7748294 clip 0.3603824
+measure bf16 step1 split 4 loss n=1 worst_abs=0.0012145042419433594 relative_to_scale=7.804928848420808e-6 at=0 bound=1.9450917899608613 tol_abs=0.0 tol_rel=0.0125 pass
+measure bf16 step1 split 4 norm n=1 worst_abs=1.71661376953125e-5 relative_to_scale=6.186375916163609e-6 at=0 bound=0.1951051913201809 tol_abs=0.0 tol_rel=0.0703125 pass
+measure bf16 step1 split 4 clip n=1 worst_abs=2.2351741790771484e-6 relative_to_scale=6.2022288825890784e-6 at=0 bound=0.025339388055726886 tol_abs=0.0 tol_rel=0.0703125 pass
+measure bf16 step1 split 4 gradient n=20992 worst_abs=0.000728994607925415 relative_to_scale=0.0014863124182402088 at=12561 bound=0.03448631172068417 tol_abs=0.0 tol_rel=0.0703125 pass
+measure bf16 step1 split 4 second moment n=20992 worst_abs=2.557295374572277e-6 relative_to_scale=0.0016370250395451058 at=12557 bound=0.00043935755820712075 tol_abs=0.0 tol_rel=0.28125 pass
+measure bf16 step1 split 4 first moment n=20992 worst_abs=2.6241876184940338e-5 relative_to_scale=0.0014846260562226311 at=12561 bound=0.002485652075847611 tol_abs=0.0 tol_rel=0.140625 pass
+measure bf16 step1 split 4 weights n=20992 worst_abs=0.003995141480118036 relative_to_scale=0.003987565274941681 at=17355 bound=0.005001899957656861 tol_abs=0.004 tol_rel=0.001 pass
+info bf16 step1 split 4 update compared on 20979 of 20992 elements, sign of the first moment differs on 13
+measure bf16 step1 split 4 update n=20979 worst_abs=0.0013658180832862854 relative_to_scale=0.650392398955495 at=9599 bound=2.0999908447265625e-5 tol_abs=0.0 tol_rel=0.01 FAIL
+case bf16 step1 split 4 step counters agree pass
+case bf16 step1 split 4 control a reference without row 3 is refused pass
+case bf16 step1 split 4 control the weights of the step before give a zero update that is refused pass
+case bf16 step1 split 4 control the FP32 weights bound refuses a mixed update pass
+case bf16 step1 split 4 control the FP32 gradient bound refuses a mixed gradient pass
+case bf16 step1 split 4 control the FP16 gradient bound refuses a BF16 gradient FAIL
+case bf16 step1 split 4 control an update without weight decay is refused pass
+case bf16 step1 split 4 control an update at half the rate is refused pass
+info bf16 step1 split 4 pre-clip norm 2.7748294 clip 0.3603824
+info bf16 quarter weights pre-clip norm 0.561916 clip 1.0
+measure bf16 small weights loss n=1 worst_abs=2.384185791015625e-6 relative_to_scale=1.5343204924302197e-8 at=0 bound=1.9423792183399202 tol_abs=0.0 tol_rel=0.0125 pass
+measure bf16 small weights norm n=1 worst_abs=2.980232238769531e-7 relative_to_scale=5.303697122404874e-7 at=0 bound=0.03950971830636263 tol_abs=0.0 tol_rel=0.0703125 pass
+measure bf16 small weights clip n=1 worst_abs=0.0 relative_to_scale=0.0 at=0 bound=0.0703125 tol_abs=0.0 tol_rel=0.0703125 pass
+measure bf16 small weights gradient n=20992 worst_abs=1.070462167263031e-5 relative_to_scale=0.00010082239637520766 at=12564 bound=0.007465292816050351 tol_abs=0.0 tol_rel=0.0703125 pass
+measure bf16 small weights second moment n=20992 worst_abs=4.033790901303291e-8 relative_to_scale=7.156731701357539e-5 at=12571 bound=0.00015852259639359545 tol_abs=0.0 tol_rel=0.28125 pass
+measure bf16 small weights first moment n=20992 worst_abs=1.0704388841986656e-6 relative_to_scale=0.00010082020167110443 at=12564 bound=0.0014930585894035175 tol_abs=0.0 tol_rel=0.140625 pass
+measure bf16 small weights weights n=20992 worst_abs=0.003940435650292784 relative_to_scale=0.015638202670260608 at=20215 bound=0.0042519749701023105 tol_abs=0.004 tol_rel=0.001 pass
+info bf16 small weights update compared on 20975 of 20992 elements, sign of the first moment differs on 17
+measure bf16 small weights update n=20975 worst_abs=0.0006713364273309708 relative_to_scale=0.3315252584716141 at=10709 bound=2.0249933004379273e-5 tol_abs=0.0 tol_rel=0.01 FAIL
+case bf16 small weights step counters agree pass
+case bf16 small weights control a reference without row 3 is refused pass
+case bf16 small weights control the weights of the step before give a zero update that is refused pass
+case bf16 small weights control the FP32 weights bound refuses a mixed update pass
+case bf16 small weights control the FP32 gradient bound refuses a mixed gradient FAIL
+case bf16 small weights control the FP16 gradient bound refuses a BF16 gradient FAIL
+case bf16 small weights control an update without weight decay is refused pass
+case bf16 small weights control an update at half the rate is refused pass
+case bf16 the two weight scales cover a clipped and an unclipped update pass
+blood failure: std.sys.IoError

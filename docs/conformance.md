@@ -102,13 +102,9 @@ Written after the [first hardware record](../benchmarks/conformance-55/README.md
 
 ## Hardware record for BF16 and FP16
 
-The first complete run of all three dtypes on one RTX 3090 is in [benchmarks/conformance-55](../benchmarks/conformance-55/README.md) (revision `e7abb9f`, limits pinned in `061e275`, with `raw.txt`, `results.json` and hashes). FP32 passes 63 measures and 50 cases. **BF16 and FP16 fail**, and the limits were not changed after the run:
+The run after the second derivation is in [benchmarks/conformance-55-second](../benchmarks/conformance-55-second/README.md) (revision `d98b088`, derivation `fdf5ef8`, with `raw.txt`, `results.json` and hashes). **FP32, BF16 and FP16 pass:** 63 measures each and 50, 45 and 45 cases, no failed line. Loss, gradient norm, clip factor, gradient, both moments, weights, the replay and the next step after a reload are inside the derived limits for both mixed dtypes by a factor of 30 to 10,000 (gradient error 1.9e-3 for BF16 against 0.0703, 2.1e-4 for FP16 against 0.0088), and the update against the gradient the device used is within 3e-5 of the delta's scale against 1e-2. The limits are worst-case models, not estimates, and the run says nothing of the update of the true gradient near zero, of more than three steps, of another model or device.
 
-- Loss, gradient norm, clip factor, gradient, both moments, weights, the replay and the next step after a reload are inside the derived limits for both dtypes, by a factor of 30 to 10,000 (gradient error 1.9e-3 for BF16 against 0.0703, 2.1e-4 for FP16 against 0.0088). Inference is the FP32 graph and matches the FP32 bounds unchanged.
-- The update of the weights fails on 5 of 6 BF16 lines and 4 of 6 FP16 lines. The assumption that an element whose sign agrees takes the same step on both sides does not hold (worst difference 65 percent of the delta's scale for BF16, 17 percent for FP16, with no sign difference at all for FP16 on the first step). The cause is not established. The likely one, that the AdamW epsilon of 1e-8 turns the rounding noise of an almost-zero gradient into a full step, is a hypothesis.
-- 20 counterexamples did not refuse: the worst-case bounds are 10 to 100 times wider than the measured error, so the FP16 bound does not refuse a BF16 gradient, the FP32 gradient bound does not refuse an FP16 gradient, and the FP32 weights bound refuses a mixed update only where a sign moved a weight by twice the rate. The counterexamples against a wrong reference all refused.
-
-A second derivation (an update comparison above the first-moment bound, and controls that a worst-case bound can separate) needs the owner's decision and is not part of this change.
+The [first record](../benchmarks/conformance-55/README.md) (revision `e7abb9f`, limits pinned in `061e275`) is superseded and kept: there the update of the weights failed on 9 of 12 mixed lines (worst difference 65 percent of the delta's scale for BF16, 17 percent for FP16) and 20 of 106 counterexamples did not refuse. The limits were not changed after it. The second derivation above replaced them in its own commit before the rerun.
 
 ## Transfers, views and cleanup
 

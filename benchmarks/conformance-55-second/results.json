@@ -1,0 +1,9 @@
+{
+  "revision": "d98b0882bf4eda4ef8b93bb981b0b018b2200da9",
+  "dirty": false,
+  "gpu": "NVIDIA GeForce RTX 3090, 621.14, 24576 MiB, 8.6",
+  "blood": "blood 0.0.25 (#02fef4fd, store vintage #e480e909)",
+  "exit_code": 0,
+  "program_sha256": "90DB11A50BFEF8DD3946403E50FCAFA363DA1DBC101EBCCFC14E07D685BB2313",
+  "harness_sha256": "AC2359720BAE70F8C81180513AB2ABD7A0018E92B0DACF52636527141C94624F"
+}
