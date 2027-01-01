@@ -1,4 +1,4 @@
-# AI setup plan for BloodTorch
+# AI setup plan for BloodTorch (history: the plan of 28 December 2026, not current guidance)
 
 AI setup playbook v4 · 28 December 2026 · base `7da686b` · route **Adopt** (working code, no shared AI setup) · approved by the repository owner before any file was written. Results are in the [setup record](ai-setup.md).
 
