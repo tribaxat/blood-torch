@@ -65,7 +65,7 @@ fn clip_of(norm: f32) -> f32 { std.f32.min(1.0,1.0/(norm+0.000001)) }
 // Compare one committed update with the CPU reference that started from the same state. The device
 // state is downloaded once here, and the reference arrays are advanced in place for the next step.
 fn compare_update(mut t: Tally, label: str, lim: bloodtorch.Limits, mut tr: bloodtorch.GpuTrainer, c: bloodtorch.Case, masks: [Vec<f32>],
-    mut p: [f32], mut opt: bloodtorch.AdamW, first_step: bool) -> (f64,bloodtorch.Reference,Vec<f32>,bloodtorch.AdamW)
+    mut p: [f32], mut opt: bloodtorch.AdamW) -> (f64,bloodtorch.Reference,Vec<f32>,bloodtorch.AdamW)
     needs { bloodtorch.Cuda, std.sys.Stdio, std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
     let rate: f32 = 0.002
     let decay: f32 = 0.05
@@ -98,11 +98,19 @@ fn compare_update(mut t: Tally, label: str, lim: bloodtorch.Limits, mut tr: bloo
     // The step itself: weights after minus weights before, against its own scale, so decay and the rate are seen.
     let moved = bloodtorch.update_delta(hp,hp0)
     let wanted = bloodtorch.update_delta(p,start)
-    let step_limit = if first_step { lim.update } else { lim.update_later }
-    // Mixed: only where the sign of the first moment is the same on both sides, and the others are counted.
-    let keep = if lim.mixed { bloodtorch.agree_signs(hopt.first,opt.first) } else { Vec.filled<bool>(moved.len(),true) }
-    if lim.mixed { info(t,"$label update compared on ${bloodtorch.count_true(keep)} of ${keep.len()} elements, sign of the first moment differs on ${keep.len()-bloodtorch.count_true(keep)}")? }
-    report(mut t,bloodtorch.measure_where("$label update",moved,wanted,step_limit,keep))?
+    let step_limit = lim.update
+    let keep = Vec.filled<bool>(moved.len(),true)
+    // Mixed: every element against its own limit (update_bound, docs/conformance.md "Second derivation"): nothing is left out.
+    // The reference started from the device's moments, so the limit follows from the first-moment limit alone. The stage
+    // that only turns the device's own moments into a step is also compared, at the FP32 bound, against a CPU recomputation.
+    let each = bloodtorch.update_bound(before.first,before.second,ref.gradient,ref.clip,before.step+1,rate.to_f64(),bloodtorch.update_dx(lim,opt.first),step_limit.rel*bloodtorch.max_abs(wanted))
+    let own = bloodtorch.update_from_moments(hp0,hopt.first,hopt.second,hopt.step,rate,decay)
+    if lim.mixed {
+        report(mut t,bloodtorch.measure_each("$label update",moved,wanted,each))?
+        report(mut t,bloodtorch.measure("$label update from its own moments",moved,own,step_limit))?
+    } else {
+        report(mut t,bloodtorch.measure("$label update",moved,wanted,step_limit))?
+    }
     note(mut t,"$label step counters agree",before.step+1 == hopt.step && hopt.step == opt.step)?
     // Controls: the same device values against a reference with the wrong mask or the wrong step are refused.
     let wrong = bloodtorch.mask_rows(c.mask,c.context,[true,true,true,false])
@@ -110,7 +118,7 @@ fn compare_update(mut t: Tally, label: str, lim: bloodtorch.Limits, mut tr: bloo
     note(mut t,"$label control a reference without row 3 is refused",!bloodtorch.measure_scalar("control",dev.0,other.loss,lim.loss).ok())?
     if lim.mixed {
         // The weights bound of a mixed run is 2 rate, wider than one step, so the stale weights are seen in the update: no move at all.
-        note(mut t,"$label control the weights of the step before give a zero update that is refused",!bloodtorch.measure_where("control",bloodtorch.update_delta(hp0,hp0),wanted,step_limit,keep).ok())?
+        note(mut t,"$label control the weights of the step before give a zero update that is refused",!bloodtorch.measure_each("control",bloodtorch.update_delta(hp0,hp0),wanted,each).ok())?
         // Each mixed run also against the FP32 bounds, which it must miss: a flipped sign moves a weight by 0.004 against 0.001.
         let fp = bloodtorch.Limits.pinned()
         note(mut t,"$label control the FP32 weights bound refuses a mixed update",!bloodtorch.measure("control",hp,p,fp.weights).ok())?
@@ -127,17 +135,29 @@ fn compare_update(mut t: Tally, label: str, lim: bloodtorch.Limits, mut tr: bloo
     let nodecay = copy(hp0)
     let _ = bloodtorch.reference_step(c,mut nodecay,mut plain,c.mask,rate,0.0)?
     let without = bloodtorch.update_delta(nodecay,hp0)
-    // A control is run where the CPU alone shows that the bound can see it: the reference update against the control's.
-    let seen_nodecay = !bloodtorch.measure_where("control",wanted,without,step_limit,keep).ok()
-    if seen_nodecay { note(mut t,"$label control an update without weight decay is refused",!bloodtorch.measure_where("control",moved,without,step_limit,keep).ok())? }
-    else { info(t,"$label control an update without weight decay is not resolvable by the bound ${step_limit.rel}")? }
+    // FP32: a control is run where the CPU alone shows that the bound can see it: the reference update against the control's.
+    // Mixed: the stage from the device's own moments is exact to FP32, so the control is always resolved there: the device
+    // update against the same stage without decay or at half the rate, at the FP32 bound.
+    if lim.mixed {
+        let own_plain = bloodtorch.update_from_moments(hp0,hopt.first,hopt.second,hopt.step,rate,0.0)
+        note(mut t,"$label control an update without weight decay is refused",!bloodtorch.measure("control",moved,own_plain,step_limit).ok())?
+    } else {
+        let seen_nodecay = !bloodtorch.measure_where("control",wanted,without,step_limit,keep).ok()
+        if seen_nodecay { note(mut t,"$label control an update without weight decay is refused",!bloodtorch.measure_where("control",moved,without,step_limit,keep).ok())? }
+        else { info(t,"$label control an update without weight decay is not resolvable by the bound ${step_limit.rel}")? }
+    }
     let slow = bloodtorch.AdamW { first: copy(before.first), second: copy(before.second), step: before.step }
     let halved = copy(hp0)
     let _ = bloodtorch.reference_step(c,mut halved,mut slow,c.mask,rate*0.5,decay)?
     let slower = bloodtorch.update_delta(halved,hp0)
-    let seen_slow = !bloodtorch.measure_where("control",wanted,slower,step_limit,keep).ok()
-    if seen_slow { note(mut t,"$label control an update at half the rate is refused",!bloodtorch.measure_where("control",moved,slower,step_limit,keep).ok())? }
-    else { info(t,"$label control an update at half the rate is not resolvable by the bound ${step_limit.rel}")? }
+    if lim.mixed {
+        let own_slow = bloodtorch.update_from_moments(hp0,hopt.first,hopt.second,hopt.step,rate*0.5,decay)
+        note(mut t,"$label control an update at half the rate is refused",!bloodtorch.measure("control",moved,own_slow,step_limit).ok())?
+    } else {
+        let seen_slow = !bloodtorch.measure_where("control",wanted,slower,step_limit,keep).ok()
+        if seen_slow { note(mut t,"$label control an update at half the rate is refused",!bloodtorch.measure_where("control",moved,slower,step_limit,keep).ok())? }
+        else { info(t,"$label control an update at half the rate is not resolvable by the bound ${step_limit.rel}")? }
+    }
     (dev.0,ref,hp,hopt)
 }
 
@@ -248,12 +268,12 @@ fn training(mut t: Tally, lim: bloodtorch.Limits) needs { bloodtorch.Cuda, std.s
         let p = copy(p0)
         let opt = bloodtorch.AdamW.new(c.g.count())
         let tr = open_trainer(t.dtype,c,p,opt)?
-        let step = compare_update(mut t,"step1 ${names[how]}",lim,mut tr,c,chunks(c,how),mut p,mut opt,true)?
+        let step = compare_update(mut t,"step1 ${names[how]}",lim,mut tr,c,chunks(c,how),mut p,mut opt)?
         info(t,"step1 ${names[how]} pre-clip norm ${step.1.norm} clip ${step.1.clip}")?
         if how == 0 { clipped = step.1.clip < 1.0 }
         if how == 0 {
             // The next step continues on the device, and the reference continues from its own state.
-            let second = compare_update(mut t,"step2",lim,mut tr,next,whole(next),mut p,mut opt,false)?
+            let second = compare_update(mut t,"step2",lim,mut tr,next,whole(next),mut p,mut opt)?
             // Replay: a new trainer from the downloaded state after step one takes the same second step.
             replay_p = copy(step.2)
             replay_o = bloodtorch.AdamW { first: copy(step.3.first), second: copy(step.3.second), step: step.3.step }
@@ -279,7 +299,7 @@ fn training(mut t: Tally, lim: bloodtorch.Limits) needs { bloodtorch.Cuda, std.s
     info(t,"quarter weights pre-clip norm ${ref.norm} clip ${ref.clip}")?
     let opt = bloodtorch.AdamW.new(c.g.count())
     let tr = open_trainer(t.dtype,c,lo,opt)?
-    let scaled = compare_update(mut t,"small weights",lim,mut tr,c,whole(c),mut lo,mut opt,true)?
+    let scaled = compare_update(mut t,"small weights",lim,mut tr,c,whole(c),mut lo,mut opt)?
     tr.close()?
     note(mut t,"the two weight scales cover a clipped and an unclipped update",clipped && ref.clip == 1.0 && scaled.1.clip == 1.0)?
     // Cross-backend files. CPU to device: the file holds the state after step one, the device takes step two.
@@ -292,7 +312,7 @@ fn training(mut t: Tally, lim: bloodtorch.Limits) needs { bloodtorch.Cuda, std.s
     let tr2 = open_trainer(t.dtype,c,loaded.p,loaded.opt)?
     let q = copy(cpu_p)
     let o = bloodtorch.AdamW { first: copy(cpu_o.first), second: copy(cpu_o.second), step: cpu_o.step }
-    let crossed = compare_update(mut t,"file cpu to device step3",lim,mut tr2,third,whole(third),mut q,mut o,false)?
+    let crossed = compare_update(mut t,"file cpu to device step3",lim,mut tr2,third,whole(third),mut q,mut o)?
     // Device to CPU: the device state goes to a file, and the CPU reads it and takes the same step.
     let device_state = bloodtorch.conformance_state(c,crossed.2,crossed.3)?
     save("device_state_${t.dtype}.btr",bloodtorch.checkpoint(device_state,true))?
@@ -395,7 +415,7 @@ pub fn main() fails { std.Malformed, std.sys.IoError, bloodtorch.BackendError, b
         for dtype in ["fp32","bf16","fp16"] {
             t.dtype = dtype.clone()
             let lim = bloodtorch.Limits.for_dtype(dtype,1,0.002)?
-            info(t,"dtype $dtype loss ${lim.loss.rel} gradient ${lim.gradient.rel} second ${lim.second.rel} weights abs ${lim.weights.abs} update_later ${lim.update_later.rel}")?
+            info(t,"dtype $dtype loss ${lim.loss.rel} gradient ${lim.gradient.rel} second ${lim.second.rel} weights abs ${lim.weights.abs} update floor ${lim.update.rel}")?
             inference(mut t,lim)?
             masks_and_repeats(mut t,lim)?
             training(mut t,lim)?
