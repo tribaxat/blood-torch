@@ -108,6 +108,8 @@ Set-Content "$dir/downscaled-open.txt" $log
 
 # The CUDA worker refuses a plan that does not fit, with the shortfall on stderr, one open_failed reply and exit 1.
 $worker = "$root/runs/bloodtorch-cuda.exe"
+$cuda = if ($env:BLOODTORCH_CUDA) { $env:BLOODTORCH_CUDA } else { "$root/.tools/cu13" }
+$env:Path = "$cuda\bin\x86_64;$cuda\bin;$env:Path"
 function Invoke-Refusal([hashtable]$Open) {
     $err = "$dir/$([guid]::NewGuid().ToString('N')).stderr"
     $line = $Open | ConvertTo-Json -Compress
