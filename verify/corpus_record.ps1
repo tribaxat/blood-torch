@@ -13,7 +13,10 @@ $manifest=Get-Content -Raw "$root/corpus/manifest.json" | ConvertFrom-Json
 function Test-Record($record,$manifest) {
     $e=@()
     if ($record.corpus.chosen_by -ne 'owner' -or !$record.corpus.choice_evidence.source) { $e+='corpus choice has no stated evidence' }
-    if ($record.risk_acceptance.status -notin 'pending','accepted') { $e+='risk_acceptance missing' }
+    $comment='^https://github\.com/[\w.-]+/[\w.-]+/issues/\d+#issuecomment-\d+$'
+    if ($record.corpus.choice_evidence.link -notmatch $comment) { $e+='corpus choice link is not a GitHub issue comment URL' }
+    if ($record.risk_acceptance.status -ne 'accepted') { $e+='risk_acceptance is not accepted' }
+    elseif ($record.risk_acceptance.link -notmatch $comment -or $record.risk_acceptance.date -notmatch '^\d{4}-\d{2}-\d{2}$' -or $record.risk_acceptance.by -ne 'owner') { $e+='accepted risk has no owner, date or GitHub comment link' }
     if ($record.corpus.revision -notmatch '^[0-9a-f]{40}$') { $e+='revision is not a commit' }
     if ($manifest.revision -ne $record.corpus.revision) { $e+='manifest revision differs from record' }
     if ($manifest.config -ne $record.corpus.config) { $e+='manifest config differs from record' }
@@ -163,8 +166,6 @@ function Assert-Fails($e,$pattern,$msg) { Assert (@($e | Where-Object { $_ -matc
 $errors=Test-Record $record $manifest
 if ($errors) { throw "Record invalid: $($errors -join '; ')" }
 "record ok: $(@($manifest.shards).Count) shards, steps pending: $(@($record.steps | Where-Object { $_.before -is [string] }).Count) of $(@($record.steps).Count)"
-if ($record.corpus.choice_evidence.link -eq 'pending') { 'WARNING: link to the owner approval of the corpus is pending' }
-if ($record.risk_acceptance.status -eq 'pending') { 'WARNING: owner risk acceptance for per-page rights is pending' }
 if ($Shards) {
     $errors=Test-Shards $manifest $Shards
     if ($errors) { throw "Shards invalid: $($errors -join '; ')" }
@@ -194,6 +195,20 @@ $r=Copy-Deep $record; $r.parts[0].status='unclear'
 Assert-Fails (Test-Record $r $manifest) 'status unclear' 'an unclear part passed'
 $r=Copy-Deep $record; $r.corpus.choice_evidence.source=''
 Assert-Fails (Test-Record $r $manifest) 'no stated evidence' 'a choice without evidence passed'
+$r=Copy-Deep $record; $r.corpus.choice_evidence.link='pending'
+Assert-Fails (Test-Record $r $manifest) 'choice link' 'a pending choice link passed'
+$r=Copy-Deep $record; $r.corpus.choice_evidence.link='http://github.com/tribaxat/blood-torch/issues/137#issuecomment-1'
+Assert-Fails (Test-Record $r $manifest) 'choice link' 'a non-https choice link passed'
+$r=Copy-Deep $record; $r.corpus.choice_evidence.link='https://github.com/tribaxat/blood-torch/issues/137'
+Assert-Fails (Test-Record $r $manifest) 'choice link' 'a choice link to the issue without a comment passed'
+$r=Copy-Deep $record; $r.risk_acceptance.status='pending'
+Assert-Fails (Test-Record $r $manifest) 'not accepted' 'a pending risk acceptance passed'
+$r=Copy-Deep $record; $r.risk_acceptance.link=''
+Assert-Fails (Test-Record $r $manifest) 'accepted risk' 'an accepted risk without a link passed'
+$r=Copy-Deep $record; $r.risk_acceptance.date=''
+Assert-Fails (Test-Record $r $manifest) 'accepted risk' 'an accepted risk without a date passed'
+$r=Copy-Deep $record; $r.risk_acceptance.by='agent'
+Assert-Fails (Test-Record $r $manifest) 'accepted risk' 'an accepted risk not by the owner passed'
 $r=Copy-Deep $record; $r.isolation_check.planted[0].found='kept'
 Assert-Fails (Test-Record $r $manifest) 'was kept, not heldout_overlap' 'a planted copy that survived passed'
 $r=Copy-Deep $record; $r.isolation_check.planted=@($r.isolation_check.planted | Where-Object must -ne 'kept')
