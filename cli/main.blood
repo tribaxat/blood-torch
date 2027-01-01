@@ -38,6 +38,14 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fail
         std.sys.Stdio.write_out("${g.describe(context)}\n")?
         return
     }
+    if args.len() == 3 && args[0] == "reference" {
+        write_reference(args[1],args[2])?
+        return
+    }
+    if args.len() == 3 && args[0] == "reference-check" {
+        check_reference(args[1],args[2])?
+        return
+    }
     let seen = Map.new<str,bool>()
     let valid = bloodtorch.corpus(mut seen,38179,32)
     if args.len() == 2 && (args[0] == "eval" || args[0] == "score") {
@@ -51,7 +59,7 @@ fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fail
         return
     }
     if (args.len() < 4 || args.len() > 6) || (args[0] != "train" && args[0] != "train-v3") {
-        std.sys.Stdio.write_out("bloodtorch config SIZE [CONTEXT [VOCAB [memory]]] | train-v3 SIZE STEPS NEW.bt [SEED] [WORKERS] | train small|medium|large STEPS NEW.bt [SEED] [WORKERS]\nbloodtorch eval|score MODEL.bt\n")?
+        std.sys.Stdio.write_out("bloodtorch config SIZE [CONTEXT [VOCAB [memory]]] | train-v3 SIZE STEPS NEW.bt [SEED] [WORKERS] | train small|medium|large STEPS NEW.bt [SEED] [WORKERS]\nbloodtorch eval|score MODEL.bt\nbloodtorch reference NEW.bt NEW.json | reference-check MODEL.bt FIXTURE.json\n")?
         return
     }
     let g = bloodtorch.model(args[1])?

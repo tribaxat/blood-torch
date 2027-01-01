@@ -44,6 +44,8 @@ jobs:
         run: ./verify/decode_cpu.ps1
       - name: Check the opening reply fields and limits of the CPU worker
         run: ./verify/worker_handshake.ps1
+      - name: Check the device request of the opening line on the CPU worker
+        run: ./verify/worker_device.ps1
       - name: Check CLI and worker configuration
         run: ./verify/config.ps1
       - name: Check legacy snapshots and versioned restart
@@ -70,6 +72,8 @@ jobs:
         run: ./verify/test-baseline.ps1
       - name: Check paired image and text inputs from an outside package
         run: ./verify/vision_inputs.ps1
+      - name: Check patch embedding digests and refusals from an outside package
+        run: ./verify/vision_patches.ps1
       - name: Rebuild CLI and worker from the tracked source archive
         run: ./verify/candidate.ps1
       - name: Exercise the pushed revision outside the workspace
