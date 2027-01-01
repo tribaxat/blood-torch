@@ -27,6 +27,38 @@ struct MemoryPlan {
     host_teacher: u64, rows: u64, context: u64, groups: u64, cuda_supported: bool
 }
 
+// Accumulation keeps the running sum in the gradient range, so every write into that range must add to it. The graph builder
+// reports each product, kernel store and clear here. A write that replaces the range loses the earlier packets without an error.
+@derive(Copy)
+struct GradientWrites { start: u64 = 0, end: u64 = 0, accumulating: bool = false, products: u64 = 0, stores: u64 = 0, clears: u64 = 0 }
+
+fn GradientWrites.hits(w: GradientWrites, at: u64, n: u64) -> bool { w.accumulating && at < w.end && at+n > w.start }
+
+// A matrix product over [at, at+n) replaces the range unless it adds (beta = 1).
+fn GradientWrites.product(mut w: GradientWrites, at: u64, n: u64, add: bool) {
+    if !add && w.hits(at,n) { w.products = w.products+1 }
+}
+
+// A kernel store at offset `at` replaces one element. Atomic additions never reach this counter.
+fn GradientWrites.store(mut w: GradientWrites, at: u64) {
+    if w.hits(at,1) { w.stores = w.stores+1 }
+}
+
+fn GradientWrites.clear(mut w: GradientWrites, at: u64, n: u64) {
+    if w.hits(at,n) { w.clears = w.clears+1 }
+}
+
+fn GradientWrites.error(w: GradientWrites) -> str {
+    if w.products+w.stores+w.clears == 0 { return "" }
+    let parts = Vec.new<str>()
+    if w.products != 0 { parts.push("${w.products} backward product(s)") }
+    if w.stores != 0 { parts.push("${w.stores} kernel store(s)") }
+    if w.clears != 0 { parts.push("${w.clears} clear(s)") }
+    let text = ""
+    for i in 0..parts.len() { text = if i == 0 { parts[i].clone() } else { "$text, ${parts[i]}" } }
+    "accumulation refused: $text overwrite the gradient instead of adding to it"
+}
+
 // The CUDA graph sums micro-gradients in the gradient buffer itself, so only the wider packet adds to the device plan.
 fn MemoryPlan.accumulating(m: MemoryPlan) -> MemoryPlan {
     let n = m.rows*m.context

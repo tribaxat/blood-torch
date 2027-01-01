@@ -14,9 +14,10 @@ pwsh -NoProfile -File gpu/run.ps1 check large
 pwsh -NoProfile -File gpu/run.ps1 check small 768 256
 pwsh -NoProfile -File gpu/run.ps1 check small 1024 512
 pwsh -NoProfile -File gpu/run.ps1 accumulate-plan small
+pwsh -NoProfile -File gpu/run.ps1 dump-plans small runs/plans
 ```
 
-The last two cover learned memory. `workspace 20 1280000000` loads one 20 GiB module, replays it once and compares the gradient norm with FP64, see [large workspace](../docs/large-workspace.md). Run it through [verify/large_workspace.ps1](../verify/large_workspace.ps1). `accumulate-plan` builds the accumulating graphs without a device and checks their plan, their added bytes and the refusal of an overwriting backward product ([accumulation](../docs/accumulation.md)). Use `check-batch 8x320 4 128` for a custom shape, row count and context. `check-recompute 4x128 16 128` compares the recompute graph with the default one and the CPU, see [recompute](../docs/memory.md#recompute). After a change to a graph builder without recompute, confirm `check small` still reports the same `workspace_bytes` and `generated_kernels`. `gpu/build.ps1 -CheckOnly` type-checks without linking.
+The last two cover learned memory. `workspace 20 1280000000` loads one 20 GiB module, replays it once and compares the gradient norm with FP64, see [large workspace](../docs/large-workspace.md). Run it through [verify/large_workspace.ps1](../verify/large_workspace.ps1). `accumulate-plan` builds the accumulating graphs without a device and checks their plan, their added bytes and the refusal of each overwriting write, a product, the bias, layer norm and embedding kernels and a clear ([accumulation](../docs/accumulation.md)). `dump-plans SIZE DIR` writes the PTX and command list of the default graphs for `verify/default_identity.ps1`. Use `check-batch 8x320 4 128` for a custom shape, row count and context. `check-recompute 4x128 16 128` compares the recompute graph with the default one and the CPU, see [recompute](../docs/memory.md#recompute). After a change to a graph builder without recompute, confirm `check small` still reports the same `workspace_bytes` and `generated_kernels`. `gpu/build.ps1 -CheckOnly` type-checks without linking.
 
 ## Rules
 

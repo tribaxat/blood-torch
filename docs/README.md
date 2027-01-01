@@ -12,6 +12,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Autograd](autograd.md) | Record operations and compute gradients (0.5.0) |
 | [Parameters](parameters.md) | Name, find and share trainable tensors (0.5.0) |
 | [Paired inputs](paired-inputs.md) | Give a host normalized pixels with text, a target mask and a stable example identity, or split such examples by scene |
+| [Patch embedding](patch-embedding.md) | Turn an image into one embedding per patch with learned row and column positions, and check its gradients |
 | [Layers](layers.md) | Build a model from layers and compute its loss (0.5.0) |
 | [CUDA tensors](cuda-tensors.md) | Keep tensors on the GPU and run backward there (0.5.0) |
 | [Backend contract](backend.md) | Open the CPU or CUDA adapter by explicit device request, see where each operation ran and what a refusal leaves behind ([#54](https://github.com/tribaxat/blood-torch/issues/54)) |
@@ -19,12 +20,14 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Vulkan backend](vulkan.md) | Check the Vulkan kernels and training update that are to bring GPU training to AMD, Intel and Apple, or time the matrix product ([#107](https://github.com/tribaxat/blood-torch/issues/107)) |
 | [Composable GPT](composable-gpt.md) | Build the GPT from public layers or compare it with the specialized trainer (0.5.0) |
 | [Frozen GPT-2 on the tape](gpt2-tape.md) | Run a GPT-2-shaped model with absolute positions on the CPU tape with a frozen backbone and train an adapter over it ([#141](https://github.com/tribaxat/blood-torch/issues/141)) |
+| [LoRA adapters](lora.md) | Train, save, resume, merge and reload a low-rank adapter over the frozen GPT-2 on the CPU, with the adapter file layout and its refusals ([#41](https://github.com/tribaxat/blood-torch/issues/41)) |
+| [BTP2 frozen base](btp2.md) | Write, load by path in bounded memory and identify a frozen GPT-2 base of several GB, and the refusals of a bad file ([#142](https://github.com/tribaxat/blood-torch/issues/142)) |
 | [Classifier](classifier.md) | Train, save and reload a non-GPT model from its own package (0.5.0) |
 | [Compatibility matrix](compatibility.md) | Check which operators, dtypes and devices the v0.5 tensor API supports, its numerical limits and what it refuses (0.5.0) |
 | [Composable GPT example](composable-gpt.md#running-it-from-your-own-project) | Run the GPT and classifier examples from independent projects with `verify/examples.ps1` (0.5.0) |
 | [Extending](extending.md) | Add your own layer, backward rule and device declaration, or see which operators a convolutional or policy model still needs (0.5.0) |
 | [Optimizers](optimizers.md) | Update named parameters, schedule the rate and save the state (0.5.0) |
-| [Worker guide](../runtime/README.md) | Control training through JSON lines |
+| [Worker guide](../runtime/README.md) | Control training through JSON lines or [inspect a loaded predictor](../runtime/README.md#predictor-descriptor) |
 | [Worker notices](worker-notices.md) | List the licences, notices and DLLs a host must know before it ships a worker ([#150](https://github.com/tribaxat/blood-torch/issues/150)) |
 | [Configuration](configuration.md) | Choose a model shape or look up historical settings |
 | [Memory](memory.md) | Estimate or limit memory before training |
@@ -39,7 +42,7 @@ Start with the [project README](../README.md) for installation and the [project 
 
 | Read | When you |
 | --- | --- |
-| [Accumulation](accumulation.md) | Need an effective batch larger than one chunk |
+| [Accumulation](accumulation.md) | Need an effective batch larger than one chunk, or read the [in-place accumulation record](../benchmarks/accumulate-in-place-132/README.md) (default graphs identical, CUDA parity) |
 | [Streaming](stream.md) | Train on documents from disk with a resumable cursor |
 | [Attention](attention.md) | Use contexts above 512 |
 | [Precision](precision.md) | Use BF16 or FP16 on CUDA |

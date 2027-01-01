@@ -28,12 +28,12 @@ fn dense_back(mut plan: Plan, x: u64, d: Dense, dy: u64, dp: u64) -> u64 {
     let dx = plan.reserve(plan.targets*d.inputs)
     plan.project(d.bias,Matmul { a: dy, b: d.offset, c: dx, m: plan.targets, n: d.inputs, k: d.outputs })
     // The accumulating graph adds to the running gradient sum instead of replacing it.
-    plan.project(d.bias,Matmul { a: dy, b: x, c: dp+d.offset, m: d.outputs, n: d.inputs, k: plan.targets, ta: true, add: plan.accumulating && !plan.overwrite_gradients })
+    plan.project(d.bias,Matmul { a: dy, b: x, c: dp+d.offset, m: d.outputs, n: d.inputs, k: plan.targets, ta: true, add: plan.accumulating && plan.overwrite != "product" })
     if d.bias {
         let op = Kernel {}
         let j = op.idx("rem.u32","%i",d.outputs)
         let g = op.read(dy,"%i")
-        op.sum_into(dp+d.offset+d.inputs*d.outputs,j,g)
+        plan.gradient_sum(mut op,"bias",dp+d.offset+d.inputs*d.outputs,j,g)
         op.finish(mut plan,plan.targets*d.outputs)
     }
     dx
@@ -48,7 +48,7 @@ fn embedding(mut plan: Plan, w: u64, ids: u64, x: u64, dp: u64, backward: bool) 
     let pos = op.emit("r","mad.lo.u32","$word, $w, $col")
     if backward {
         let g = op.read(x,"%i")
-        op.sum_into(dp,pos,g)
+        plan.gradient_sum(mut op,"embedding",dp,pos,g)
     } else {
         let a = op.read(0,pos)
         op.store(x,"%i",a)
@@ -97,8 +97,8 @@ fn layer_norm(mut plan: Plan, x: u64, w: u64, base: u64, dy: u64, dp: u64, skip:
         } else {
             let g = op.read(dy+offset,i)
             let dw = op.mul(g,u)
-            op.sum_into(dp+base+offset,"%lane",dw)
-            op.sum_into(dp+base+w+offset,"%lane",g)
+            plan.gradient_sum(mut op,"layer_norm",dp+base+offset,"%lane",dw)
+            plan.gradient_sum(mut op,"layer_norm",dp+base+w+offset,"%lane",g)
             let dh = op.mul(g,weight)
             dsum = op.plus(dsum,dh)
             corr = op.mad(dh,u,corr)
@@ -163,12 +163,19 @@ fn times_in_place(mut plan: Plan, x: u64, y: u64, count: u64) {
     op.finish(mut plan,count)
 }
 
+// Every backward kernel adds to the gradient with an atomic. Under the named mutation it stores instead, which the plan must refuse.
+fn Plan.gradient_sum(plan: Plan, mut op: Kernel, kind: str, at: u64, index: str, x: str) {
+    if plan.accumulating && plan.overwrite == kind { op.store(at,index,x) } else { op.sum_into(at,index,x) }
+}
+
 // The optional graph keeps the running sum in the gradient buffer itself.
 // The first packet clears it. Every backward kernel adds to it (see
 // Plan.gradient_error), so a later packet needs no second vector.
 fn clear_gradients(mut plan: Plan, count: u64, dp: u64, coeff: u64) {
     if !plan.accumulating { plan.clear(dp,count); return }
-    let op = Kernel {}
+    // A mutation that clears on every packet discards the earlier sum.
+    if plan.overwrite == "clear" { plan.clear(dp,count) }
+    let op = Kernel { accounted: true }
     let reset = op.read(coeff+5,"0")
     op.line("setp.eq.f32 %skip, $reset, 0.0")
     op.line("@%skip ret")
@@ -179,7 +186,7 @@ fn clear_gradients(mut plan: Plan, count: u64, dp: u64, coeff: u64) {
 
 // A positive reciprocal commits the update. Scaled FP16 sums are unscaled once here.
 fn average_gradients(mut plan: Plan, count: u64, dp: u64, coeff: u64) {
-    let op = Kernel {}
+    let op = Kernel { accounted: true }
     commit_only(mut op,coeff)
     let inv = op.read(coeff+6,"0")
     let sum = op.read(dp,"%i")

@@ -220,9 +220,10 @@ priv fn recompute_trial(size: str, rows_text: str, context_text: str)
 
 // Plan only, no device. With a path it also writes the PTX of the plain FP32 graph.
 // Accumulation must add exactly the wider packet to the plain graph (the builder
-// also asserts that the plan equals the allocation) and every backward product
-// must add to the gradient. The overwriting mutation has to be refused with its
-// reason, a correct graph must not be.
+// also asserts that the plan equals the allocation) and every write into the
+// gradient range must add to it. Each overwriting mutation (a product, the bias,
+// layer norm and embedding kernels, a clear) has to be refused with its reason,
+// a correct graph must not be.
 priv fn accumulate_plan(size: str, ptx: str) needs { std.sys.Stdio, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let g = model(size)?
     for dtype in ["fp32","bf16","fp16"] {
@@ -232,17 +233,53 @@ priv fn accumulate_plan(size: str, ptx: str) needs { std.sys.Stdio, std.sys.Fs }
         if dtype == "fp32" && !ptx.is_empty() { std.sys.Fs.write(ptx,std.bytes.of_str(plain.code()))? }
         let added = Plan { precision, accumulating: true, targets: 512, commands: Vec.new<Command>() }
         let _ = training_graph_at(mut added,g,128)
-        let broken = Plan { precision, accumulating: true, overwrite_gradients: true, targets: 512, commands: Vec.new<Command>() }
-        let _ = training_graph_at(mut broken,g,128)
         let planned = memory_plan(g,4,128,1,false)?
         let delta = 4*added.slots-4*plain.slots
         let gradient = planned.accumulating().gradient
-        let refusal = broken.gradient_error()
-        std.sys.Stdio.write_out("dtype=$dtype plain_bytes=${4*plain.slots} accumulating_bytes=${4*added.slots} extra_bytes=$delta plan_gradient=$gradient unchanged_gradient=${planned.gradient} overwrites=${added.overwrites} refusal=$refusal\n")?
+        let overwrites = added.writes.products+added.writes.stores+added.writes.clears
+        std.sys.Stdio.write_out("dtype=$dtype plain_bytes=${4*plain.slots} accumulating_bytes=${4*added.slots} extra_bytes=$delta plan_gradient=$gradient unchanged_gradient=${planned.gradient} overwrites=$overwrites refusal=${added.gradient_error()}\n")?
         if delta != planned.accumulating().workspace()-planned.workspace() || gradient != planned.gradient ||
-            !added.gradient_error().is_empty() || !plain.gradient_error().is_empty() || broken.overwrites == 0 || refusal.is_empty() {
+            !added.gradient_error().is_empty() || !plain.gradient_error().is_empty() {
             fail std.Malformed { at: 0 }
         }
+        for kind in ["product","bias","layer_norm","embedding","clear"] {
+            let broken = Plan { precision, accumulating: true, overwrite: kind.clone(), targets: 512, commands: Vec.new<Command>() }
+            let _ = training_graph_at(mut broken,g,128)
+            let refusal = broken.gradient_error()
+            std.sys.Stdio.write_out("dtype=$dtype mutation=$kind refusal=$refusal\n")?
+            if refusal.is_empty() { fail std.Malformed { at: 1 } }
+            // The same mutation is inert without accumulation.
+            let plain_mutated = Plan { precision, overwrite: kind.clone(), targets: 512, commands: Vec.new<Command>() }
+            let _ = training_graph_at(mut plain_mutated,g,128)
+            if !plain_mutated.gradient_error().is_empty() || plain_mutated.code() != plain.code() { fail std.Malformed { at: 2 } }
+        }
+    }
+}
+
+// Plan only, no device. Writes the PTX and the command list of the default (non-accumulating) graphs
+// of one model size into DIR, for a byte comparison between two revisions (see the bit-identity record).
+priv fn dump_plans(size: str, dir: str) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let g = model(size)?
+    let memory = GPT { vocab: 768, memory: true, ..g }
+    let names = ["train-fp32","train-bf16","train-fp16","train-fp32-tiled","train-fp32-memory","frozen-fp32"]
+    for name in names {
+        let tiled = name == "train-fp32-tiled"
+        let shape = if tiled { g } else if name == "train-fp32-memory" { memory } else { g }
+        let context: u64 = if tiled { 1024 } else if name == "train-fp32-memory" { 256 } else { 128 }
+        let rows: u64 = if tiled { 1 } else { 4 }
+        let precision = Precision { fp16: name == "train-fp16", bf16: name == "train-bf16", scale: if name == "train-fp16" { 128 } else { 1 } }
+        let plan = Plan { precision, targets: rows*context, commands: Vec.new<Command>() }
+        let _ = graph(mut plan,shape,context,name == "frozen-fp32")
+        let listing = "slots=${plan.slots} kernels=${plan.kernels} products=${plan.products}\n"
+        for cmd in plan.commands {
+            match cmd {
+                .Clear { at, n } => listing.push("clear at=$at n=$n\n"),
+                .Product(op) => listing.push("product a=${op.a} b=${op.b} c=${op.c} m=${op.m} n=${op.n} k=${op.k} ta=${op.ta} tb=${op.tb} batch=${op.batch} scale=${op.scale} add=${op.add} strides=${op.stride_a},${op.stride_b},${op.stride_c}\n"),
+                .Launch { id, threads } => listing.push("launch id=$id threads=$threads\n"),
+            }
+        }
+        std.sys.Fs.write("$dir/$size-$name.ptx",std.bytes.of_str(plan.code()))?
+        std.sys.Fs.write("$dir/$size-$name.cmd",std.bytes.of_str(listing))?
     }
 }
 
@@ -259,6 +296,7 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
     if (args.len() == 2 || args.len() == 3) && args[0] == "accumulate-plan" {
         return accumulate_plan(args[1],if args.len() == 3 { args[2].clone() } else { "" })?
     }
+    if args.len() == 3 && args[0] == "dump-plans" { return dump_plans(args[1],args[2])? }
     if args.len() == 4 && args[0] == "precision" { return precision_trial(args[1],args[2],args[3])? }
     if args.len() == 4 && args[0] == "check-recompute" { return recompute_trial(args[1],args[2],args[3])? }
     if args.len() == 3 && args[0] == "workspace" {
@@ -269,7 +307,7 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
         return
     }
     if args.len() < 2 {
-        std.sys.Stdio.write_out("bloodtorch-gpu check SIZE [VOCAB CONTEXT] | check-batch SIZE ROWS CONTEXT [MEMORY_VOCAB] | check-recompute SIZE ROWS CONTEXT | check-underflow | workspace GIB COUNT | accumulate-plan SIZE [PLAIN.ptx] | precision SIZE fp32|bf16|fp16 NEW.bin | attention SIZE ROWS CONTEXT square|tiled [NEW.bin] | train SIZE STEPS NEW.bt [SEED] | bench SIZE NEW.bt NEW.bin\n")?
+        std.sys.Stdio.write_out("bloodtorch-gpu check SIZE [VOCAB CONTEXT] | check-batch SIZE ROWS CONTEXT [MEMORY_VOCAB] | check-recompute SIZE ROWS CONTEXT | check-underflow | workspace GIB COUNT | accumulate-plan SIZE [PLAIN.ptx] | dump-plans SIZE DIR | precision SIZE fp32|bf16|fp16 NEW.bin | attention SIZE ROWS CONTEXT square|tiled [NEW.bin] | train SIZE STEPS NEW.bt [SEED] | bench SIZE NEW.bt NEW.bin\n")?
         return
     }
     let profile = args[0] == "attention" && (args.len() == 5 || args.len() == 6) && (args[4] == "square" || args[4] == "tiled")

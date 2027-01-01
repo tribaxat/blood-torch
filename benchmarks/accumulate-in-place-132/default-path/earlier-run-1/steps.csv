@@ -1,0 +1,4 @@
+"dtype","repeats","before_distinct_snapshots","after_distinct_snapshots","before_distinct_replies","after_distinct_replies","snapshot_identical","reply_identical","differing_bytes","snapshot_bytes"
+"fp32","3","3","3","3","2","False","False","49137","335940"
+"bf16","3","3","3","2","3","False","False","47176","335940"
+"fp16","3","3","3","2","3","False","False","2518","335940"

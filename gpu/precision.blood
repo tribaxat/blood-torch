@@ -34,9 +34,9 @@ fn Plan.project(mut plan: Plan, block: bool, mm: Matmul) {
     assert mm.m%16 == 0 && mm.n%8 == 0 && mm.k%16 == 0
     assert mm.a%4 == 0 && mm.b%4 == 0 && mm.c%4 == 0
     assert mm.batch == 1 && mm.scale == 1.0
-    plan.note_write(mm.c,mm.add)
+    plan.writes.product(mm.c,mm.m*mm.n,mm.add)
     let kind = if plan.precision.fp16 { "f16" } else { "bf16" }
-    let op = Kernel {}
+    let op = Kernel { accounted: true }
     let group = op.idx("shr.u32","%lane",2)
     let lane = op.idx("and.b32","%lane",3)
     let pair = op.idx("mul.lo.u32",lane,2)
