@@ -8,14 +8,14 @@ Check it with `pwsh -NoProfile -File verify/worker_notices.ps1`. It builds both 
 
 | Item | Value |
 | --- | --- |
-| Source revision | `d2ac2fa`, the source of the integrated worker changes (#140, #145, #146, #131, #132) before this hash update, built by `runtime/build.ps1` and `runtime/build.ps1 -Gpu` on 1 January 2027 |
+| Source revision | `6a56ee1`, the source of the integrated worker changes (#132, #150, #41, #142) before this hash update, built by `runtime/build.ps1` and `runtime/build.ps1 -Gpu` on 1 January 2027 |
 | Blood | 0.0.25 (`#02fef4fd`), archive pinned by SHA-256 in `bootstrap.ps1` |
 | C compiler and linker | LLVM-MinGW 20261215 (clang 23, lld), pinned in `bootstrap.ps1` |
 | MSVC libraries and SDK | MSVC 14.44.35207, Windows SDK 10.0.26100.0 (link inputs, found by `scripts/windows.ps1`) |
 | CUDA | cuBLAS 13, file version `6,14,11,1341` for both DLLs, whose own description reads "NVIDIA CUDA BLAS Library, Version 13.4.1", from `.tools/cu13` (placed by hand, not by `bootstrap.ps1`). |
 | CUDA Toolkit | **Unidentified.** `.tools/cu13` holds only the two DLLs, `cuda.lib` and the licence text, with no version file. The DLLs are not from CUDA Toolkit 13.5, see [toolkit comparison](#toolkit-comparison). The DLL description names the cuBLAS library version 13.4.1, and no source read for this record maps that to a toolkit release. |
-| `bloodtorch-cpu.exe` | 1,081,856 bytes, SHA-256 `E8481A4CD6869E41C2E281623DEA70D9C115E9BD8213C6EBDBD95517196A92DC` |
-| `bloodtorch-cuda.exe` | 1,379,840 bytes, SHA-256 `D9AAAC4ED245E790B6D6D0375410D82767396BD27C22B5BB04094C481D73DC2E` |
+| `bloodtorch-cpu.exe` | 1,097,216 bytes, SHA-256 `97388420D8EBE376E01C445E816B5400A82E479680A8561E0E16E9F52DD9A1D7` |
+| `bloodtorch-cuda.exe` | 1,400,320 bytes, SHA-256 `8AC15616C25E50F42E226982DB80E1E9551A9294EB9BBC2BF6B70D693BE9F036` |
 | `cublas64_13.dll` | 51,572,848 bytes, SHA-256 `91200C2FF57B8477E94254A4501030D75E1BB35A2DE3A476E7AB66DF897CB046` |
 | `cublasLt64_13.dll` | 455,685,232 bytes, SHA-256 `8F54D7B3E5173BF2659F45BAD6AE789FFEF8218AB6254F10C0CC0CC5E3EC874C` |
 | `cuda.lib` (link input only) | 824,626 bytes, SHA-256 `A04F39CC51CFF314ED64892E5DCF49D9DC7601D50B6538A981AE74E787233AA9` |
