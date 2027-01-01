@@ -163,6 +163,30 @@ Both formulations follow the conventions on this page, so they would share a wro
 
 ## Build record
 
-At commit `007631a44729cefb10b5d8d38415899f0ac7d577`, `pwsh -NoProfile -File build.ps1` exited 0. The recorded output showed no build failure. It contained no focused test result, fixture digest or maximum errors. That revision rounded epsilon and theta to FP32 before hashing, so its digest would differ from the corrected identity even for the same tiny inputs.
+These CPU results belong to commit `081528af78b1c013fa1608ab53328ccddcf6fcf4`. Later commits are not covered by them.
 
-The corrected revision awaits CPU checks. Record the tested commit, the focused test count and exit code, any failures, and both `measure qwen3` lines. The `hand` and `tiny` lines report the maximum absolute error for each output against the bounds above. The `tiny` line also identifies the fixture by its full BLAKE3 digest.
+| Command | Exit code | Result |
+| --- | ---: | --- |
+| `pwsh -NoProfile -File build.ps1` | 0 | Built, no failure |
+| `pwsh -NoProfile -File coordinator:focused-tests.ps1 qwen3` | 0 | 8 picked, 8 executed, 8 passed, 0 failed, 0 skipped, 0 refused |
+
+The second command is the coordinator's own runner for the tests matching `qwen3`. It is not in this repository. The commands under [Check](#check) run the same selection.
+
+The tiny fixture, version 1, has this BLAKE3 identity:
+
+```text
+27416e6a9179f52820e8bb68dd2e22ea86f03858137fab2c7e5b5b88fc84a1f7
+```
+
+The two `measure qwen3` lines give the maximum absolute errors:
+
+| Output | `hand`, bound 1e-6 | `tiny`, bound 1e-10 |
+| --- | ---: | ---: |
+| Block 0 | 4.072110981745425e-10 | 3.3306690738754696e-16 |
+| Block 1 | The case has one block | 4.440892098500626e-16 |
+| Final norm | 1.392685522461079e-9 | 8.881784197001252e-16 |
+| Logits | 1.4267811376811323e-9 | Not recorded in full |
+
+The saved copy of the `tiny` line ends at `logits=6.661`, before the exponent, so the logit error is not known from it. It was within 1e-10, because the test asserts that bound and passed.
+
+An earlier build at commit `007631a44729cefb10b5d8d38415899f0ac7d577` also exited 0, without a recorded focused test result. That revision rounded epsilon and theta to FP32 before hashing, so its fixture digest would differ from the one above.
