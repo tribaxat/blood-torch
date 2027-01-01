@@ -74,17 +74,21 @@
     "date": "2027-01-01",
     "helper": "verify/corpus_counts.py (record only, outside the training path)",
     "python": "3.13.14 (CPython, run with -I)",
+    "reproduce": "needs CPython 3.13 and pyarrow 27.0.0 from any source; neither is pinned or installed by this repository, and the helper output is not committed, so the check below ties the record to these values but cannot re-run them",
     "pyarrow": "27.0.0, used in place from an unpacked wheel in the uv cache of the machine; nothing was installed",
     "command": "py -V:Astral/CPython3.13.14 -I verify/corpus_counts.py --shards <shard folder> --libs <folder holding pyarrow> --out <json> --tmp <new empty folder> --crosscheck 1500",
     "rows_in_shards": 1455000,
+    "subset_documents": 965086,
     "subset_tokens": 999998963,
     "subset_rule": "documents in manifest order while the running sum of token_count stays at or below 1,000,000,000; the first document that would pass it ends the subset",
     "duplicate_ids": 0,
     "heldout_documents": 1034,
     "heldout_tokens": 1162254,
+    "heldout_overlap_removed": 80,
+    "near_duplicate_removed": 4710,
     "candidate_pairs": 2298040,
     "verified_duplicate_pairs": 4736,
-    "crosscheck": "2176 documents: the first 1500 of the subset, 100 held-out removals, 300 near-duplicate removals and the partners of these. A quadratic reference of the same rules gave the same 80 held-out removals and 300 near-duplicate removals."
+    "crosscheck": "2176 documents: the first 1500 of the subset, all 80 held-out removals, 300 near-duplicate removals and the partners of these. A quadratic reference of the same rules gave the same 80 held-out removals and 300 near-duplicate removals."
   },
   "isolation_check": {
     "data": "the real shards, run on 2027-01-01",

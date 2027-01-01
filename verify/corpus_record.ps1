@@ -56,6 +56,11 @@ function Test-Record($record,$manifest) {
         else {
             if ($st.subset.before -ne $r.rows_in_shards) { $e+='subset before differs from the rows of the shards' }
             if ($st.heldout.before - $st.heldout.after -ne $r.heldout_documents) { $e+='held-out documents differ from the carved count' }
+            if ($st.subset.after -ne $r.subset_documents) { $e+='subset after differs from counts_run' }
+            if ($r.subset_tokens -gt 1000000000) { $e+='subset holds more than 1,000,000,000 tokens' }
+            if ($st.heldout_overlap.before - $st.heldout_overlap.after -ne $r.heldout_overlap_removed) { $e+='held-out overlap removals differ from counts_run' }
+            $np=$st.near_duplicate.provisional
+            if ($np -and $np.before - $np.after -ne $r.near_duplicate_removed) { $e+='near-duplicate removals differ from counts_run' }
             if (!$r.python -or !$r.pyarrow -or !$r.helper -or !$r.command) { $e+='counts_run has no tool versions or command' }
         }
         $pl=@($record.isolation_check.planted)
@@ -163,6 +168,12 @@ $r=Copy-Deep $record; $r.isolation_check.planted=@($r.isolation_check.planted | 
 Assert-Fails (Test-Record $r $manifest) 'lacks a planted copy or a control' 'an isolation check without a control passed'
 $r=Copy-Deep $record; $r.counts_run.heldout_documents=1033
 Assert-Fails (Test-Record $r $manifest) 'held-out documents differ' 'a held-out count that does not match passed'
+$r=Copy-Deep $record; $r.counts_run.heldout_overlap_removed=79
+Assert-Fails (Test-Record $r $manifest) 'overlap removals differ' 'an overlap count that does not match passed'
+$r=Copy-Deep $record; $r.counts_run.near_duplicate_removed=4711
+Assert-Fails (Test-Record $r $manifest) 'near-duplicate removals differ' 'a duplicate count that does not match passed'
+$r=Copy-Deep $record; $r.counts_run.subset_tokens=1000000001
+Assert-Fails (Test-Record $r $manifest) 'more than 1,000,000,000' 'an oversized subset passed'
 $r=Copy-Deep $record; $r.counts_run.pyarrow=''
 Assert-Fails (Test-Record $r $manifest) 'no tool versions' 'counts without a tool version passed'
 $r=Copy-Deep $record; $r.steps[4].provisional.after=$r.steps[4].provisional.before+1
