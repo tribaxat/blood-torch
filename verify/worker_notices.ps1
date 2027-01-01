@@ -5,6 +5,7 @@
 # A record, not legal advice. It reads NVIDIA files in place and never copies them.
 param(
     [switch]$CpuOnly,
+    [string]$Toolkit = (Join-Path $env:ProgramFiles 'NVIDIA GPU Computing Toolkit\CUDA\v13.5'),
     [string]$Cuda = $(if ($env:BLOODTORCH_CUDA) { $env:BLOODTORCH_CUDA } else { Join-Path (Split-Path -Parent $PSScriptRoot) '.tools\cu13' })
 )
 $ErrorActionPreference = 'Stop'
@@ -23,7 +24,7 @@ function Get-Rows([string[]]$Lines, [string]$Heading) {
 }
 
 # Returns the problems of one inventory against the facts of this machine. Empty means it agrees.
-function Test-Inventory([string[]]$Lines, [hashtable]$Named, [hashtable]$Beside, [string]$CublasVersion, [bool]$CheckCuda, [hashtable]$Files, [string]$BloodVersion, [string]$CublasLibrary) {
+function Test-Inventory([string[]]$Lines, [hashtable]$Named, [hashtable]$Beside, [string]$CublasVersion, [bool]$CheckCuda, [hashtable]$Files, [string]$BloodVersion, [string]$CublasLibrary, [hashtable]$ToolkitHashes = @{}) {
     $problems = @()
     $dlls = @(Get-Rows $Lines 'DLL names in the executables')
     foreach ($worker in 'cpu', 'cuda') {
@@ -59,9 +60,18 @@ function Test-Inventory([string[]]$Lines, [hashtable]$Named, [hashtable]$Beside,
     $cudaRow = $build | Where-Object { $_.Key -eq 'CUDA' } | Select-Object -First 1
     if ($CheckCuda -and (!$cudaRow -or $cudaRow.Line -notmatch [regex]::Escape($CublasVersion))) { $problems += "cuBLAS file version $CublasVersion is not recorded" }
     # The library version the DLL reports about itself, and a toolkit row that says what is known.
-    if ($CheckCuda -and (!$cudaRow -or $cudaRow.Line -notmatch ('Version ' + [regex]::Escape($CublasLibrary)))) { $problems += "cuBLAS library version $CublasLibrary is not recorded" }
+    if ($CheckCuda -and (!$cudaRow -or $cudaRow.Line -notmatch ('Version ' + [regex]::Escape($CublasLibrary) + '(?!\d|\.\d)'))) { $problems += "cuBLAS library version $CublasLibrary is not recorded" }
     $toolkit = $build | Where-Object { $_.Key -eq 'CUDA Toolkit' } | Select-Object -First 1
-    if ($CheckCuda -and (!$toolkit -or $toolkit.Line -notmatch '\*\*Unidentified\.\*\*|\d+\.\d+(\.\d+)? \(`nvcc`|toolkit release \d')) { $problems += 'CUDA Toolkit row is missing or neither identifies nor marks the toolkit unidentified' }
+    if ($CheckCuda -and (!$toolkit -or $toolkit.Line -notmatch '\*\*Unidentified\.\*\*')) { $problems += 'CUDA Toolkit row is missing or does not mark the toolkit unidentified' }
+    # Toolkit 13.5 comparison: its recorded hashes must be the installed files', and the local DLLs must differ.
+    if ($CheckCuda) {
+        $cmp = @(Get-Rows $Lines 'Toolkit comparison')
+        foreach ($dll in $ToolkitHashes.Keys) {
+            $row = $cmp | Where-Object { $_.Key -eq $dll } | Select-Object -First 1
+            if (!$row -or $row.Line -notmatch $ToolkitHashes[$dll]) { $problems += "toolkit 13.5 hash of $dll is not recorded or differs" }
+            if ($ToolkitHashes[$dll] -eq $Files[$dll].Hash) { $problems += "$dll is the toolkit 13.5 file, so the inventory's not-from-13.5 statement is false" }
+        }
+    }
     $problems
 }
 
@@ -110,12 +120,20 @@ try {
             }
         }
     }
+    $tkHashes = @{}
+    if ($checkCuda) {
+        foreach ($dll in 'cublas64_13.dll', 'cublasLt64_13.dll') {
+            $f = Join-Path $Toolkit "bin\x64\$dll"
+            if (Test-Path -LiteralPath $f) { $tkHashes[$dll] = (Get-FileHash -LiteralPath $f).Hash }
+        }
+        if ($tkHashes.Count -ne 2) { $tkHashes = @{}; Write-Output "not tested: the toolkit 13.5 hashes (no toolkit at $Toolkit)" }
+    }
     $bloodOut = (& "$root/.tools/bin/blood.exe" --version | Out-String).Trim()
     $bloodVersion = [regex]::Match($bloodOut, '\d+\.\d+\.\d+').Value
     Write-Output "revision=$(git -C $root rev-parse HEAD) blood=$bloodOut"
 
     # Valid control: the committed inventory must agree with this machine.
-    $problems = @(Test-Inventory $lines $named $beside $version $checkCuda $files $bloodVersion $library)
+    $problems = @(Test-Inventory $lines $named $beside $version $checkCuda $files $bloodVersion $library $tkHashes)
     if ($problems) { $problems | ForEach-Object { Write-Output "problem: $_" }; throw "Inventory disagrees with the built workers ($($problems.Count) problems)" }
     Write-Output 'ok: inventory agrees with the built workers'
 
@@ -146,11 +164,19 @@ try {
                      Lines = @($lines | Where-Object { $_ -notmatch '^\| CUDA Toolkit \|' }) }
         $cases += @{ Name = 'a CUDA Toolkit row that claims nothing'; Expect = 'CUDA Toolkit row is missing'
                      Lines = @($lines | ForEach-Object { if ($_ -match '^\| CUDA Toolkit \|') { '| CUDA Toolkit | unknown |' } else { $_ } }) }
+        $cases += @{ Name = 'a CUDA Toolkit row that claims an identified toolkit'; Expect = 'CUDA Toolkit row is missing'
+                     Lines = @($lines | ForEach-Object { if ($_ -match '^\| CUDA Toolkit \|') { '| CUDA Toolkit | 13.9 (`nvcc` release 13.9), toolkit release 13.9. |' } else { $_ } }) }
+        $cases += @{ Name = 'a longer cuBLAS library version that starts with the real one'; Expect = 'cuBLAS library version'
+                     Lines = @($lines | ForEach-Object { if ($_ -match '^\| CUDA \|') { $_ -replace "Version $([regex]::Escape($library))", "Version $($library)0" } else { $_ } }) }
+        if ($tkHashes.Count) {
+            $cases += @{ Name = 'a changed toolkit 13.5 hash'; Expect = 'toolkit 13.5 hash of cublas64_13.dll'
+                         Lines = @($lines | ForEach-Object { if ($_ -match '^\| `cublas64_13\.dll` \|.*Version 13\.11') { $_ -replace '[0-9A-F]{64}', ('0' * 64) } else { $_ } }) }
+        }
         $cases += @{ Name = 'cuBLAS missing from the CUDA worker'; Expect = 'not in the file'; Lines = $lines
                      Named = @{ cpu = $named.cpu; cuda = @($named.cuda | Where-Object { $_ -ne 'cublas64_13.dll' }) } }
     }
     foreach ($case in $cases) {
-        $found = @(Test-Inventory $case.Lines $(if ($case.Named) { $case.Named } else { $named }) $beside $(if ($case.Version) { $case.Version } else { $version }) $checkCuda $files $(if ($case.Blood) { $case.Blood } else { $bloodVersion }) $(if ($case.Library) { $case.Library } else { $library }))
+        $found = @(Test-Inventory $case.Lines $(if ($case.Named) { $case.Named } else { $named }) $beside $(if ($case.Version) { $case.Version } else { $version }) $checkCuda $files $(if ($case.Blood) { $case.Blood } else { $bloodVersion }) $(if ($case.Library) { $case.Library } else { $library }) $tkHashes)
         if (!($found | Where-Object { $_ -like "*$($case.Expect)*" })) { throw "Counterexample '$($case.Name)' was not refused with '$($case.Expect)'; got: $($found -join '; ')" }
         Write-Output "ok: refused $($case.Name)"
     }
