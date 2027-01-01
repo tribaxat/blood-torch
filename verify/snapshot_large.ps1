@@ -23,7 +23,7 @@ $params = [uint64]1209128960
 # Versioned BTR3 with an explicit row count: 52-byte header, no merges, four vectors, two counters.
 $length = [uint64](52+16*$params+16)
 $docs = @('A little tree. '*64)
-$opening = [ordered]@{docs=$docs;seed=42;workers=1;context=128;rows=1;snapshot_budget_bytes=$length}
+function New-Opening { [ordered]@{docs=$docs;seed=42;workers=1;context=128;rows=1;snapshot_budget_bytes=$length} }
 
 function Start-Worker {
     $start = [Diagnostics.ProcessStartInfo]::new($worker)
@@ -87,7 +87,7 @@ try {
     # The control: the same documents in the smallest model.
     $proc = Start-Worker
     try {
-        $control = $opening.Clone()
+        $control = New-Opening
         $control.size = '1x32'
         $null = Send-Request $proc $control
         $meta.control = Read-Peaks $proc
@@ -97,7 +97,7 @@ try {
     # The writer: two steps with a moving average, the live logits and the first save.
     $proc = Start-Worker
     try {
-        $open = $opening.Clone()
+        $open = New-Opening
         $open.size = '24x2048'
         $o = Send-Request $proc $open
         if ([uint64]$o.reply.params -ne $params) { throw "Expected $params parameters, got $($o.reply.params)" }
@@ -116,7 +116,7 @@ try {
     # The reader: a new process restores the file, reports the same logits and saves it again.
     $proc = Start-Worker
     try {
-        $again = $opening.Clone()
+        $again = New-Opening
         $again.base = $a
         $again.resume = $true
         $o = Send-Request $proc $again
