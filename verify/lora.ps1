@@ -42,7 +42,7 @@
 #   the head product, as for #141. The factors 2 and 3 are assumptions that this run tests, not a proof.
 #
 # FIRST BOUND FAILED, SECOND BOUND (2027-01-01, owner decision): the first bound above was checked at GPT-2 small at revision
-# 41edb67 and the adapter forward missed it: 7.28e-4 against B_adapter = 6.67e-4 (merged against float64 9.2e-6 and merged against
+# fb2090f and the adapter forward missed it: 7.28e-4 against B_adapter = 6.67e-4 (merged against float64 9.2e-6 and merged against
 # the adapter 7.4e-4 passed). That run recorded S = 37501 and attention_score_max M = 7407. The second bound below was written with
 # those two numbers and the 7.28e-4 known, so that it is not a blind prediction: its attention term is the part the first model left
 # out, and it was added because of that run. It is committed before the run that checks it, at the same fixture (same rate, same 40
@@ -51,7 +51,8 @@
 #      in every score is at most e*M, with M the largest absolute scaled score of the float64 forward over all blocks (one FP32 step
 #      of the largest score, which also has to cover the error q and k inherit from the stream). The softmax of scores that move
 #      by at most d moves its weights by at most 2d in the 1-norm (the Jacobian diag(p)-p.p^T has an infinity-to-1 norm of 2:
-#      sum of p_i*|d_i - p.d| is at most 2*max|d|), so the attention output of one row moves by at most 2*e*M*V, with V the largest absolute value entry of the value
+#      sum of p_i*|d_i - p.d| is at most 2*max|d|), so the attention output of one row moves by at most 2*e*M*V, with V the
+#      largest absolute value entry of the value
 #      part of any qkv projection of the float64 forward (recorded as value_max; not known before this run). Assumption A2: this
 #      error enters the residual stream with a gain of at most 1 through the output projection and the later blocks (the
 #      model does not bound the weights of the output projection or its adapter path). It adds
@@ -88,7 +89,7 @@ $meta = [ordered]@{
     shape = $shape -join 'x'
     program_sha256 = (Get-FileHash "$PSScriptRoot/lora.blood.txt").Hash
     library_sha256 = (Get-FileHash "$root/lora.blood").Hash
-    bounds = 'held-out loss falls by 1.0; unloaded predictions exact; adapted differ by 1e-4; merged vs adapter loss 4e-5; adapter and merged logits within the derived bound of a float64 forward (second bound: adapter 2L*e*(S+M*V), merged L*e*(3S+2M*V), times sqrt(W)*R/sigma; the first bound without M*V failed at 41edb67); resumed run bit-identical'
+    bounds = 'held-out loss falls by 1.0; unloaded predictions exact; adapted differ by 1e-4; merged vs adapter loss 4e-5; adapter and merged logits within the derived bound of a float64 forward (second bound: adapter 2L*e*(S+M*V), merged L*e*(3S+2M*V), times sqrt(W)*R/sigma; the first bound without M*V failed at fb2090f); resumed run bit-identical'
 }
 $outputs = @{}
 Push-Location $dir
