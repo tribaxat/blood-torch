@@ -1,0 +1,8 @@
+args=0 10 exit=1
+blood failure: std.Malformed
+Exception: C:\Projects\bloodtorch\runs\wt-large-workspace-130\gpu\run.ps1:9
+Line |
+   9 |  .  if ($LASTEXITCODE) { throw "BloodTorch GPU failed ($LASTEXITCODE)" }
+     |                          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     | BloodTorch GPU failed (1)
+

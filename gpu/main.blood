@@ -210,8 +210,15 @@ fn gpu(args: Vec<str>) needs { Cuda, std.sys.Fs, std.sys.Stdio, std.sys.Clock } 
         return accumulate_plan(args[1],if args.len() == 3 { args[2].clone() } else { "" })?
     }
     if args.len() == 4 && args[0] == "precision" { return precision_trial(args[1],args[2],args[3])? }
+    if args.len() == 3 && args[0] == "workspace" {
+        let gib = std.num.parse_u64(args[1]) ?? 0
+        let count = std.num.parse_u64(args[2]) ?? 0
+        if gib == 0 || gib > 22 || count == 0 || count > 1342177280 { fail std.Malformed { at: 1 } }
+        workspace_trial(gib,count)?
+        return
+    }
     if args.len() < 2 {
-        std.sys.Stdio.write_out("bloodtorch-gpu check SIZE [VOCAB CONTEXT] | check-batch SIZE ROWS CONTEXT [MEMORY_VOCAB] | check-underflow | accumulate-plan SIZE [PLAIN.ptx] | precision SIZE fp32|bf16|fp16 NEW.bin | attention SIZE ROWS CONTEXT square|tiled [NEW.bin] | train SIZE STEPS NEW.bt [SEED] | bench SIZE NEW.bt NEW.bin\n")?
+        std.sys.Stdio.write_out("bloodtorch-gpu check SIZE [VOCAB CONTEXT] | check-batch SIZE ROWS CONTEXT [MEMORY_VOCAB] | check-underflow | workspace GIB COUNT | accumulate-plan SIZE [PLAIN.ptx] | precision SIZE fp32|bf16|fp16 NEW.bin | attention SIZE ROWS CONTEXT square|tiled [NEW.bin] | train SIZE STEPS NEW.bt [SEED] | bench SIZE NEW.bt NEW.bin\n")?
         return
     }
     let profile = args[0] == "attention" && (args.len() == 5 || args.len() == 6) && (args[4] == "square" || args[4] == "tiled")

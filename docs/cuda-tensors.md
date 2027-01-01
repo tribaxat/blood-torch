@@ -15,6 +15,8 @@ provide { bloodtorch.Cuda } {
 }
 ```
 
+The [backend contract](backend.md) wraps this API as `CudaBackend`, with an explicit device request, a dispatch diagnostic and typed refusals that leave the counters unchanged. This page stays the reference for the tensors themselves.
+
 ## Ownership and transfer
 
 - `CudaContext` owns the primary context of one device, a cuBLAS handle and the kernel module. It counts the device bytes it allocated (`live()`). Close it after releasing every tensor. `launched(op)` counts its successful launches of the Add, Mul and Sum kernels and of cuBLAS (Matmul). A tensor belongs to the context that made it: any call that gets another context's tensor is `CudaError.ForeignTensor` and changes nothing. A tensor of a closed context is not detected once a new context reuses its identity.
