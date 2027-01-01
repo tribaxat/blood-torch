@@ -1,0 +1,180 @@
+namespace bloodtorch
+
+// Causal grouped-query attention with the rotary layout pinned by the Qwen3 descriptor (qwen3.blood), in FP32 on the CPU,
+// forward and backward. See docs/grouped-attention.md. No Python or PyTorch is involved.
+//
+// Query head h reads key and value head h/(heads/kv_heads). In each head of queries and keys, channel j turns with channel
+// j+head_dim/2 by the angle position/theta^(2j/head_dim), positions from 0. Values are not turned. A window holds the queries
+// of positions start..start+rows and the keys and values of positions 0..start+rows. Each query sees itself and every earlier
+// position. start 0 is a whole sequence.
+
+// Bounds of the head geometry, as in Qwen3Config.check, except theta, which must be at least 1 here.
+const GQA_MAX_HEADS: u64 = 1024
+
+@derive(Copy, Eq, Show)
+enum GqaError {
+    // heads or kv_heads is zero, or heads is not a whole multiple of kv_heads.
+    HeadRatio { heads: u64, kv_heads: u64 },
+    // A head width that is zero, odd or past 1024, more than 1024 heads, a context that is zero or past QWEN3_MAX_SIZE, or a
+    // theta that is not finite or below 1.
+    Shape,
+    // An empty window, or one whose last position is not below the context.
+    Positions { start: u64, rows: u64, limit: u64 },
+    // An input with another number of values. `input` is 0 for the queries, 1 keys, 2 values, 3 the output gradient.
+    Length { input: u64, expected: u64, actual: u64 }
+}
+
+fn GqaError.message(e: GqaError) -> str {
+    match e {
+        .HeadRatio { heads, kv_heads } => "${heads} query heads do not fit ${kv_heads} key and value heads",
+        .Shape => "a head count, head width, context or theta is not supported",
+        .Positions { start, rows, limit } => "a window of ${rows} queries from position ${start} must hold at least one query and end at or before ${limit}",
+        .Length { input, expected, actual } => "input ${input} has ${actual} values, expected ${expected}",
+    }
+}
+
+// The head geometry and rotary positions of one attention layer. Queries are [rows, heads, head_dim], keys and values
+// [start+rows, kv_heads, head_dim], row-major. theta is kept in float64, as in the descriptor.
+@derive(Copy, Eq, Show)
+struct GqaShape { heads: u64, kv_heads: u64, head_dim: u64, theta: f64, context: u64 }
+
+// The attention of a Qwen3 configuration. Check the result: a wrong configuration gives a wrong shape.
+fn GqaShape.from_qwen3(c: Qwen3Config) -> GqaShape {
+    GqaShape { heads: c.heads, kv_heads: c.kv_heads, head_dim: c.head_dim, theta: c.theta, context: c.context }
+}
+
+// The head ratio first, then the sizes.
+fn GqaShape.check(s: GqaShape) fails { GqaError } {
+    if s.kv_heads == 0 || s.heads == 0 || s.heads%s.kv_heads != 0 { fail GqaError.HeadRatio { heads: s.heads, kv_heads: s.kv_heads } }
+    if s.heads > GQA_MAX_HEADS || s.head_dim == 0 || s.head_dim > GQA_MAX_HEADS || s.head_dim%2 != 0 { fail GqaError.Shape }
+    if s.context == 0 || s.context > QWEN3_MAX_SIZE { fail GqaError.Shape }
+    // A theta below 1 makes the inverse frequency theta^(-2j/head_dim) grow with j: at theta 1e-307 and head width 1024 the
+    // last pair's angle overflows float64 from position 128, and a smaller theta overflows the exponential itself, so the turn
+    // returns NaN. From theta 1 every inverse frequency is at most 1 and every angle is below the context, at most 2^20.
+    if !std.f64.is_finite(s.theta) || s.theta < 1.0 { fail GqaError.Shape }
+}
+
+// Turns each head of x [rows, heads, hd] in place, row r at position first+r. inverse turns by the negative angle, the
+// transpose of the forward turn. The angle is computed in float64 and its cosine and sine are rounded to FP32 once, so that a
+// late position keeps its accuracy.
+priv fn gqa_rotate(mut x: [f32], heads: u64, hd: u64, theta: f64, first: u64, inverse: bool) {
+    let half = hd/2
+    for r in 0..x.len()/(heads*hd) {
+        let position = (first+r).to_f64()
+        for j in 0..half {
+            let angle = position*std.f64.exp(-std.f64.ln(theta)*j.to_f64()/half.to_f64())
+            let cs = std.f64.cos(angle).to_f32()
+            let sine = std.f64.sin(angle).to_f32()
+            let sn = if inverse { -sine } else { sine }
+            for h in 0..heads {
+                let i = (r*heads+h)*hd+j
+                let a = x[i]
+                let b = x[i+half]
+                x[i] = a*cs-b*sn
+                x[i+half] = a*sn+b*cs
+            }
+        }
+    }
+}
+
+// Scalar loops: dot and add_scaled in kernels.blood handle whole groups of eight only, and a head may be narrower.
+priv fn gqa_dot(x: [f32], i: u64, y: [f32], j: u64, n: u64) -> f32 {
+    let s: f32 = 0.0
+    for e in 0..n { s = s+x[i+e]*y[j+e] }
+    s
+}
+
+priv fn gqa_add(mut y: [f32], j: u64, x: [f32], i: u64, n: u64, scale: f32) {
+    for e in 0..n { y[j+e] = y[j+e]+scale*x[i+e] }
+}
+
+// What backward needs: the turned queries and keys, the values, the probabilities [rows, heads, start+rows] with exact zeros
+// past each query, and the output y [rows, heads*head_dim]. The probabilities take rows*heads*(start+rows) floats.
+struct GqaForward { shape: GqaShape, start: u64, rows: u64, q: Vec<f32>, k: Vec<f32>, v: Vec<f32>, probs: Vec<f32>, y: Vec<f32> }
+
+// Gradients of the inputs before the turn: dq [rows, heads, head_dim], dk and dv [start+rows, kv_heads, head_dim]. The key and
+// value gradients add up the queries of every head of the group, and only those of this window: the gradients of a sequence
+// split into windows are the sum of their windows.
+struct GqaGrads { dq: Vec<f32>, dk: Vec<f32>, dv: Vec<f32> }
+
+// The attention of the queries at positions start..start+rows. Everything is checked before the first product.
+fn GqaShape.forward(s: GqaShape, q: [f32], k: [f32], v: [f32], start: u64, rows: u64) -> GqaForward fails { GqaError } {
+    s.check()?
+    if rows == 0 || start > s.context || rows > s.context-start { fail GqaError.Positions { start, rows, limit: s.context } }
+    let hd = s.head_dim
+    let keys = start+rows
+    let wq = s.heads*hd
+    let wk = s.kv_heads*hd
+    if q.len() != rows*wq { fail GqaError.Length { input: 0, expected: rows*wq, actual: q.len() } }
+    if k.len() != keys*wk { fail GqaError.Length { input: 1, expected: keys*wk, actual: k.len() } }
+    if v.len() != keys*wk { fail GqaError.Length { input: 2, expected: keys*wk, actual: v.len() } }
+    let qr = q.to_vec()
+    let kr = k.to_vec()
+    gqa_rotate(mut qr,s.heads,hd,s.theta,start,false)
+    gqa_rotate(mut kr,s.kv_heads,hd,s.theta,0,false)
+    let group = s.heads/s.kv_heads
+    let scale: f32 = 1.0/std.f32.sqrt(hd.to_f32())
+    let probs = zeros(rows*s.heads*keys)
+    let y = zeros(rows*wq)
+    for i in 0..rows {
+        let seen = start+i+1
+        for h in 0..s.heads {
+            let g = h/group
+            let o = (i*s.heads+h)*hd
+            let at = (i*s.heads+h)*keys
+            let peak: f32 = std.f32.NEG_INFINITY
+            for j in 0..seen {
+                probs[at+j] = gqa_dot(qr,o,kr,(j*s.kv_heads+g)*hd,hd)*scale
+                peak = std.f32.max(peak,probs[at+j])
+            }
+            // The peak is subtracted first and the exponentials are summed in float64, as in GradTape.softmax.
+            let sum: f64 = 0.0
+            for j in 0..seen {
+                probs[at+j] = std.f32.exp(probs[at+j]-peak)
+                sum = sum+probs[at+j].to_f64()
+            }
+            let inv = (1.0/sum).to_f32()
+            for j in 0..seen {
+                probs[at+j] = probs[at+j]*inv
+                gqa_add(mut y,o,v,(j*s.kv_heads+g)*hd,hd,probs[at+j])
+            }
+        }
+    }
+    GqaForward { shape: s, start, rows, q: qr, k: kr, v: v.to_vec(), probs, y }
+}
+
+// Gradients of the forward's inputs for the output gradient dy [rows, heads*head_dim].
+fn GqaForward.backward(f: GqaForward, dy: [f32]) -> GqaGrads fails { GqaError } {
+    let s = f.shape
+    let hd = s.head_dim
+    let keys = f.start+f.rows
+    let wq = s.heads*hd
+    if dy.len() != f.rows*wq { fail GqaError.Length { input: 3, expected: f.rows*wq, actual: dy.len() } }
+    let group = s.heads/s.kv_heads
+    let scale: f32 = 1.0/std.f32.sqrt(hd.to_f32())
+    let dq = zeros(f.rows*wq)
+    let dk = zeros(keys*s.kv_heads*hd)
+    let dv = zeros(keys*s.kv_heads*hd)
+    for i in 0..f.rows {
+        let seen = f.start+i+1
+        for h in 0..s.heads {
+            let g = h/group
+            let o = (i*s.heads+h)*hd
+            let at = (i*s.heads+h)*keys
+            // The sum over j of p_j times dy . v_j equals dy . y.
+            let mean = gqa_dot(dy,o,f.y,o,hd)
+            for j in 0..seen {
+                let kv = (j*s.kv_heads+g)*hd
+                let p = f.probs[at+j]
+                let ds = scale*p*(gqa_dot(dy,o,f.v,kv,hd)-mean)
+                gqa_add(mut dv,kv,dy,o,hd,p)
+                gqa_add(mut dq,o,f.k,kv,hd,ds)
+                gqa_add(mut dk,kv,f.q,o,hd,ds)
+            }
+        }
+    }
+    // Back to the coordinates before the turn.
+    gqa_rotate(mut dq,s.heads,hd,s.theta,f.start,true)
+    gqa_rotate(mut dk,s.kv_heads,hd,s.theta,0,true)
+    GqaGrads { dq, dk, dv }
+}
