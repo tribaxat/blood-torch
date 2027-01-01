@@ -1,0 +1,108 @@
+namespace bloodtorch
+
+// Incremental CPU decoding with a key and value cache. For each token it
+// repeats the arithmetic of GPT.forward for the last row only, in the same
+// order, so the logits equal the uncached ones bit for bit. Rotary positions
+// count from the start of the window, so a window that slides cannot reuse
+// the cache and is rebuilt. Plain rotary models only.
+struct CachedDecoder { g: GPT, cap: u64, stamp: u64, ids: Vec<u64>, k: Vec<f32>, v: Vec<f32>, last: Vec<f32> }
+
+fn CachedDecoder.new(g: GPT, cap: u64) -> CachedDecoder {
+    assert cap > 0 && cap <= 4096
+    CachedDecoder { g, cap, stamp: 0, ids: Vec.new<u64>(), k: Vec.new<f32>(), v: Vec.new<f32>(), last: Vec.new<f32>() }
+}
+
+// Key and value bytes of a full window: 2 x layers x width x context x 4. Storage grows with the window and is laid out by position, then layer.
+fn CachedDecoder.cache_bytes(d: CachedDecoder) -> u64 { 2*d.g.layers*d.g.width*d.cap*4 }
+
+fn CachedDecoder.cached_tokens(d: CachedDecoder) -> u64 { d.ids.len() }
+
+fn CachedDecoder.invalidate(mut d: CachedDecoder) {
+    d.ids = Vec.new<u64>()
+    d.last = Vec.new<f32>()
+}
+
+// The same angles and products as rotate in attention.blood, for the query and key of one row.
+priv fn cpu_rotate_row(mut qkv: [f32], width: u64, pos: u64) {
+    for j in 0..width {
+        let angle = pos.to_f32()/std.f32.pow(10000.0,(j%16).to_f32()/16.0)
+        let c = std.f32.cos(angle)
+        let s = std.f32.sin(angle)
+        let a = qkv[2*j]
+        let b = qkv[2*j+1]
+        qkv[2*j] = a*c-b*s
+        qkv[2*j+1] = a*s+b*c
+    }
+}
+
+priv fn cpu_decode_step(mut d: CachedDecoder, p: [f32], token: u64) -> Vec<f32> {
+    let g = d.g
+    let w = g.width
+    let pos = d.ids.len()
+    assert pos < d.cap && token < g.vocab && p.len() == g.count()
+    if (pos+1)*g.layers*w > d.k.len() {
+        for _ in 0..(g.layers*w) {
+            d.k.push(0.0)
+            d.v.push(0.0)
+        }
+    }
+    let x = zeros(w)
+    for j in 0..w { x[j] = p[token*w+j] }
+    let scale: f32 = 1.0/std.f32.sqrt(32.0)
+    for i in 0..g.layers {
+        let b = g.block(i)
+        let n1 = normalized(x,p,b.n1,w,g.epsilon)
+        let qkv = project(n1.y,p,b.qkv)
+        cpu_rotate_row(mut qkv,w,pos)
+        let row = (pos*g.layers+i)*w
+        for j in 0..w {
+            d.k[row+j] = qkv[w+j]
+            d.v[row+j] = qkv[2*w+j]
+        }
+        let y = zeros(w)
+        let probs = zeros(pos+1)
+        for h in 0..(w/32) {
+            for t in 0..=pos { probs[t] = dot(qkv,h*32,d.k,(t*g.layers+i)*w+h*32,32)*scale }
+            let _ = softmax(mut probs,0,pos+1)
+            for t in 0..=pos { add_scaled(mut y,h*32,d.v,(t*g.layers+i)*w+h*32,32,probs[t]) }
+        }
+        add(mut x,project(y,p,b.out))
+        let n2 = normalized(x,p,b.n2,w,g.epsilon)
+        let pre = project(n2.y,p,b.up)
+        let slope = zeros(pre.len())
+        let hidden = gelu(pre,mut slope)
+        add(mut x,project(hidden,p,b.down))
+    }
+    let last = normalized(x,p,g.start(g.layers),w,g.epsilon)
+    d.ids.push(token)
+    project(last.y,p,g.head())
+}
+
+// Logits of the last token of one window of at most cap tokens, as GPT.forward
+// gives for that window. The cache is extended when ids continue the cached
+// tokens under the same stamp. Otherwise it is rebuilt from ids[0]. Give a new
+// stamp whenever the weights change or are restored.
+fn CachedDecoder.logits(mut d: CachedDecoder, p: [f32], stamp: u64, ids: [u64]) -> Vec<f32> {
+    assert d.g.absolute_head == 0 && !d.g.memory
+    assert ids.len() > 0 && ids.len() <= d.cap
+    let n = d.ids.len()
+    let keep = stamp == d.stamp && n > 0 && n <= ids.len()
+    if keep {
+        for i in 0..n {
+            if d.ids[i] != ids[i] {
+                keep = false
+                break
+            }
+        }
+    }
+    if keep && n == ids.len() { return d.last.clone() }
+    if !keep {
+        d.invalidate()
+        d.stamp = stamp
+        n = 0
+    }
+    let out = Vec.new<f32>()
+    for i in n..ids.len() { out = cpu_decode_step(mut d,p,ids[i]) }
+    d.last = out.clone()
+    out
+}

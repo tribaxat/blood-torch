@@ -17,6 +17,15 @@ fn Backend.profile(mut engine: Backend, enabled: bool) { engine.trainer.profile 
 fn Backend.elapsed(engine: Backend) -> f32 { engine.trainer.elapsed_ms }
 
 fn backend_name() -> str needs { TrainingHost } fails { std.Malformed } { device_name()? }
+// Sampled when called. The opening reply calls it after the job is open.
+fn device_info() -> str needs { TrainingHost } fails { std.Malformed } {
+    let name = std.json.encode(device_name()?)
+    // A failed memory query must not end the session after the job is open: leave the byte fields out.
+    try {
+        let memory = device_memory()?
+        "{\"kind\":\"cuda\",\"name\":${name},\"total_bytes\":${memory.1},\"free_bytes\":${memory.0}}"
+    } catch { std.Malformed { .. } => "{\"kind\":\"cuda\",\"name\":${name}}" }
+}
 
 fn Backend.learn(mut engine: Backend, mut s: TrainingState, b: Batch, rate: f32, decay: f32, mut losses: [f32]) -> f32
     needs { TrainingHost } fails { std.Malformed } {

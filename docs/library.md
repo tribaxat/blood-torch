@@ -55,6 +55,10 @@ Use `bloodtorch.objective(g, weights, x, y, T)` for loss alone. The low-level SI
 
 For longer contexts, BPE and learned memory, see the [session settings](../runtime/README.md#session-protocol). To continue optimization, save a [resumable snapshot](../runtime/README.md#files-and-recovery) with `resume` set to `true`. Keep the input documents and external sampling state separately.
 
+## Cached CPU decoding
+
+`CachedDecoder.new(g, context)` holds keys and values for a window of at most `context` tokens of a plain rotary model. `d.logits(p, stamp, ids)` returns the logits of the last token of `ids`, bit equal to the last row of `g.forward(p, ids, ids.len())`. If `ids` continue the cached tokens under the same `stamp`, only the new tokens are computed. Otherwise the cache is rebuilt. Pass a new `stamp` whenever the weights change or are restored: the decoder cannot see a change in `p`, and an unchanged stamp reuses the old keys. Rotary positions count from the start of the window, so a sliding window rebuilds on every token, as the uncached loop recomputes it. The cache grows with the window to `d.cache_bytes()` (2 × layers × width × context × 4). The decoder refuses absolute positions and auxiliary memory. See [cpu_decode.blood](../cpu_decode.blood) and its [tests](../cpu_decode_tests.blood).
+
 ## BT01 file format
 
 All numbers are little-endian. A 12-byte header contains ASCII `BT01`, a uint32 block count and a uint32 width. The remainder is exactly `g.count()` float32 values in the order below. [The decoder](../model_io.blood) rejects unsupported shapes, incorrect lengths and nonfinite values.

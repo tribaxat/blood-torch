@@ -7,6 +7,7 @@ Applies to `runtime/`. Follow the [root guide](../AGENTS.md). Keep the [worker g
 ```powershell
 pwsh -NoProfile -File runtime/build.ps1
 pwsh -NoProfile -File verify/resume.ps1
+pwsh -NoProfile -File verify/worker_errors.ps1
 ```
 
 For CUDA changes add `runtime/build.ps1 -Gpu` and the matching `verify/` script with `-Gpu`.
@@ -18,6 +19,7 @@ For CUDA changes add `runtime/build.ps1 -Gpu` and the matching `verify/` script 
 - Standard output carries one JSON reply per request line. Do not print anything else there.
 - Existing requests keep their meaning and defaults. Add optional fields and document them in the [session protocol](README.md#session-protocol).
 - A rejected `context` or live `restore` must leave the active job unchanged.
+- A refusal that keeps the worker alive returns `{"error":"<name>"}` and must leave state and files unchanged. List it in the [errors table](README.md#errors) and `verify/worker_errors.ps1`.
 - For recoverable errors, compare the next valid operation against an uninterrupted control. Include the sampler, step and optimizer in replay checks. Check skipped mixed-precision updates with `verify/precision.ps1 -Gpu`.
 - CPU replay is exact. After a restore, the next step must reproduce the loss and the complete saved state. CUDA replay uses the tolerance in [snapshots](../docs/snapshots.md#verification).
 - Saves never replace an existing file.

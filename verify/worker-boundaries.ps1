@@ -23,15 +23,11 @@ if (!$r[7].reset -or !$r[6].text -or $r[6].text -cne $r[8].text -or $r[9].text -
     throw 'Seeded generation or reset failed'
 }
 foreach ($bad in @(
-    @{op='unknown'}
     @{op='logits';ids=@(257)}
     @{op='logits';ids=@()}
-    @{op='generate';length=2049}
-    @{op='generate';seed=0}
-    @{op='score';docs=@()}
     @{op='fit';steps=0;rate=0.002}
 )) { $null = Invoke-WorkerFixture @($open,$bad) 'std.Malformed' }
-Write-Output 'Stream, encoding, generation, reset, CPU refusals and malformed requests passed'
+Write-Output 'Stream, encoding, generation, reset, CPU refusals and malformed requests passed (typed refusals are in worker_errors.ps1)'
 
 # These architectures both have 75,968 parameters at vocabulary 387.
 # Only the first is a valid teacher for a plain five-layer student.
@@ -48,7 +44,7 @@ $teacher.path = $export.path
 $different = Invoke-WorkerFixture @($other,$export,$teacher)
 if ($same[0].vocab -ne 387 -or $same[0].params -ne 75968 -or $different[0].params -ne $same[0].params -or
     $same[2] -le 129 -or $different[2] -ne $same[2]) { throw 'Teacher collision fixture failed' }
-$null = Invoke-WorkerFixture @($student,$teacher) 'std.Malformed'
+$null = Invoke-WorkerFixture @($student,$teacher) -ErrorsAt @{1='teacher_shape'}
 Write-Output 'An equal parameter count cannot substitute for a matching teacher architecture'
 
 # The final representable update must still produce a reloadable BTR3.

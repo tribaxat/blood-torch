@@ -116,7 +116,8 @@ fn fit(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost } fails { s
     let steps = req.field("steps")?.as_u64()?
     let chunk = req.u64_or("chunk",50)?
     let peak = req.field("rate")?.as_f64()?.to_f32()
-    if steps == 0 || steps > 1000000 || chunk == 0 || chunk > 1000 || !(peak > 0.0 && peak <= 0.1) ||
+    if !(peak > 0.0 && peak <= 0.1) { return "{\"error\":\"invalid_rate\"}" }
+    if steps == 0 || steps > 1000000 || chunk == 0 || chunk > 1000 ||
         j.ids.len() <= j.context+1 { fail std.Malformed { at: 0 } }
     let first = j.state.opt.step
     let mut_loss: f32 = 0.0

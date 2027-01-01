@@ -386,7 +386,7 @@ fn GptTape.forward(m: GptTape, mut t: GradTape, ps: ParamSet, ids: [u64], time: 
 
 // The head is the table that makes the logits: the embedding's own for the tie, and another entry in a test of the tie.
 priv fn gpt_tape_logits(m: GptTape, mut t: GradTape, ps: ParamSet, ids: [u64], time: u64, head: ParamId) -> Var fails { TapeError } {
-    if time == 0 || time > 4096 || ids.len() == 0 || ids.len()%time != 0 {
+    if time == 0 || time > MAX_CONTEXT || ids.len() == 0 || ids.len()%time != 0 {
         fail TapeError.Tensor { error: TensorError.Length { expected: time, actual: ids.len() } }
     }
     let w = m.config.width
@@ -441,7 +441,7 @@ fn GptTape.parallel_backward(m: GptTape, mut ps: ParamSet, ids: [u64], targets: 
     let rows = if time == 0 { 0 } else { ids.len()/time }
     let g = std.num.min(groups,rows)
     // Lengths that cannot be split by rows take the single-thread path, which refuses them.
-    if g < 2 || time > 4096 || ids.len()%time != 0 || targets.len() != ids.len() {
+    if g < 2 || time > MAX_CONTEXT || ids.len()%time != 0 || targets.len() != ids.len() {
         let one = gpt_tape_group(m,ps,ids,targets,time,1.0)?
         ps.add_parts(one.1)?
         return one.0

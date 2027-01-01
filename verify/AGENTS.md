@@ -27,6 +27,9 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | External package use | `consumer.ps1 -Revision <sha>`, which needs a pushed revision |
 | Both examples from new projects | `examples.ps1 -Revision <sha>`, which CI runs on pushes, or `-Local` before a push |
 | Operator and dtype rules of the [compatibility matrix](../docs/compatibility.md) | `compatibility.ps1` |
+| Opening reply fields and reported limits | `worker_handshake.ps1`*, which needs the CPU worker build |
+| CPU `generate` with the key and value cache against uncached `logits`, with `-Reference <older worker>` for seeded sampling | `decode_cpu.ps1` |
+| Paired image and text inputs: pinned fixture hashes and refusals from an outside package | `vision_inputs.ps1`, which needs no worker and runs in CI |
 
 Run these CPU checks locally after the CLI and worker builds. They are outside CI.
 See the [coverage map](../docs/test-coverage.md) for inputs, expectations and remaining gaps.
@@ -37,16 +40,19 @@ See the [coverage map](../docs/test-coverage.md) for inputs, expectations and re
 | Rank-four, recall and translation readouts | `adapters.ps1` |
 | Reading, ablation, xray, quiz, projection and suffix index, including [moving averages](../runtime/README.md#batch-geometry) | `inspection.ps1` |
 | Worker errors, masked retries, generation, frozen models and their tokenizer | `worker-boundaries.ps1` |
+| Typed refusals that keep the worker and its state alive | `worker_errors.ps1` |
 | CPU profiling refusal and exact sampler replay | `profile-replay.ps1` |
 | Library and streamed [snapshot writers](../docs/snapshots.md#verification) | `snapshot-writers.ps1` |
 | Backend contract and its CPU and CUDA adapters, see the [backend contract](../docs/backend.md#check) | `backend.ps1`, and with `-Gpu` the CUDA cases alone on an idle GPU |
 | Root scratch exclusion and invalid UTF-8 in an archive | `build-inputs.ps1` with Git and the pinned compiler, then `candidate.ps1` after commit |
+| Licences, notices and DLLs of the two workers against the [inventory](../docs/worker-notices.md) | `worker_notices.ps1`, which builds both workers and needs the CUDA 13 DLLs, or `-CpuOnly` |
+| Corpus record, manifest hashes and the decontamination method on synthetic text (needs no build) | `corpus_record.ps1` |
 
-After changing `worker-fixture.ps1`, run all five worker checks above and
+After changing `worker-fixture.ps1`, run all five worker checks above, `worker_errors.ps1` and
 `resume.ps1`. Check `resume.ps1 -PassThru` as well because the baseline
 runner records its output.
 
-CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `cuda-tensors.ps1`, `cuda-tensors-benchmark.ps1`, `decode.ps1`, `gpt-benchmark.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1`, `pytorch-comparison.ps1`, `pytorch-comparison-report.ps1`, `v040-checkpoints.ps1`, `vulkan-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one. `v040-checkpoints.ps1` builds the v0.4.0 tag in a scratch worktree below `runs/`, so the tag must exist locally. `pytorch-comparison.ps1` follows the [PyTorch comparison protocol](../docs/pytorch-comparison.md), needs the optional PyTorch environment, and its `-Smoke` run is never evidence. `pytorch-comparison-report.ps1` makes the table from its run folder.
+CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `cuda-tensors.ps1`, `cuda-tensors-benchmark.ps1`, `decode.ps1`, `gemm_bench.ps1`, `gpt-benchmark.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1`, `pytorch-comparison.ps1`, `pytorch-comparison-report.ps1`, `v040-checkpoints.ps1`, `vulkan-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one. `v040-checkpoints.ps1` builds the v0.4.0 tag in a scratch worktree below `runs/`, so the tag must exist locally. `pytorch-comparison.ps1` follows the [PyTorch comparison protocol](../docs/pytorch-comparison.md), needs the optional PyTorch environment, and its `-Smoke` run is never evidence. `pytorch-comparison-report.ps1` makes the table from its run folder.
 
 ## Rules
 
@@ -57,6 +63,7 @@ CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseli
 - For changes to the [comparison plan](pytorch-comparison-plan.ps1), driver or report, run the [smoke checks](../docs/pytorch-comparison.md#smoke-checks) locally. Run `pytorch-comparison-tests.ps1 -Run <smoke-folder>` after the driver exits. Keep the original records intact.
 - The comparison negative tests need the optional PyTorch reference environment to check the gradient validator on CPU. Keep `info.csv` with the run for independent thread validation.
 - Run [cuda-tensors.ps1](cuda-tensors.ps1) alone on the GPU. Its [cache fixture](cuda-cache.blood.txt) belongs only in this staged check. Keep the exact case count and the zero-live-byte summary in sync with the [CUDA guide](../docs/cuda-tensors.md#check).
+- Run [gemm_bench.ps1](gemm_bench.ps1) alone on the GPU for the [BF16 matrix product timing](../docs/gemm-bench.md). `gemm_bench.ps1 -SelfTest` needs no GPU and checks that a record without the driver, the clocks or the raw rows is rejected. `-Smoke` is never evidence.
 - Select checks by affected behavior, including callers of shared helpers. Document changes to inputs, expected failures and supported flags in the [coverage map](../docs/test-coverage.md) and applicable protocol.
 - Exercise a rejection with a single invalid input and a valid control. Verify the specific error, exit status and any required unchanged state. A crash cannot establish a typed refusal.
 - Python and C++ files here are optional references. No required check may depend on them.
