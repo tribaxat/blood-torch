@@ -20,4 +20,6 @@ Record of `verify/btp2.ps1 -Xl` for [`btp2.blood`](../../btp2.blood). A correctn
 
 The stated bound is in the [format guide](../../docs/btp2.md#memory): peak RSS before the load, plus the parameter buffer, the position table, one chunk and 64 MiB for the merge table, tokenizer and allocator. The measured peak is within 18 MB of the parameter buffer.
 
+A [second record](../btp2-142-moved/README.md) repeats this on the code after the file functions moved, with the same result.
+
 Not measured: the SHA-256 of the 6 GB file (the file is deleted), any forward pass over this model, the worker on this file (its default snapshot budget of 521 MB refuses it), another machine.

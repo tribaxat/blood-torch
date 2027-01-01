@@ -16,6 +16,7 @@ For CUDA changes add `runtime/build.ps1 -Gpu` and the matching `verify/` script 
 
 - `worker.blood` is shared. `cpu/backend.blood` and `cuda/backend.blood` provide the same functions. Change both when the interface changes, then build both workers.
 - `runtime/build.ps1` compiles copies in `runs/worker-cpu` and `runs/worker-cuda`. A new file here must be added to its copy list. Edit the sources, never the copies.
+- File access for BTP2 is in `btp2_file.blood` here, never in the root `btp2.blood`: a root definition that needs `std.sys.Fs` is refused for a consumer that installs with only the Scheduler grant. `verify/btp2.ps1` checks this.
 - Standard output carries one JSON reply per request line. Do not print anything else there.
 - Existing requests keep their meaning and defaults. Add optional fields and document them in the [session protocol](README.md#session-protocol).
 - A rejected `context` or live `restore` must leave the active job unchanged.

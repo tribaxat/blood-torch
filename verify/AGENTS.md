@@ -31,7 +31,7 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | Opening reply fields and reported limits | `worker_handshake.ps1`*, which needs the CPU worker build |
 | CPU `generate` with the key and value cache against uncached `logits`, with `-Reference <older worker>` for seeded sampling | `decode_cpu.ps1` |
 | Paired image and text inputs: pinned fixture hashes and refusals from an outside package | `vision_inputs.ps1`, which needs no worker and runs in CI |
-| BTP2 frozen base file: bounded chunked load, typed refusals and the CPU worker ([guide](../docs/btp2.md)) | `btp2.ps1`, which needs the CPU worker build and is ready for CI once the owner adds it. `-Xl` generates the 6.23 GB GPT-2 XL shape file (7 GB disk, 9 GB memory, bigmem lock, alone) and deletes it |
+| BTP2 frozen base file: bounded chunked load, typed refusals and the CPU worker ([guide](../docs/btp2.md)) | `btp2.ps1`, which needs the CPU worker build and runs in CI. It also runs `btp2_tests.blood` and `runtime/btp2_file_tests.blood`, and checks that the root package needs no file access when installed by Git URL with only the Scheduler grant. `-Xl` generates the 6.23 GB GPT-2 XL shape file (7 GB disk, 9 GB memory, bigmem lock, alone) and deletes it |
 
 Run these CPU checks locally after the CLI and worker builds. They are outside CI.
 See the [coverage map](../docs/test-coverage.md) for inputs, expectations and remaining gaps.
