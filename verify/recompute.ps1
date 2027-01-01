@@ -61,6 +61,26 @@ try {
         Write-Output "$($shape.size) rows=$($shape.rows) context=$($shape.context) activations=$a->$b loss=$($kept[2].loss) next=$($kept[3].loss) diff=$first,$second"
         & "$root/gpu/run.ps1" check-recompute $shape.size $shape.rows $shape.context
     }
+    # Learned memory and accumulation go through the same graph. Each must plan, assert and match the plain run.
+    $text = @('A blue kite over the hill. Mia picks it up. '*40)
+    $window = @(0..128 | ForEach-Object { 65+($_ % 20) })
+    $variants = @(
+        @{name='memory';open=@{memory=$true};steps=@(@{op='step';rate=0.002},@{op='step';rate=0.002});loss=2},
+        @{name='accumulate';open=@{accumulate=$true};steps=@(@{op='begin';targets=128;rate=0.002},@{op='micro';windows=$window});loss=3})
+    foreach ($v in $variants) {
+        $base = @{size='4x128';seed=42;docs=$text;rows=1;context=128;workers=1} + $v.open
+        $on = $base.Clone()
+        $on.recompute = $true
+        $plain = Invoke-Session $worker (@($base,@{op='plan'})+$v.steps)
+        $kept = Invoke-Session $worker (@($on,@{op='plan'})+$v.steps)
+        $diff = [math]::Abs($plain[$v.loss].loss-$kept[$v.loss].loss)
+        if ($kept[0].recompute -ne $true -or $kept[1].cuda.workspace -ge $plain[1].cuda.workspace -or $diff -ge 0.0001) {
+            throw "Recompute with $($v.name): $diff"
+        }
+        Write-Output "$($v.name) 4x128 workspace=$($plain[1].cuda.workspace)->$($kept[1].cuda.workspace) loss=$($plain[$v.loss].loss) recompute=$($kept[$v.loss].loss)"
+    }
+    # 24 layers of width 512 at 1,024 targets: the case in docs/memory.md.
+    & "$root/gpu/run.ps1" check-recompute 24x512 2 512
     # Tensor Core products run again in the replay: 12 per layer become 16.
     $mixed = @{size='4x128';seed=42;docs=@('A blue kite over the hill. Mia picks it up. '*40);rows=16;context=128;workers=1;dtype='bf16'}
     $reference = Invoke-Session $worker @($mixed,$next)

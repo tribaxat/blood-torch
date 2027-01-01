@@ -93,7 +93,7 @@ A missing reply or failed process in a successful session fails the check.
   exercise main, train, plan, session, cuda, emit, ops, attention_gpu, tiled,
   recall and vocabulary against a CPU update. Test the three presets, both
   learned-memory shapes and `check-batch 8x320 4 128`.
-  `check-recompute 4x128 16 128` and `8x256 8 256` compare the recompute graph with the default one and the CPU.
+  `check-recompute 4x128 16 128`, `8x256 8 256` and `24x512 2 512` compare the recompute graph with the default one and the CPU.
 - Build the CUDA worker and run the starred scripts in the verification guide
   with `-Gpu`, except the large ladder. These cover distill and precision.
   Run `decode.ps1` for cached decoding and batched scoring, and `cuda-tensors.ps1` for tensor_cuda
