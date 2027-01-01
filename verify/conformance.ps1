@@ -12,15 +12,17 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
-$expectedTests = 16
+$expectedTests = 18
 # Lines without a dtype are FP32 and also hold the refusals, views and cleanup. A BF16 or FP16 line has the dtype after the
 # word measure or case (lower case: a case of the FP32 part can start with FP16 or BF16 in capitals). Measures are the same
-# set for each dtype. The cases of BF16 and FP16 depend on which controls the derived bound can resolve on the CPU reference
-# (docs/conformance.md) and were fixed after the first complete hardware run, see benchmarks/conformance-55.
+# set for each dtype. Cases per dtype, counted from the fixture: 9 outside the six update comparisons (3 next ids, another
+# answer, a changed id, the mask value 0.5, the two weight scales, a file that exists, the reloaded step) and 6 in each
+# comparison (step counters, a reference without row 3, stale weights, a reference gradient of twice the size, no decay, half
+# the rate): 9 + 6*6 = 45. FP32 has 5 per comparison (no twice control) and 11 more for refusals, views and cleanup: 9 + 30 + 11 = 50.
 $expectedMeasures = 63
 $expectedCases = 50
 $mixedMeasures = 63
-$mixedCases = @{ bf16 = 55; fp16 = 51 }
+$mixedCases = @{ bf16 = 45; fp16 = 45 }
 . "$root/scripts/windows.ps1"
 $old = $env:Path,$env:LIB,$env:BLOOD_CC,$env:BLOOD_NO_VERDICT_CACHE
 try {
