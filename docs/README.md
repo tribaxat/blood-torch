@@ -60,6 +60,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Large workspace](large-workspace.md) | Repeat the 20 GiB CUDA load, capture and gradient-norm check, or read the planner limits at 2^32 |
 | [Vulkan timing](vulkan.md#timing-protocol) | Time the Vulkan matrix product, alone or against PyTorch |
 | [BF16 matrix product timing](gemm-bench.md) | Time `cublasGemmEx` with BF16 against `cublasSgemm` at 1B shapes ([#135](https://github.com/tribaxat/blood-torch/issues/135)). [Record](../benchmarks/gemm/README.md) |
+| [Recompute step time](../benchmarks/recompute-cost-131/README.md) | Time the CUDA step at 24x512 with and without recompute with `verify/recompute_timing.ps1` ([#131](https://github.com/tribaxat/blood-torch/issues/131)). Recompute took 1.322 times the device time of the plain step |
 | [GPU comparison](../GPU.md) | Set up CUDA or repeat the v0.2 comparison |
 
 ## Project
