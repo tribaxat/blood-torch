@@ -23,7 +23,7 @@ foreach ($test in 'cli','adapters','inspection','worker-boundaries','worker_erro
 }
 ```
 
-The eight scripts above are local checks. Run the additional checks from the
+The nine scripts above are local checks. Run the additional checks from the
 [CPU workflow](../.github/workflows/cpu.yml) and [verification guide](../verify/AGENTS.md)
 for the areas touched. A zero-match Blood filter exits with code 2.
 Use a fresh folder under `runs/` for generated models and fixtures.

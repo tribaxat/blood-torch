@@ -39,10 +39,11 @@ $cases = [ordered]@{
     'outputs-big' = 'PatchError.Outputs { outputs: 16385 }'
     'outputs-max' = 'PatchError.Outputs { outputs: 18446744073709551615 }'
     'oversized' = 'PatchError.Oversized'
+    'workspace' = 'PatchError.Workspace'
     'name-taken' = 'PatchError.Param { error: ParamError.DuplicateName { id: ParamId { at: 1 } } }'
     'wrong-rank' = 'TapeError.Tensor { error: TensorError.Rank { rank: 2 } }'
     'wrong-channels' = 'TapeError.Tensor { error: TensorError.Length { expected: 3, actual: 1 } }'
-    'wrong-height' = 'TapeError.Tensor { error: TensorError.Length { expected: 8, actual: 4 } }'
+    'wrong-height' = 'TapeError.Tensor { error: TensorError.Length { expected: 4, actual: 8 } }'
     'wrong-width' = 'TapeError.Tensor { error: TensorError.Length { expected: 8, actual: 4 } }'
 }
 $controls = [ordered]@{

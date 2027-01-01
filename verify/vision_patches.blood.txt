@@ -37,7 +37,7 @@ fn image(mut ps: bloodtorch.ParamSet, width: u64, height: u64) fails { bloodtorc
 fn shape_attempt(shape: [u64]) -> (bool, str) fails { bloodtorch.TensorError, bloodtorch.ParamError, bloodtorch.PatchError } {
     let ps = bloodtorch.ParamSet.new()
     let rng = bloodtorch.Random { state: 3 }
-    let e = bloodtorch.PatchEmbed.new(mut ps,"p",8,8,4,5,mut rng)?
+    let e = bloodtorch.PatchEmbed.new(mut ps,"p",8,4,4,5,mut rng)?
     let before = params_digest(ps)
     let t = bloodtorch.GradTape.new(true)
     let x = t.input(bloodtorch.Tensor.zeros(shape)?)
@@ -69,6 +69,7 @@ fn size_attempt(kind: str) -> (bool, str) fails { bloodtorch.TensorError, bloodt
     else if kind == "outputs-big" { outputs = 16385 }
     else if kind == "outputs-max" { outputs = std.u64.MAX }
     else if kind == "oversized" { width = 256; height = 256; patch = 256; outputs = 16384 }
+    else if kind == "workspace" { width = 256; height = 256; patch = 1; outputs = 16384 }
     else if kind == "name-taken" { }
     else { }
     let r = try {
@@ -79,7 +80,7 @@ fn size_attempt(kind: str) -> (bool, str) fails { bloodtorch.TensorError, bloodt
 }
 
 fn known(kind: str) -> bool {
-    let names = ["control","patch-zero","zero-width","wide","huge-width","grid","patch-huge","outputs-zero","outputs-big","outputs-max","oversized","name-taken"]
+    let names = ["control","patch-zero","zero-width","wide","huge-width","grid","patch-huge","outputs-zero","outputs-big","outputs-max","oversized","workspace","name-taken"]
     let found = false
     for n in names { if n == kind { found = true } }
     found
@@ -119,9 +120,9 @@ pub fn main() fails { bloodtorch.PatchError, bloodtorch.PairedError, bloodtorch.
             if args.len() != 2 { fail Outcome.BadArgs }
             let result = if args[1] == "wrong-rank" { shape_attempt([3,8])? }
                 else if args[1] == "wrong-channels" { shape_attempt([1,8,8])? }
-                else if args[1] == "wrong-height" { shape_attempt([3,4,8])? }
-                else if args[1] == "wrong-width" { shape_attempt([3,8,4])? }
-                else if args[1] == "shape-control" { shape_attempt([3,8,8])? }
+                else if args[1] == "wrong-height" { shape_attempt([3,8,8])? }
+                else if args[1] == "wrong-width" { shape_attempt([3,4,4])? }
+                else if args[1] == "shape-control" { shape_attempt([3,4,8])? }
                 else {
                     if !known(args[1]) { fail Outcome.BadArgs }
                     size_attempt(args[1])?

@@ -10,6 +10,8 @@ const PATCH_CHANNELS: u64 = 3
 // Output width limit, and the limit of the projection's weight in elements.
 const MAX_PATCH_OUTPUTS: u64 = 16384
 const MAX_PATCH_WEIGHT: u64 = 268435456
+// Limit of one forward pass on the tape, in elements, as PatchEmbed.workspace counts it.
+const MAX_PATCH_WORKSPACE: u64 = 268435456
 
 @derive(Copy, Eq, Show)
 enum PatchError {
@@ -23,6 +25,8 @@ enum PatchError {
     Outputs { outputs: u64 },
     // The weight would hold more than MAX_PATCH_WEIGHT elements.
     Oversized,
+    // One forward pass would hold more than MAX_PATCH_WORKSPACE elements on the tape.
+    Workspace,
     Param { error: ParamError }
 }
 
@@ -49,6 +53,9 @@ fn PatchEmbed.new(mut ps: ParamSet, name: str, width: u64, height: u64, patch: u
     // patch divides a side of at most 256, so inputs cannot overflow. The division cannot either.
     let inputs = PATCH_CHANNELS*patch*patch
     if outputs > MAX_PATCH_WEIGHT/inputs { fail PatchError.Oversized }
+    // The three pixel copies are at most 589824 elements. The six results are checked by division.
+    let pixels = 3*PATCH_CHANNELS*width*height
+    if outputs > (MAX_PATCH_WORKSPACE-pixels)/(6*((height/patch)*(width/patch))) { fail PatchError.Workspace }
     for part in ["weight","bias","rows","cols"] {
         try { layers_free(ps,name,part)? } catch { e => fail PatchError.Param { error: e } }
     }

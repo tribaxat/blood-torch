@@ -134,6 +134,10 @@ test "patch projection refuses unsupported sizes and leaves the parameters as th
     assert pt_refusal(mut ps,64,64,8,std.u64.MAX) == Option.Some(PatchError.Outputs { outputs: std.u64.MAX })
     // One patch of 256 by 256 has 196608 inputs, so 16384 outputs would be 3.2 billion weights.
     assert pt_refusal(mut ps,256,256,256,16384) == Option.Some(PatchError.Oversized)
+    // The weight of 256 by 256 with patch 1 is only 3*outputs, but one forward pass holds 6*65536*outputs plus 9*65536.
+    assert pt_refusal(mut ps,256,256,1,16384) == Option.Some(PatchError.Workspace)
+    assert pt_refusal(mut ps,256,256,1,682) == Option.Some(PatchError.Workspace)
+    assert pt_refusal(mut ps,256,256,1,std.u64.MAX) == Option.Some(PatchError.Outputs { outputs: std.u64.MAX })
     assert ps.len() == count && pt_sum(ps) == sum
     // A name already taken, then the limits themselves as valid controls.
     assert pt_refusal(mut ps,64,64,8,8) == Option.Some(PatchError.Param { error: ParamError.DuplicateName { id: ParamId { at: 1 } } })
@@ -141,6 +145,11 @@ test "patch projection refuses unsupported sizes and leaves the parameters as th
     let fresh = ParamSet.new()
     assert pt_refusal(mut fresh,256,256,256,1024) == Option.None
     assert fresh.len() == 4
+    // The workspace limit itself: (268435456-589824)/393216 = 681 outputs fit, 682 do not (above).
+    let edge = ParamSet.new()
+    assert pt_refusal(mut edge,256,256,1,681) == Option.None
+    assert edge.len() == 4
+    assert PatchEmbed { weight: ParamId { at: 0 }, bias: ParamId { at: 1 }, rows: ParamId { at: 2 }, cols: ParamId { at: 3 }, width: 256, height: 256, patch: 1, outputs: 681 }.workspace() <= MAX_PATCH_WORKSPACE
 }
 
 test "patch projection with a taken name refuses the whole layer and registers nothing" {
@@ -158,15 +167,15 @@ priv fn pt_forward_refusal(e: PatchEmbed, ps: ParamSet, shape: [u64]) -> (Option
 }
 
 test "patch projection refuses a wrong image shape before the tape or the parameters change" {
-    let ps = pt_build(4,4,2,3,false)?
-    let e = pt_embed(4,4,2,3)
+    let ps = pt_build(6,4,2,3,false)?
+    let e = pt_embed(6,4,2,3)
     let sum = pt_sum(ps)
-    assert pt_forward_refusal(e,ps,[3,4,4])? == (Option.None, true)
-    assert pt_forward_refusal(e,ps,[4,4])? == (Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 2 } }), true)
-    assert pt_forward_refusal(e,ps,[1,3,4,4])? == (Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 4 } }), true)
-    assert pt_forward_refusal(e,ps,[1,4,4])? == (Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 3, actual: 1 } }), true)
-    assert pt_forward_refusal(e,ps,[3,8,4])? == (Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 4, actual: 8 } }), true)
-    assert pt_forward_refusal(e,ps,[3,4,2])? == (Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 4, actual: 2 } }), true)
+    assert pt_forward_refusal(e,ps,[3,4,6])? == (Option.None, true)
+    assert pt_forward_refusal(e,ps,[4,6])? == (Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 2 } }), true)
+    assert pt_forward_refusal(e,ps,[1,3,4,6])? == (Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 4 } }), true)
+    assert pt_forward_refusal(e,ps,[1,4,6])? == (Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 3, actual: 1 } }), true)
+    assert pt_forward_refusal(e,ps,[3,8,6])? == (Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 4, actual: 8 } }), true)
+    assert pt_forward_refusal(e,ps,[3,4,2])? == (Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 6, actual: 2 } }), true)
     assert pt_sum(ps) == sum
 }
 
