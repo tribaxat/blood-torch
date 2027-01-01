@@ -44,6 +44,7 @@ See the [coverage map](../docs/test-coverage.md) for inputs, expectations and re
 | Training arguments, file creation, evaluation and scoring | `cli.ps1` |
 | Rank-four, recall and translation readouts | `adapters.ps1` |
 | Recompute refusal on CPU, plan, gradients and next loss against the default graph on CUDA, also with learned memory and accumulation (`-Gpu`, outside CI) | `recompute.ps1` |
+| Model ceiling of 1,400,000,000 parameters: planner tests at each boundary, CPU plans of the three candidate shapes, the plan below the former ceiling against v0.6.2, and with `-Gpu` plan against allocation at the full shape (no device), on downscaled graphs (device) and the worker's refusal with its shortfall (GPU alone, under the GPU lock). CI does not run it; its Blood tests run in `build.ps1` | `model_ceiling.ps1`, which needs the root build; `-Gpu` also needs `gpu/build.ps1` and `runtime/build.ps1 -Gpu` |
 | Step time of `24x512` with and without recompute on the RTX 3090 (alone; `-Smoke` is never evidence), [record](../benchmarks/recompute-cost-131/README.md) | `recompute_timing.ps1` |
 | Reading, ablation, xray, quiz, projection and suffix index, including [moving averages](../runtime/README.md#batch-geometry) | `inspection.ps1` |
 | Worker errors, masked retries, generation, frozen models and their tokenizer | `worker-boundaries.ps1` |
