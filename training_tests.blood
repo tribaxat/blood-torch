@@ -713,7 +713,7 @@ test "resumable averages keep both predictors and inference uses the average" {
 }
 
 test "recompute plan stores one input per layer and shares the other buffers" {
-    // 24x2048 exceeds the 150M parameter ceiling until #133, so check the same formula at 24x512.
+    // 24x512 keeps this test fast; the full 24x2048 shape is covered in budget_tests and `gpu/run.ps1 ceiling-plan`.
     let g = model("24x512")?
     let plain = memory_plan(g,1,1024,1,false)?
     let kept = plain.recomputing(g,tiled_attention(1024))

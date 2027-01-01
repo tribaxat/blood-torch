@@ -147,6 +147,16 @@ test "a device plan fits only at its exact size plus the driver headroom" {
     assert device_shortfall(0,DEVICE_HEADROOM-1) == 1 && device_shortfall(0,0) == DEVICE_HEADROOM
 }
 
+test "the opening budget keeps a budget below the free memory and lowers one above it" {
+    let free: u64 = 8*DEVICE_HEADROOM
+    assert open_device_budget(free-DEVICE_HEADROOM,free) == free-DEVICE_HEADROOM
+    assert open_device_budget(1024,free) == 1024
+    assert open_device_budget(free,free) == free-DEVICE_HEADROOM
+    assert open_device_budget(std.u64.MAX,free) == free-DEVICE_HEADROOM
+    // Free memory below the headroom leaves no budget and does not wrap.
+    assert open_device_budget(std.u64.MAX,DEVICE_HEADROOM-1) == 0
+}
+
 test "the batch cap bounds rows, context and vocabulary of a billion-parameter shape" {
     let g = big(24,2048,32768)
     // Logits of one update: at most 2^28 elements, so 8,192 targets at vocabulary 32,768.

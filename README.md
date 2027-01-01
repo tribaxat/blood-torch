@@ -32,7 +32,7 @@ pwsh -NoProfile -File gpu/run.ps1 train small 1000 stories.bt 42
 .\bloodtorch.exe score stories.bt
 ```
 
-The CPU scorer reads either backend's checkpoint. CUDA reductions can round differently across runs. See [precision](docs/precision.md) and [memory planning](docs/memory.md). The CUDA worker also accepts `"recompute":true`, which keeps only each layer input and replays the layer before its backward, so a 24-layer 512-wide model plans 14 times fewer activation bytes. See [recompute](docs/memory.md#recompute). Models above 150M parameters are still refused, so the 24 × 2048 case of [#131](https://github.com/tribaxat/blood-torch/issues/131) waits for the planner limit of [#133](https://github.com/tribaxat/blood-torch/issues/133). A single 20 GiB device workspace loads, is captured and replays on the RTX 3090, but no model that large trains yet ([record](benchmarks/large-workspace/README.md)).
+The CPU scorer reads either backend's checkpoint. CUDA reductions can round differently across runs. See [precision](docs/precision.md) and [memory planning](docs/memory.md). The CUDA worker also accepts `"recompute":true`, which keeps only each layer input and replays the layer before its backward, so a 24-layer 512-wide model plans 14 times fewer activation bytes. See [recompute](docs/memory.md#recompute). The model ceiling is 1,400,000,000 parameters ([#133](https://github.com/tribaxat/blood-torch/issues/133), see [model ceiling](docs/memory.md#model-ceiling)). The 24 × 2048 case of [#131](https://github.com/tribaxat/blood-torch/issues/131) plans but was not trained. A single 20 GiB device workspace loads, is captured and replays on the RTX 3090, but no model that large trains yet ([record](benchmarks/large-workspace/README.md)).
 
 </details>
 

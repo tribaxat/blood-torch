@@ -102,6 +102,11 @@ fn device_shortfall(need: u64, available: u64) -> u64 {
     if total > available { total-available } else { 0 }
 }
 
+// The opening budget: the caller's budget, lowered to the free device memory less the headroom.
+fn open_device_budget(requested: u64, free: u64) -> u64 {
+    std.num.min(requested,free-std.num.min(free,DEVICE_HEADROOM))
+}
+
 // Empty when the device workspace and the teacher fit in `available` bytes of free device memory, else the shortfall.
 fn MemoryPlan.device_error(m: MemoryPlan, available: u64) -> str {
     let short = device_shortfall(m.device_bytes(),available)

@@ -195,7 +195,7 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
     let device_budget = req.u64_or("device_budget_bytes",std.u64.MAX)?
     // The opening plan must also fit the free device memory less the driver headroom, before any host state is built.
     let free = device_available()?
-    let open_budget = std.num.min(device_budget,free-std.num.min(free,DEVICE_HEADROOM))
+    let open_budget = open_device_budget(device_budget,free)
     let accumulating = req.bool_or("accumulate",false)?
     let recompute = req.bool_or("recompute",false)?
     if recompute && !cuda_backend() {
