@@ -18,6 +18,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Backend contract](backend.md) | Open the CPU or CUDA adapter by explicit device request, see where each operation ran and what a refusal leaves behind ([#54](https://github.com/tribaxat/blood-torch/issues/54)) |
 | [Vulkan backend](vulkan.md) | Check the Vulkan kernels and training update that are to bring GPU training to AMD, Intel and Apple, or time the matrix product ([#107](https://github.com/tribaxat/blood-torch/issues/107)) |
 | [Composable GPT](composable-gpt.md) | Build the GPT from public layers or compare it with the specialized trainer (0.5.0) |
+| [Frozen GPT-2 on the tape](gpt2-tape.md) | Run a GPT-2-shaped model with absolute positions on the CPU tape with a frozen backbone and train an adapter over it ([#141](https://github.com/tribaxat/blood-torch/issues/141)) |
 | [Classifier](classifier.md) | Train, save and reload a non-GPT model from its own package (0.5.0) |
 | [Compatibility matrix](compatibility.md) | Check which operators, dtypes and devices the v0.5 tensor API supports, its numerical limits and what it refuses (0.5.0) |
 | [Composable GPT example](composable-gpt.md#running-it-from-your-own-project) | Run the GPT and classifier examples from independent projects with `verify/examples.ps1` (0.5.0) |

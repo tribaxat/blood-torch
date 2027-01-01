@@ -1,0 +1,12 @@
+model,12,768,50257,123751680,24
+control,biases_nonzero,87723
+control,gains_not_one,17455
+control,logits_shift,2.1789007
+control,logits_max_diff,5.722046e-6
+control,loss_diff,0.0
+check,128,logits_max_diff,6.67572e-6
+check,128,logits_max_abs,2.8130043
+check,128,logits_mean_diff,8.851890992892614e-7
+check,128,loss_diff,0.0
+result,128,10.98533,0.18038911651199538,24,0,15.5575949,2682032128
+result,1024,10.971029,0.04572270259130243,24,0,38.7942992,3992776704
