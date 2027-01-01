@@ -163,7 +163,7 @@ Both formulations follow the conventions on this page, so they would share a wro
 
 ## Build record
 
-These CPU results belong to commit `081528af78b1c013fa1608ab53328ccddcf6fcf4`. Later commits are not covered by them.
+These CPU results belong to commit `08cd74c025cda8f28cfd3e6279663a499a778f5d`. Later commits are not covered by them.
 
 | Command | Exit code | Result |
 | --- | ---: | --- |
@@ -178,7 +178,7 @@ The tiny fixture, version 1, has this BLAKE3 identity:
 27416e6a9179f52820e8bb68dd2e22ea86f03858137fab2c7e5b5b88fc84a1f7
 ```
 
-The two `measure qwen3` lines give the maximum absolute errors:
+The `measure qwen3 hand` and `measure qwen3 tiny` lines give the maximum absolute errors:
 
 | Output | `hand`, bound 1e-6 | `tiny`, bound 1e-10 |
 | --- | ---: | ---: |
@@ -187,6 +187,6 @@ The two `measure qwen3` lines give the maximum absolute errors:
 | Final norm | 1.392685522461079e-9 | 8.881784197001252e-16 |
 | Logits | 1.4267811376811323e-9 | Not recorded in full |
 
-The saved copy of the `tiny` line ends at `logits=6.661`, before the exponent, so the logit error is not known from it. It was within 1e-10, because the test asserts that bound and passed.
+At that commit the test printed all `tiny` values on one line. Its saved copy ends at `logits=6.661`, before the exponent, so the logit error is not known from it. It was within 1e-10, because the test asserts that bound and passed. The test now prints the identity, the block errors, and the norm and logit errors on three shorter lines, so the next recorded run can give the full value.
 
 An earlier build at commit `007631a44729cefb10b5d8d38415899f0ac7d577` also exited 0, without a recorded focused test result. That revision rounded epsilon and theta to FP32 before hashing, so its fixture digest would differ from the one above.

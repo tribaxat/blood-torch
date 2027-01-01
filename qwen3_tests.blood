@@ -343,7 +343,10 @@ test "qwen3 tiny fixture logits equal a second formulation with stored keys, and
     assert id.len() == 32
     let digest = "${lora_short(id[0..8])}${lora_short(id[8..16])}${lora_short(id[16..24])}${lora_short(id[24..32])}"
     provide { std.sys.Host } {
-        std.sys.Stdio.write_out("measure qwen3 tiny v1 blake3=$digest max_abs block0=$first_error block1=$second_error norm=$norm_error logits=$logit_error bound=$Q3_SAME\n")?
+        // Short lines, because a saved log may cut long ones and lose the exponent of the last value.
+        std.sys.Stdio.write_out("measure qwen3 tiny v1 blake3=$digest\n")?
+        std.sys.Stdio.write_out("measure qwen3 tiny v1 max_abs block0=$first_error block1=$second_error bound=$Q3_SAME\n")?
+        std.sys.Stdio.write_out("measure qwen3 tiny v1 max_abs norm=$norm_error logits=$logit_error bound=$Q3_SAME\n")?
     }
     assert first_error <= Q3_SAME
     assert second_error <= Q3_SAME
