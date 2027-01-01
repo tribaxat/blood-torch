@@ -12,7 +12,7 @@ namespace cuda_conformance
 
 struct Tally { measures: u64 = 0, cases: u64 = 0, bad: u64 = 0, dtype: str = "fp32" }
 
-fn shown(t: Tally, name: str) -> str { if t.dtype == "fp32" { name } else { "${t.dtype} $name" } }
+fn shown(t: Tally, name: str) -> str { if t.dtype == "fp32" { name.clone() } else { "${t.dtype} $name" } }
 
 fn report(mut t: Tally, m: bloodtorch.Measure) needs { std.sys.Stdio } fails { std.sys.IoError } {
     t.measures = t.measures+1
@@ -284,9 +284,9 @@ fn training(mut t: Tally, lim: bloodtorch.Limits) needs { bloodtorch.Cuda, std.s
     note(mut t,"the two weight scales cover a clipped and an unclipped update",clipped && ref.clip == 1.0 && scaled.1.clip == 1.0)?
     // Cross-backend files. CPU to device: the file holds the state after step one, the device takes step two.
     let state = bloodtorch.conformance_state(c,cpu_p,cpu_o)?
-    save("cpu_state.btr",bloodtorch.checkpoint(state,true))?
-    note(mut t,"a file that exists is not replaced",try { save("cpu_state.btr",[1u8])?; false } catch { _ => true })?
-    let loaded = bloodtorch.restore_training(std.sys.Fs.read_regular_bounded_nofollow("cpu_state.btr",67108864)?,1,true)?
+    save("cpu_state_${t.dtype}.btr",bloodtorch.checkpoint(state,true))?
+    note(mut t,"a file that exists is not replaced",try { save("cpu_state_${t.dtype}.btr",[1u8])?; false } catch { _ => true })?
+    let loaded = bloodtorch.restore_training(std.sys.Fs.read_regular_bounded_nofollow("cpu_state_${t.dtype}.btr",67108864)?,1,true)?
     note(mut t,"the reloaded CPU state has the saved step",loaded.opt.step == 2)?
     let third = bloodtorch.conformance_case(2)?
     let tr2 = open_trainer(t.dtype,c,loaded.p,loaded.opt)?
@@ -295,8 +295,8 @@ fn training(mut t: Tally, lim: bloodtorch.Limits) needs { bloodtorch.Cuda, std.s
     let crossed = compare_update(mut t,"file cpu to device step3",lim,mut tr2,third,whole(third),mut q,mut o,false)?
     // Device to CPU: the device state goes to a file, and the CPU reads it and takes the same step.
     let device_state = bloodtorch.conformance_state(c,crossed.2,crossed.3)?
-    save("device_state.btr",bloodtorch.checkpoint(device_state,true))?
-    let back = bloodtorch.restore_training(std.sys.Fs.read_regular_bounded_nofollow("device_state.btr",67108864)?,1,true)?
+    save("device_state_${t.dtype}.btr",bloodtorch.checkpoint(device_state,true))?
+    let back = bloodtorch.restore_training(std.sys.Fs.read_regular_bounded_nofollow("device_state_${t.dtype}.btr",67108864)?,1,true)?
     report(mut t,bloodtorch.measure("file device to cpu weights",back.p,crossed.2,bloodtorch.Tolerance { abs: 0.0, rel: 0.0 }))?
     report(mut t,bloodtorch.measure("file device to cpu first moment",back.opt.first,crossed.3.first,bloodtorch.Tolerance { abs: 0.0, rel: 0.0 }))?
     let fourth = bloodtorch.conformance_case(3)?
@@ -393,7 +393,7 @@ pub fn main() fails { std.Malformed, std.sys.IoError, bloodtorch.BackendError, b
         let t = Tally {}
         std.sys.Stdio.write_out("device ${bloodtorch.device_name()?}\n")?
         for dtype in ["fp32","bf16","fp16"] {
-            t.dtype = dtype
+            t.dtype = dtype.clone()
             let lim = bloodtorch.Limits.for_dtype(dtype,1,0.002)?
             info(t,"dtype $dtype loss ${lim.loss.rel} gradient ${lim.gradient.rel} second ${lim.second.rel} weights abs ${lim.weights.abs} update_later ${lim.update_later.rel}")?
             inference(mut t,lim)?
