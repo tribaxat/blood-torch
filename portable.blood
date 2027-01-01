@@ -1,0 +1,130 @@
+namespace bloodtorch
+
+// The portable scratch-training preset, version 1: a stable native target for
+// downstream converters. Contract: docs/portable-preset.md. It names the small
+// layout and writes it in the versioned family. Defaults are unchanged:
+// model("small") and checkpoint() still give the same GPT and BT01 or BTR1.
+const PORTABLE_VERSION: u64 = 1
+const PORTABLE_LAYERS: u64 = 2
+const PORTABLE_WIDTH: u64 = 64
+const PORTABLE_CONTEXT: u64 = 128
+const PORTABLE_ROWS: u64 = 16
+// Gradient groups recorded in the file. Resume reproduces bits only with the same count.
+const PORTABLE_WORKERS: u64 = 8
+const PORTABLE_SEED: u64 = 42
+
+@derive(Copy, Eq, Show)
+enum PortableError {
+    // A seed outside 1..2147483646.
+    Seed,
+    // Learned auxiliary memory: 17 x width extra weights and a lookup the preset does not define.
+    Memory,
+    // A rank-four, recall or translation readout. Its weights are not part of the model file.
+    Readout,
+    // An imported GPT-2 base with absolute positions. Those are inference-only.
+    Positions,
+    // BPE merges or an external tokenizer. The preset uses IDs 0 to 256 only.
+    Vocabulary,
+    // Depth, width or epsilon other than 2, 64 and 1e-5.
+    Shape,
+    // A file whose context, gradient groups or rows differ from 128, 8 and 16.
+    Batch,
+    // A weight, moment or average the reader would refuse: not finite, or a negative second moment.
+    Values,
+    // Not a versioned file of the requested family, a legacy file, or bytes the reader refuses.
+    Format,
+    // The reference trace could not be captured or differs. `error` names the first difference.
+    Trace { error: ReferenceError }
+}
+
+// Cases and logit rows that a trace check compared.
+struct PortableTrace { cases: u64, rows: u64 }
+
+// 2 rotary blocks of width 64 (two 32-channel heads), 257 byte and marker IDs,
+// tied embedding, no memory. The same layout and initialization as "small".
+fn portable_model() -> GPT { GPT { layers: PORTABLE_LAYERS, width: PORTABLE_WIDTH } }
+
+// A fresh state. The seed fixes the weights (Park-Miller draws, Box-Muller
+// normals, docs/configuration.md) and starts the batch generator.
+fn portable_state(seed: u64) -> TrainingState fails { PortableError } {
+    if seed == 0 || seed >= 2147483647 { fail PortableError.Seed }
+    try { TrainingState.configured(portable_model(),Tokenizer.restore([])?,seed)? } catch { _ => fail PortableError.Format }
+}
+
+// Names the first part of the state that the preset cannot express.
+fn portable_check(s: TrainingState) fails { PortableError } {
+    if s.g.absolute_head != 0 { fail PortableError.Positions }
+    if s.g.memory { fail PortableError.Memory }
+    if s.adapter.is_some() || s.translation.is_some() { fail PortableError.Readout }
+    if s.tok.external || s.g.vocab != 257 || s.tok.vocab() != 257 { fail PortableError.Vocabulary }
+    if s.g.layers != PORTABLE_LAYERS || s.g.width != PORTABLE_WIDTH || s.g.epsilon != 0.00001 { fail PortableError.Shape }
+    let n = s.g.count()
+    if s.p.len() != n || (!s.average.is_empty() && s.average.len() != n) { fail PortableError.Format }
+}
+
+priv fn portable_finite(values: [f32], nonnegative: bool) -> bool {
+    for x in values {
+        if !std.f32.is_finite(x) || (nonnegative && x < 0.0) { return false }
+    }
+    true
+}
+
+// BT03 for inference (resume false) or BTR3 to continue training (resume true),
+// with context 128 and 8 gradient groups in the header. BT03 holds the average
+// as plain weights when there is one. BTR3 holds the live weights, the step,
+// the batch generator, both moments and the average if present.
+fn portable_file(s: TrainingState, resume: bool) -> Vec<u8> fails { PortableError } {
+    portable_check(s)?
+    if !portable_finite(snapshot_weights(s,resume),false) { fail PortableError.Values }
+    if resume {
+        let n = s.g.count()
+        if s.opt.first.len() != n || s.opt.second.len() != n || s.opt.step > MAX_TRAINING_STEPS ||
+            s.rng.state == 0 || s.rng.state >= 2147483647 { fail PortableError.Format }
+        for part in resume_vectors(s) {
+            if !portable_finite(part.values,part.nonnegative) { fail PortableError.Values }
+        }
+    }
+    snapshot_bytes(s,s.snapshot(resume,PORTABLE_CONTEXT,PORTABLE_WORKERS,true))
+}
+
+// Reads only the file that portable_file writes for the same `resume`. The
+// seed starts the batch generator of an inference load and is checked, but
+// not used, when resuming.
+fn portable_load(bytes: [u8], resume: bool, seed: u64) -> TrainingState fails { PortableError } {
+    if seed == 0 || seed >= 2147483647 { fail PortableError.Seed }
+    let r = std.bytes.Reader.new(bytes)
+    let info = try { snapshot_header(mut r)? } catch { _ => fail PortableError.Format }
+    if !info.versioned || info.resume != resume { fail PortableError.Format }
+    if info.g.memory { fail PortableError.Memory }
+    if info.g.vocab != 257 { fail PortableError.Vocabulary }
+    if info.g.layers != PORTABLE_LAYERS || info.g.width != PORTABLE_WIDTH { fail PortableError.Shape }
+    if info.context != PORTABLE_CONTEXT || info.workers != PORTABLE_WORKERS ||
+        (info.rows != 0 && info.rows != PORTABLE_ROWS) { fail PortableError.Batch }
+    try { restore_training(bytes,seed,resume)? } catch { _ => fail PortableError.Format }
+}
+
+// The reference fixture (docs/reference-fixtures.md) of a preset state. Its
+// model_blake3 is that of checkpoint(s,false), the BT01 file, which holds the
+// same weight bytes as the BT03 export after a longer header.
+fn portable_trace(s: TrainingState) -> str fails { PortableError } {
+    portable_check(s)?
+    try { reference_fixture(s,PORTABLE_CONTEXT)? } catch { e => fail PortableError.Trace { error: e } }
+}
+
+// Loads a BT03 export and recaptures every case of the fixture. IDs, positions
+// and continuations are exact. Tolerance applies to logits, and 0 also requires
+// equal bytes. The negative controls of reference_check are not run.
+fn portable_trace_check(text: str, file: [u8], tolerance: f32) -> PortableTrace fails { PortableError } {
+    let s = portable_load(file,false,1)?
+    try { portable_trace_match(text,s,tolerance)? } catch { e => fail PortableError.Trace { error: e } }
+}
+
+priv fn portable_trace_match(text: str, s: TrainingState, tolerance: f32) -> PortableTrace fails { ReferenceError } {
+    let stored = ref_open(text,tolerance)?
+    if stored.context != PORTABLE_CONTEXT { fail ReferenceError.Unsupported }
+    let cases = ref_match(text,stored,s,tolerance)?
+    if tolerance == 0.0 && text != ref_json(s,stored.context,cases) { fail ReferenceError.Format }
+    let rows: u64 = 0
+    for i in 0..cases.len() { rows = rows+cases[i].ids.len() }
+    PortableTrace { cases: cases.len(), rows }
+}

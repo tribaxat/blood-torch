@@ -1,0 +1,227 @@
+namespace bloodtorch
+
+priv fn pt_file_refusal(s: TrainingState, resume: bool) -> Option<PortableError> {
+    try { let _ = portable_file(s,resume)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn pt_load_refusal(bytes: [u8], resume: bool) -> Option<PortableError> {
+    try { let _ = portable_load(bytes,resume,1)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn pt_seed_refusal(bytes: [u8], seed: u64) -> Option<PortableError> {
+    try { let _ = portable_load(bytes,false,seed)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn pt_state_refusal(seed: u64) -> Option<PortableError> {
+    try { let _ = portable_state(seed)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn pt_trace_refusal(text: str, file: [u8], tolerance: f32) -> Option<PortableError> {
+    try { let _ = portable_trace_check(text,file,tolerance)?; Option.None } catch { e => .Some(e) }
+}
+
+// A versioned file of any state, bypassing the preset checks of portable_file.
+priv fn pt_versioned(s: TrainingState, resume: bool) -> Vec<u8> {
+    snapshot_bytes(s,s.snapshot(resume,PORTABLE_CONTEXT,PORTABLE_WORKERS,true))
+}
+
+test "portable preset is the 257-ID rotary small layout and initializes deterministically from its seed" {
+    let g = portable_model()
+    let small = model("small")?
+    assert PORTABLE_VERSION == 1
+    assert g.layers == 2 && g.width == 64 && g.vocab == 257 && !g.memory && g.absolute_head == 0 && g.epsilon == 0.00001
+    assert g.count() == 116544 && g.legacy() && g.describe(128) == small.describe(128)
+    let described = std.json.Cursor.new(g.describe(PORTABLE_CONTEXT))
+    assert described.field("position")?.as_str()? == "rotary" && described.field("heads")?.as_u64()? == 2
+    assert described.field("head_width")?.as_u64()? == 32 && !described.bool_or("memory",true)?
+    let a = portable_state(PORTABLE_SEED)?
+    let b = portable_state(PORTABLE_SEED)?
+    let reference = small.init(PORTABLE_SEED)
+    assert a.p.len() == reference.len() && a.opt.step == 0 && a.rng.state == PORTABLE_SEED && a.average.is_empty()
+    for i in 0..a.p.len() { assert a.p[i].to_bits() == b.p[i].to_bits() && a.p[i].to_bits() == reference[i].to_bits() }
+    // The embedding is the first block of normal draws from the seed.
+    let embedding = zeros(257*64)
+    normal(mut embedding,0,257*64,0.02,mut Random { state: PORTABLE_SEED })
+    for i in 0..embedding.len() { assert a.p[i].to_bits() == embedding[i].to_bits() }
+    // Normalization scales start at one, their biases and the projection biases at zero.
+    for k in 0..g.layers {
+        let block = g.block(k)
+        for j in 0..g.width {
+            assert a.p[block.n1+j] == 1.0 && a.p[block.n1+g.width+j] == 0.0
+            assert a.p[block.qkv.offset+3*g.width*g.width+j] == 0.0
+        }
+    }
+    // Counterexamples: another seed gives other weights, and invalid seeds are refused by name.
+    let other = portable_state(43)?
+    let differing: u64 = 0
+    for i in 0..a.p.len() { if a.p[i].to_bits() != other.p[i].to_bits() { differing = differing+1 } }
+    assert differing > 0
+    for bad in [0u64,2147483647,std.u64.MAX] { assert pt_state_refusal(bad) == .Some(PortableError.Seed) }
+}
+
+test "portable files are versioned BT03 and BTR3 while preset checkpoints keep BT01 and BTR1" {
+    let s = portable_state(PORTABLE_SEED)?
+    let n = s.g.count()
+    let inference = portable_file(s,false)?
+    let resume = portable_file(s,true)?
+    // "BT03" and "BTR3", context 128 at byte 32 and 8 groups at byte 36.
+    assert inference[0] == 66 && inference[1] == 84 && inference[2] == 48 && inference[3] == 51
+    assert resume[0] == 66 && resume[1] == 84 && resume[2] == 82 && resume[3] == 51
+    for file in [inference.clone(),resume.clone()] { assert file[12] == 0 && file[32] == 128 && file[36] == 8 }
+    assert inference.len() == 48+4*n && resume.len() == 48+16+12*n
+    // The existing preset writers still choose the legacy files.
+    let old = checkpoint(s,false)
+    let old_resume = checkpoint(s,true)
+    assert old[0] == 66 && old[1] == 84 && old[2] == 48 && old[3] == 49 && old.len() == 12+4*n
+    assert old_resume[2] == 82 && old_resume[3] == 49
+    assert inference[48..inference.len()].to_vec() == old[12..old.len()].to_vec()
+    let legacy = restore_training(old,1,false)?
+    let legacy_resume = restore_training(old_resume,1,true)?
+    let loaded = portable_load(inference,false,7)?
+    let resumed = portable_load(resume,true,1)?
+    for i in 0..n {
+        assert legacy.p[i].to_bits() == s.p[i].to_bits() && legacy_resume.p[i].to_bits() == s.p[i].to_bits()
+        assert loaded.p[i].to_bits() == s.p[i].to_bits() && resumed.p[i].to_bits() == s.p[i].to_bits()
+    }
+    assert loaded.opt.step == 0 && loaded.rng.state == 7 && resumed.rng.state == s.rng.state
+    assert checkpoint(loaded,false) == old && portable_file(resumed,true)? == resume
+    // Counterexamples: legacy files and the other family are refused.
+    assert pt_load_refusal(old,false) == .Some(PortableError.Format)
+    assert pt_load_refusal(old_resume,true) == .Some(PortableError.Format)
+    assert pt_load_refusal(inference,true) == .Some(PortableError.Format)
+    assert pt_load_refusal(resume,false) == .Some(PortableError.Format)
+}
+
+test "portable training resumes one update exactly and the reloaded inference file repeats the reference trace" {
+    provide { std.tasks.PoolTasks } {
+        let seen = Map.new<str,bool>()
+        let ids = corpus(mut seen,51037,16)
+        let s = portable_state(PORTABLE_SEED)?
+        let first = s.advance(ids,0.003,PORTABLE_WORKERS)?
+        let checkpointed = portable_file(s,true)?
+        let r = portable_load(checkpointed,true,1)?
+        assert r.opt.step == 1 && r.rng.state == s.rng.state && std.f32.is_finite(first)
+        let a = s.advance(ids,0.003,PORTABLE_WORKERS)?
+        let b = r.advance(ids,0.003,PORTABLE_WORKERS)?
+        assert a == b && r.opt.step == 2
+        assert portable_file(r,true)? == portable_file(s,true)?
+        let file = portable_file(r,false)?
+        let trace = portable_trace(s)?
+        let loaded = portable_load(file,false,7)?
+        assert loaded.opt.step == 0 && loaded.average.is_empty()
+        assert portable_trace(loaded)? == trace
+        let report = portable_trace_check(trace,file,0.0)?
+        assert report.cases == 5 && report.rows > 0
+        assert reference_fixture(loaded,PORTABLE_CONTEXT)? == trace
+        // Counterexample: the file of the state one update earlier has other weights.
+        let earlier = portable_file(portable_load(checkpointed,true,1)?,false)?
+        assert pt_trace_refusal(trace,earlier,0.0) == .Some(PortableError.Trace { error: ReferenceError.Model })
+        // A damaged logit, version or tolerance is named, and a resume file is no inference file.
+        let cases = ref_cases(loaded,PORTABLE_CONTEXT)?
+        cases[1].logits[0][0] = cases[1].logits[0][0] ^ 1
+        let damaged = ref_json(loaded,PORTABLE_CONTEXT,cases)
+        assert pt_trace_refusal(damaged,file,0.0) == .Some(PortableError.Trace { error: ReferenceError.Logits { item: 1, position: 0, id: 0 } })
+        assert pt_trace_refusal(damaged,file,0.0001) is .None
+        let prefix = "{\"reference_version\":1"
+        assert trace.starts_with(prefix)
+        let rest = trace[prefix.len()..trace.len()]
+        assert pt_trace_refusal("{\"reference_version\":2$rest",file,0.0) == .Some(PortableError.Trace { error: ReferenceError.Version { found: 2 } })
+        assert pt_trace_refusal(trace,file,-0.001) == .Some(PortableError.Trace { error: ReferenceError.Tolerance })
+        assert pt_trace_refusal(trace,portable_file(r,true)?,0.0) == .Some(PortableError.Format)
+    }
+}
+
+test "portable inference files store the average and resume files keep both weight vectors" {
+    let s = portable_state(PORTABLE_SEED)?
+    s.smooth(1.0)
+    s.p[0] = s.p[0]+1.0
+    s.smooth(0.5)
+    assert s.p[0] != s.average[0]
+    let inference = portable_file(s,false)?
+    let resume = portable_file(s,true)?
+    // Bit 1 of the flags marks the average in BTR3 only.
+    assert inference[12] == 0 && resume[12] == 2
+    assert resume.len() == 48+16+16*s.g.count()
+    let loaded = portable_load(inference,false,1)?
+    let resumed = portable_load(resume,true,1)?
+    assert loaded.average.is_empty() && loaded.p[0] == s.average[0]
+    assert resumed.p[0] == s.p[0] && resumed.average[0] == s.average[0]
+    assert portable_trace(loaded)? == portable_trace(s)?
+}
+
+test "portable export refuses memory, readouts, imported positions, merges, other shapes and bad values by name" {
+    let s = portable_state(PORTABLE_SEED)?
+    for resume in [false,true] {
+        assert pt_file_refusal(s,resume) is .None
+        let memory = TrainingState.new("small",Tokenizer.restore([])?,true,42)?
+        assert pt_file_refusal(memory,resume) == .Some(PortableError.Memory)
+        for recall in [false,true] {
+            let adapted = s.clone()
+            adapted.adapter = .Some(Adapter.new(s.g,recall,42))
+            assert pt_file_refusal(adapted,resume) == .Some(PortableError.Readout)
+        }
+        let translated = s.clone()
+        let t = Translation.new(s.g,s.p,[65u64,256].to_vec())?
+        translated.translation = .Some(Translation.load(s.g,s.p,t.pack())?)
+        assert pt_file_refusal(translated,resume) == .Some(PortableError.Readout)
+        let merged = TrainingState.new("small",Tokenizer.restore([Merge { left: 65, right: 66 }])?,false,42)?
+        assert pt_file_refusal(merged,resume) == .Some(PortableError.Vocabulary)
+        let external = s.clone()
+        external.tok = Tokenizer.from_pairs([],true)?
+        assert pt_file_refusal(external,resume) == .Some(PortableError.Vocabulary)
+        for size in ["1x32","medium","2x96"] {
+            let other = TrainingState.new(size,Tokenizer.restore([])?,false,42)?
+            assert pt_file_refusal(other,resume) == .Some(PortableError.Shape)
+        }
+        let broken = s.clone()
+        broken.p[5] = std.f32.from_bits(0x7f800000)
+        assert pt_file_refusal(broken,resume) == .Some(PortableError.Values)
+    }
+    let g = GPT { layers: 1, width: 16, absolute_head: 8, vocab: 258 }
+    let m = Btp2Model { g, tok: Tokenizer.from_pairs([Merge { left: 65, right: 66 }],true)?, positions: 128, wpe: zeros(128*g.width), flat: zeros(g.count()), identity: 7 }
+    let frozen = m.frozen(42)?
+    assert pt_file_refusal(frozen,false) == .Some(PortableError.Positions)
+    // Moments belong to the resume file only.
+    let moments = s.clone()
+    moments.opt.first[3] = std.f32.from_bits(0x7fc00000)
+    assert pt_file_refusal(moments,false) is .None
+    assert pt_file_refusal(moments,true) == .Some(PortableError.Values)
+    moments.opt.first[3] = 0.0
+    moments.opt.second[3] = -1.0
+    assert pt_file_refusal(moments,true) == .Some(PortableError.Values)
+}
+
+test "portable load refuses memory, merged, resized, rebatched and damaged files by name" {
+    let s = portable_state(PORTABLE_SEED)?
+    let file = portable_file(s,false)?
+    assert pt_load_refusal(file,false) is .None
+    let memory = TrainingState.new("small",Tokenizer.restore([])?,true,42)?
+    assert pt_load_refusal(pt_versioned(memory,false),false) == .Some(PortableError.Memory)
+    assert pt_load_refusal(pt_versioned(memory,true),true) == .Some(PortableError.Memory)
+    let merged = TrainingState.new("small",Tokenizer.restore([Merge { left: 65, right: 66 }])?,false,42)?
+    assert pt_load_refusal(pt_versioned(merged,false),false) == .Some(PortableError.Vocabulary)
+    let wide = TrainingState.new("medium",Tokenizer.restore([])?,false,42)?
+    assert pt_load_refusal(pt_versioned(wide,false),false) == .Some(PortableError.Shape)
+    // A non-preset state writes BT03 through checkpoint() as well.
+    let one = TrainingState.new("1x32",Tokenizer.restore([])?,false,42)?
+    assert pt_load_refusal(checkpoint(one,false),false) == .Some(PortableError.Shape)
+    // Context 256 and one gradient group load elsewhere, but not as the preset.
+    for k in 0..2 {
+        let changed = file.clone()
+        if k == 0 { changed[36] = 1 } else {
+            changed[32] = 0
+            changed[33] = 1
+        }
+        let _ = restore_training(changed,1,false)?
+        assert pt_load_refusal(changed,false) == .Some(PortableError.Batch)
+    }
+    assert pt_load_refusal(file[0..(file.len()-1)],false) == .Some(PortableError.Format)
+    assert pt_load_refusal(file[0..20],false) == .Some(PortableError.Format)
+    let nan = file.clone()
+    nan[nan.len()-2] = 192
+    nan[nan.len()-1] = 127
+    assert pt_load_refusal(nan,false) == .Some(PortableError.Format)
+    assert pt_seed_refusal(file,0) == .Some(PortableError.Seed)
+    assert pt_seed_refusal(file,2147483647) == .Some(PortableError.Seed)
+    assert pt_seed_refusal(file,2147483646) is .None
+}
