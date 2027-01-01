@@ -3,7 +3,8 @@ namespace bloodtorch
 // The portable scratch-training preset, version 1: a stable native target for
 // downstream converters. Contract: docs/portable-preset.md. It names the small
 // layout and writes it in the versioned family. Defaults are unchanged:
-// model("small") and checkpoint() still give the same GPT and BT01 or BTR1.
+// model("small") still gives the same GPT, and checkpoint() still writes it as
+// BT01, BTR1 or, with averaged weights, BTR2.
 const PORTABLE_VERSION: u64 = 1
 const PORTABLE_LAYERS: u64 = 2
 const PORTABLE_WIDTH: u64 = 64

@@ -147,6 +147,12 @@ test "portable inference files store the average and resume files keep both weig
     assert loaded.average.is_empty() && loaded.p[0] == s.average[0]
     assert resumed.p[0] == s.p[0] && resumed.average[0] == s.average[0]
     assert portable_trace(loaded)? == portable_trace(s)?
+    // The existing writer still chooses BTR2 for this state, which restores but is no preset file.
+    let old = checkpoint(s,true)
+    assert old[2] == 82 && old[3] == 50 && old.len() == 20+16+16*s.g.count()
+    let restored = restore_training(old,1,true)?
+    assert restored.p[0] == s.p[0] && restored.average[0] == s.average[0]
+    for r in [false,true] { assert pt_load_refusal(old,r) == .Some(PortableError.Format) }
 }
 
 test "portable export refuses memory, readouts, imported positions, merges, other shapes and bad values by name" {

@@ -5,8 +5,9 @@ This is a fixed native training target for downstream converters
 version 1 (`PORTABLE_VERSION` in [portable.blood](../portable.blood)). It gives a
 name to the layout that `small` already uses and always writes it in the
 versioned file family. Current defaults stay as they are. `model("small")`, the
-CLI presets and `checkpoint()` still write BT01 and BTR1 for this geometry. You
-only get the preset by calling the functions below. Training, export, loading
+CLI presets and `checkpoint()` still write the legacy files for this geometry:
+BT01 for inference, BTR1 to resume, and BTR2 to resume a state with averaged
+weights. You only get the preset by calling the functions below. Training, export, loading
 and the trace check all run natively, without Python or PyTorch.
 
 ## Configuration
@@ -130,7 +131,7 @@ loaded state when you need the controls.
 - the implicit row count, an explicit count of 16 that loads to the same file, and explicit counts of 8, 32 and 0 as counterexamples
 - an exact resume after one update on a generated story corpus, with the same next loss and resume bytes
 - the trace of the reloaded inference file, against the file from one update earlier and a damaged logit, version and tolerance
-- averaged files
+- averaged files: the average alone in BT03, both vectors in BTR3, and the BTR2 file that `checkpoint()` writes for the same state, which restores as before and is refused as a preset file
 - every refusal of export and load named above
 - the order of those refusals: `Seed` before any byte check on load, header errors before the reader, non-finite loaded values as `Format`, and on export `Format` for wrong lengths before `Values`
 
@@ -150,6 +151,13 @@ pwsh -NoProfile -File runtime/build.ps1
 pwsh -NoProfile -File verify/snapshots.ps1
 ```
 
+`portable_file` shares its in-memory writer with `checkpoint()`. To compare that
+writer with the worker's, run this after the CPU worker build:
+
+```powershell
+pwsh -NoProfile -File verify/snapshot-writers.ps1
+```
+
 A record of a run should keep the build revision, the commands with their exit
 codes, the names of the tests that ran, the tolerance (0 for a repeat of one
 build) and any failure. The `reference-check` results from the CPU run at
@@ -161,17 +169,33 @@ build) and any failure. The `reference-check` results from the CPU run at
 | --- | --- | ---: | --- |
 | `de37858` | `pwsh -NoProfile -File build.ps1` | 0 | `ok: built tensor_demo.main -> runs/tensor.exe`; `owner 9.0, alias 9.0, copy 5.0`; `oversized: TensorError.Oversized`; `dtype: TensorError.UnsupportedDType { dtype: DType.F16 }`; `device: TensorError.UnavailableDevice { device: TensorDevice.Cuda { index: 0 } }` |
 | `0fc9942` | `pwsh -NoProfile -File build.ps1` | 0 | The same five lines as at `de37858` |
+| `507e1ae` | `pwsh -NoProfile -File build.ps1` | 0 | The same five lines as at `de37858` |
+| `507e1ae` | The coordinator's focused run of the `portable` tests | 0 | `ok listed=0 picked=8 executed=8 passed=8 failed=0 skipped=0 refused=0` |
+| `507e1ae` | `pwsh -NoProfile -File runtime/build.ps1` | 0 | `ok: check`; `ok: built bloodtorch.main -> runs\bloodtorch-cpu.exe` |
+| `507e1ae` | `pwsh -NoProfile -File verify/snapshots.ps1` | 0 | `step=1 train=5.542479 grad_norm=2.3148973`; `updates=1 tokens=2048 validation=5.3263383 [...] reload=verified`; `validation=5.3263383` |
 
-`build.ps1` runs `blood test` on the discovered tests and stops with an error if
-it fails, so exit code 0 means that it reported no failure at these revisions.
-The records keep only the example output. They neither name the portable tests nor
-show whether verdicts came from the cache, so they do not replace a focused run.
-These results are still missing:
+`build.ps1` stops with an error if `blood test` fails, but its records keep only
+the example output. The focused run names the tests it executed. None failed:
 
-| Check | Fixture and tolerance | Recorded result |
-| --- | --- | --- |
-| Exact resume, reload and trace comparison | Story corpus with seed 51037, 16 documents, state seed 42, rate 0.003, tolerance 0 | None |
-| Legacy BT01 and BTR1 files of this geometry | State seed 42, equal bits | None |
-| Refusals and their order | State seed 42 | None |
-| Implicit and explicit row counts | State seed 42, equal bytes | None. The test is newer than `0fc9942` |
-| Existing preset checkpoints, `verify/snapshots.ps1` | The hashes in the script | None for this change |
+| Passed test at `507e1ae` | Fixture and tolerance |
+| --- | --- |
+| `portable training resumes one update exactly and the reloaded inference file repeats the reference trace` | Story corpus with seed 51037, 16 documents, state seed 42, rate 0.003, tolerance 0 |
+| `portable preset is the 257-ID rotary small layout and initializes deterministically from its seed` | State seed 42, equal bits. Seed 43 as the counterexample |
+| `portable files are versioned BT03 and BTR3 while preset checkpoints keep BT01 and BTR1` | State seed 42, equal bits |
+| `portable inference files store the average and resume files keep both weight vectors` | State seed 42, equal values of the changed weight and an equal trace |
+| `portable headers leave 16 rows implicit and load accepts an explicit count of 16 only` | State seed 42, equal bytes |
+| `portable export refuses memory, readouts, imported positions, merges, other shapes and bad values by name` | State seed 42, exact error |
+| `portable load refuses memory, merged, resized, rebatched and damaged files by name` | State seed 42, exact error |
+| `portable refusals follow the documented order and a load reports non-finite values as Format` | State seed 42, exact error |
+
+The tests compare values without printing them, so the record holds no loss or
+logit of the preset. The losses in the `verify/snapshots.ps1` row belong to its
+custom `1x32` model. That script stops if a BT01, BT02, BTR1 or BTR2 file differs
+from its v0.3.1 hash or does not reload, so exit code 0 covers the existing preset
+checkpoints. Its BT01 case has the geometry of this preset. The other three use
+memory and 8 merges.
+
+Not covered by these records:
+
+- The BTR2 assertions in the averaged-file test were added after `507e1ae`.
+- No result of `verify/snapshot-writers.ps1` is recorded for this change, so the byte comparison of the library and worker writers is open.
