@@ -17,6 +17,8 @@ Owner: tribaxat. The 29 December 2026 update builds on `1fa3927`. The owner chos
 
 ## Project skills
 
+The optional [coordination workflows](../AGENTS.md#optional-session-coordination) add three entries for claiming, handing off and reviewing work. They need an owner-configured external `coord` CLI. They do not install a timer, change checks or authorize remote actions.
+
 Use the skills from the checkout under review. Each skill lives in its own directory under `.agents/skills/` and inherits the [root rules](../AGENTS.md). The skills introduce no new data contracts or permissions for those directories. The review and documentation skills add no commands either. The other six put existing Git, GitHub and project commands in order.
 
 Codex finds them there. Claude Code only lists project skills in `.claude/skills/`, so on 30 December 2026 each skill got an entry there with the same name and description that points to the shared file. Edit the instructions only in `.agents/skills/`, and change a name or description in both places.
