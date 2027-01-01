@@ -42,6 +42,7 @@ See the [coverage map](../docs/test-coverage.md) for inputs, expectations and re
 | Training arguments, file creation, evaluation and scoring | `cli.ps1` |
 | Rank-four, recall and translation readouts | `adapters.ps1` |
 | Recompute refusal on CPU, plan, gradients and next loss against the default graph on CUDA, also with learned memory and accumulation (`-Gpu`, outside CI) | `recompute.ps1` |
+| Step time of `24x512` with and without recompute on the RTX 3090 (alone; `-Smoke` is never evidence), [record](../benchmarks/recompute-cost-131/README.md) | `recompute_timing.ps1` |
 | Reading, ablation, xray, quiz, projection and suffix index, including [moving averages](../runtime/README.md#batch-geometry) | `inspection.ps1` |
 | Worker errors, masked retries, generation, frozen models and their tokenizer | `worker-boundaries.ps1` |
 | Typed refusals that keep the worker and its state alive | `worker_errors.ps1` |
