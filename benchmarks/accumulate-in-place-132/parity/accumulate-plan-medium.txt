@@ -1,0 +1,18 @@
+dtype=fp32 plain_bytes=65692416 accumulating_bytes=65694464 extra_bytes=2048 plan_gradient=3304960 unchanged_gradient=3304960 overwrites=0 refusal=
+dtype=fp32 mutation=product refusal=accumulation refused: 17 backward product(s) overwrite the gradient instead of adding to it
+dtype=fp32 mutation=bias refusal=accumulation refused: 16 kernel store(s) overwrite the gradient instead of adding to it
+dtype=fp32 mutation=layer_norm refusal=accumulation refused: 72 kernel store(s) overwrite the gradient instead of adding to it
+dtype=fp32 mutation=embedding refusal=accumulation refused: 1 kernel store(s) overwrite the gradient instead of adding to it
+dtype=fp32 mutation=clear refusal=accumulation refused: 1 clear(s) overwrite the gradient instead of adding to it
+dtype=bf16 plain_bytes=65692416 accumulating_bytes=65694464 extra_bytes=2048 plan_gradient=3304960 unchanged_gradient=3304960 overwrites=0 refusal=
+dtype=bf16 mutation=product refusal=accumulation refused: 17 backward product(s) overwrite the gradient instead of adding to it
+dtype=bf16 mutation=bias refusal=accumulation refused: 16 kernel store(s) overwrite the gradient instead of adding to it
+dtype=bf16 mutation=layer_norm refusal=accumulation refused: 72 kernel store(s) overwrite the gradient instead of adding to it
+dtype=bf16 mutation=embedding refusal=accumulation refused: 1 kernel store(s) overwrite the gradient instead of adding to it
+dtype=bf16 mutation=clear refusal=accumulation refused: 1 clear(s) overwrite the gradient instead of adding to it
+dtype=fp16 plain_bytes=65692416 accumulating_bytes=65694464 extra_bytes=2048 plan_gradient=3304960 unchanged_gradient=3304960 overwrites=0 refusal=
+dtype=fp16 mutation=product refusal=accumulation refused: 17 backward product(s) overwrite the gradient instead of adding to it
+dtype=fp16 mutation=bias refusal=accumulation refused: 16 kernel store(s) overwrite the gradient instead of adding to it
+dtype=fp16 mutation=layer_norm refusal=accumulation refused: 72 kernel store(s) overwrite the gradient instead of adding to it
+dtype=fp16 mutation=embedding refusal=accumulation refused: 1 kernel store(s) overwrite the gradient instead of adding to it
+dtype=fp16 mutation=clear refusal=accumulation refused: 1 clear(s) overwrite the gradient instead of adding to it

@@ -58,13 +58,20 @@ if (!$Gpu) { return }
 $cuda = if ($env:BLOODTORCH_CUDA) { $env:BLOODTORCH_CUDA } else { "$root/.tools/cu13" }
 $env:Path = "$cuda\bin\x86_64;$cuda\bin;$old"
 try {
-    # The graph builder asserts plan == allocation. This also refuses an overwriting backward product by name.
+    # The graph builder asserts plan == allocation. Each overwriting mutation (product, bias, layer norm, embedding, clear) is refused by name
+    # and a correct graph is not. The counter itself is a Blood test in budget_tests.blood, which CI runs.
     foreach ($size in 'small','medium') {
         $lines = @(& "$root/gpu/run.ps1" accumulate-plan $size)
-        if ($LASTEXITCODE -or $lines.Count -ne 3) { throw "accumulate-plan $size failed" }
+        if ($LASTEXITCODE -or $lines.Count -ne 18) { throw "accumulate-plan $size failed" }
+        $reason = @{product='backward product\(s\)';bias='kernel store\(s\)';layer_norm='kernel store\(s\)';embedding='kernel store\(s\)';clear='clear\(s\)'}
+        $kinds = 0
         foreach ($line in $lines) {
-            if ($line -notmatch 'overwrites=0 ' -or $line -notmatch 'refusal=accumulation refused: \d+ backward product') { throw "Unexpected plan line: $line" }
+            if ($line -match 'mutation=(\w+) ') {
+                $kinds++
+                if ($line -notmatch "refusal=accumulation refused: \d+ $($reason[$Matches[1]]) overwrite the gradient instead of adding to it$") { throw "Unnamed refusal: $line" }
+            } elseif ($line -notmatch 'overwrites=0 refusal=$') { throw "Unexpected plan line: $line" }
         }
+        if ($kinds -ne 15) { throw "Expected 15 refused mutations, saw $kinds" }
         $lines | Set-Content "$dir/accumulate-plan-$size.txt"
     }
     $window = @(0..1031 | ForEach-Object { ($_*17+$_*$_+42)%61+64 })
@@ -119,8 +126,7 @@ try {
         $large = Measure-Run $cuda_exe "$dtype-large" $dtype @(8) $true
         $split = Measure-Run $cuda_exe "$dtype-8-micro" $dtype $eight $true
         Compare-Run $large $split $dtype
-        # The FP16 step and its accumulating graph differ by 7.6e-4 in weights before this change too, with
-        # either graph, so only FP32 and BF16 compare against an ordinary step.
+        # No FP16 ordinary step is compared: its agreement with an accumulated step is not shown here, so only FP32 and BF16 compare against one.
         if ($dtype -ne 'fp16') { Compare-Run (Measure-Run $cuda_exe "$dtype-step" $dtype @(8) $false) $split $dtype }
         Compare-Run $large (Measure-Run $cuda_exe "$dtype-4-4" $dtype @(4,4) $true) $dtype
         if ($dtype -eq 'fp32') {

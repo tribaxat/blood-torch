@@ -1,0 +1,74 @@
+namespace bloodtorch
+
+// BTP2 on bytes (btp2.blood), which needs no file access. The cases that write and read files are in
+// runtime/btp2_file_tests.blood and run under verify/btp2.ps1.
+
+const B2B_ID: u64 = 0x1234567890abcdef
+
+priv fn b2b_config() -> GPT { GPT { layers: 1, width: 16, vocab: 259, absolute_head: 8 } }
+
+priv fn b2b_merges() -> Vec<Merge> {
+    let m = Vec.new<Merge>()
+    m.push(Merge { left: 65, right: 66 })
+    m.push(Merge { left: 257, right: 67 })
+    m
+}
+
+priv fn b2b_checked(head: [u8], length: u64, expected: u64, limit: u64) -> Option<Btp2Error> {
+    try { let _ = btp2_check(head,length,expected,limit)?; Option.None } catch { e => .Some(e) }
+}
+
+test "BTP2 prefix bytes pass the reader's checks and are refused for identity 0 or a wrong merge count" {
+    let h = Btp2Header { g: b2b_config(), positions: 2, identity: B2B_ID }
+    let bytes = btp2_prefix(h,b2b_merges())?
+    assert bytes.len() == 56+16
+    let head = bytes.view_of()[0..56]
+    let parsed = btp2_check(head,h.length(),B2B_ID,1000000)?
+    assert parsed.positions == 2 && parsed.identity == B2B_ID && parsed.g.vocab == 259 && parsed.values() == h.values()
+    // The same header with the identity 0 in it, and the identity 0 named by the caller.
+    assert b2b_checked(head,h.length(),0,1000000) == .Some(Btp2Error.Identity)
+    assert b2b_checked(head,h.length(),B2B_ID+1,1000000) == .Some(Btp2Error.Tokenizer { stored: B2B_ID, expected: B2B_ID+1 })
+    let zero: Option<Btp2Error> = try { let _ = btp2_prefix(Btp2Header { g: b2b_config(), positions: 2, identity: 0 },b2b_merges())?; Option.None } catch { e => .Some(e) }
+    assert zero == .Some(Btp2Error.Identity)
+    let few = Vec.new<Merge>()
+    let wrong: Option<Btp2Error> = try { let _ = btp2_prefix(h,few)?; Option.None } catch { e => .Some(e) }
+    assert wrong == .Some(Btp2Error.Shape)
+}
+
+test "BTP2 values pack and unpack exactly and a non-finite value is refused at its index" {
+    let values = Vec.new<f32>()
+    for i in 0..5 { values.push(i.to_f32()*0.25-0.5) }
+    let chunk = std.bytes.Bytes.new()
+    btp2_pack(values,0,mut chunk)?
+    assert chunk.len() == 20
+    let out = zeros(8)
+    btp2_unpack(chunk.view_of(),5,mut out,2,100)?
+    for i in 0..5 { assert out[2+i] == values[i] }
+    assert out[0] == 0.0 && out[7] == 0.0
+    values[3] = std.f32.from_bits(0x7f800000)
+    let bad = std.bytes.Bytes.new()
+    let packed: Option<Btp2Error> = try { btp2_pack(values,10,mut bad)?; Option.None } catch { e => .Some(e) }
+    assert packed == .Some(Btp2Error.Value { at: 13 })
+    let nan = std.bytes.Bytes.new()
+    nan.push_u32_le(0x7fc00000)
+    let unpacked: Option<Btp2Error> = try { btp2_unpack(nan.view_of(),1,mut out,0,40)?; Option.None } catch { e => .Some(e) }
+    assert unpacked == .Some(Btp2Error.Value { at: 40 })
+}
+
+test "BTP2 merge pairs build a tokenizer and a pair that does not is refused" {
+    let prefix = btp2_prefix(Btp2Header { g: b2b_config(), positions: 1, identity: 1 },b2b_merges())?
+    let tok = btp2_tokenizer(prefix.view_of()[56..72],2)?
+    assert tok.merges.len() == 2 && tok.merges[1].left == 257
+    let bad = std.bytes.Bytes.new()
+    bad.push_u32_le(300)
+    bad.push_u32_le(1)
+    let refused: Option<Btp2Error> = try { let _ = btp2_tokenizer(bad.view_of(),1)?; Option.None } catch { e => .Some(e) }
+    assert refused == .Some(Btp2Error.Merges)
+}
+
+test "BTP2 written length must equal the declared length" {
+    let h = Btp2Header { g: b2b_config(), positions: 2, identity: 1 }
+    btp2_check_size(h.length(),h)?
+    let short: Option<Btp2Error> = try { btp2_check_size(h.length()-1,h)?; Option.None } catch { e => .Some(e) }
+    assert short == .Some(Btp2Error.Size { declared: h.length()-1, expected: h.length() })
+}

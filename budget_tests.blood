@@ -72,3 +72,60 @@ test "plan accepts the largest attention scores the parameter cap allows" {
     assert plans(g,128,512)
     assert g.planning_error().is_empty() && !GPT { width: 3584, ..g }.planning_error().is_empty()
 }
+
+// Stand-in for the builder: a gradient range of 1000 floats at offset 100, inside a workspace.
+priv fn writes() -> GradientWrites { GradientWrites { start: 100, end: 1100, accumulating: true } }
+
+test "an accumulating plan accepts products, kernel stores and a clear that add to or sit outside the gradient range" {
+    let w = writes()
+    // Products that add, products elsewhere, atomic additions (never reported) and stores or clears of other buffers.
+    w.product(100,400,true)
+    w.product(500,600,true)
+    w.product(1100,64,false)
+    w.product(0,100,false)
+    w.store(99)
+    w.store(1100)
+    w.clear(0,100)
+    w.clear(1100,8)
+    assert w.error().is_empty()
+}
+
+test "an accumulating plan refuses each kind of write that replaces the gradient and names it" {
+    let product = writes()
+    product.product(100,400,false)
+    assert product.error() == "accumulation refused: 1 backward product(s) overwrite the gradient instead of adding to it"
+    // A product that starts before the range and reaches into it also replaces part of it.
+    let straddle = writes()
+    straddle.product(50,100,false)
+    assert straddle.products == 1
+
+    let stored = writes()
+    stored.store(100)
+    stored.store(1099)
+    assert stored.error() == "accumulation refused: 2 kernel store(s) overwrite the gradient instead of adding to it"
+
+    let cleared = writes()
+    cleared.clear(0,1101)
+    assert cleared.error() == "accumulation refused: 1 clear(s) overwrite the gradient instead of adding to it"
+
+    // Every kind is listed when several occur.
+    let all = writes()
+    all.product(100,400,false)
+    all.store(600)
+    all.clear(100,1000)
+    assert all.error() == "accumulation refused: 1 backward product(s), 1 kernel store(s), 1 clear(s) overwrite the gradient instead of adding to it"
+}
+
+test "without accumulation the same writes to the gradient are valid" {
+    let plain = GradientWrites { start: 100, end: 1100 }
+    plain.product(100,400,false)
+    plain.store(100)
+    plain.clear(100,1000)
+    assert plain.error().is_empty()
+    // An empty range (no gradient declared, as in the optimizer-only graph) never matches.
+    let none = GradientWrites { accumulating: true }
+    none.store(0)
+    none.clear(0,64)
+    none.product(0,64,false)
+    assert none.error().is_empty()
+}

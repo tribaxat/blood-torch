@@ -1,6 +1,6 @@
 # A frozen GPT-2 on the tape
 
-[`gpt2_tape.blood`](../gpt2_tape.blood) runs a GPT-2-shaped model on the [tape](autograd.md) with every backbone value frozen, so that an adapter can train over it on the CPU. It is a library API for #41 to build on. The worker, the presets and every file format are unchanged: the worker still refuses `step`, `fit` and `save` on a frozen BTP1 model, and no CUDA or Vulkan path exists for it.
+[`gpt2_tape.blood`](../gpt2_tape.blood) runs a GPT-2-shaped model on the [tape](autograd.md) with every backbone value frozen, so that an adapter can train over it on the CPU. It is a library API, and the [LoRA adapters](lora.md) of #41 are built on it. The worker, the presets and every file format are unchanged: the worker still refuses `step`, `fit` and `save` on a frozen BTP1 model, and no CUDA or Vulkan path exists for it.
 
 The shape is the GPT-2 one: learned absolute positions, heads 64 channels wide, the tanh GELU, epsilon 1e-5, a tied embedding and no head bias. Anything else is `Gpt2TapeError.Config`, with the reason from `Gpt2Tape.config_error`: no auxiliary memory, `absolute_head` 64, epsilon 1e-5, 1 to 128 layers, a width of 64 to 4096 in steps of 64, a vocabulary of 257 to 65536 and at most 130000000 parameters (the limits of the BTP1 reader). GPT-2 small (12 layers, 768 channels, 50257 tokens, 123,751,680 parameters) fits. Rotary models stay with [`GptTape`](composable-gpt.md).
 
@@ -35,7 +35,7 @@ The model owns its tensors. A forward call puts a copy of each weight on the tap
 
 ## The adapter
 
-The model reads the set `ps` for the entries `h<i>.qkv.lora_a` `[width, rank]` and `h<i>.qkv.lora_b` `[rank, 3*width]` of layer `i`, and adds `(n1.a).b` to the qkv projection when both exist. One of the two alone is `TapeError.UnknownParam`, and so is any entry of the set that is not such a matrix of a layer of the model (a mistyped name, a layer past the last, an unrelated entry): the graph would never read it and it would train nothing. This is the smallest hook to run an adapter through the frozen blocks, with no scale and no dropout. #41 can keep or replace it. Gradients of these entries pass through every later frozen block.
+The model reads the set `ps` for the entries `h<i>.qkv.lora_a` `[width, rank]` and `h<i>.qkv.lora_b` `[rank, 3*width]` of layer `i`, and adds `(n1.a).b` to the qkv projection when both exist. One of the two alone is `TapeError.UnknownParam`, and so is any entry of the set that is not such a matrix of a layer of the model (a mistyped name, a layer past the last, an unrelated entry): the graph would never read it and it would train nothing. This qkv-only hook with a scale of 1 and no dropout is `Gpt2Tape.forward`, and it is kept unchanged. [LoRA adapters](lora.md) (#41) generalize it: `forward_lora` takes a `LoraSpec` that selects the qkv, out, up and down projections of chosen layers and scales the update by alpha/rank. Gradients of these entries pass through every later frozen block.
 
 ## Nothing to train
 
@@ -71,4 +71,4 @@ The script prints `B` from the measured `S`, `sigma` and `R` and fails when eith
 
 ## Limits
 
-CPU only, one thread. No CUDA ([#143](https://github.com/tribaxat/blood-torch/issues/143)). No rotary or Llama-style blocks, no tokenizer, no full fine-tune. The worker does not expose the model. A model file with more than 128 positions needs a new format version and a review: BTP1 is unchanged.
+CPU only, one thread. No CUDA ([#143](https://github.com/tribaxat/blood-torch/issues/143)). No rotary or Llama-style blocks, no tokenizer, no full fine-tune. The worker does not expose the model. A model file with more than 128 positions is [BTP2](btp2.md): `btp2_load` (in `runtime/btp2_file.blood`, staged with the root modules, not part of the installed library) returns `flat` and the position table for `Gpt2Tape.with_positions`. BTP1 is unchanged.

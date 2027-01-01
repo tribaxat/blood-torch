@@ -27,10 +27,14 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | External package use | `consumer.ps1 -Revision <sha>`, which needs a pushed revision |
 | Both examples from new projects | `examples.ps1 -Revision <sha>`, which CI runs on pushes, or `-Local` before a push |
 | Operator and dtype rules of the [compatibility matrix](../docs/compatibility.md) | `compatibility.ps1` |
-| Accumulation into the single gradient buffer: plan bytes, eight micro-batches against one batch, refusal of an overwriting backward product | `accumulate_in_place.ps1`*, whose planner part needs the CPU worker build and runs in CI. `-Gpu` needs the CUDA builds and the GPU alone and takes `-Before <previous cuda worker>` |
+| Accumulation into the single gradient buffer: plan bytes, eight micro-batches against one batch, refusal of each overwriting write (CI runs only a Blood test of the counter with hand-written calls. Detection on a real graph needs `-Gpu`) | `accumulate_in_place.ps1`*, whose planner part needs the CPU worker build and runs in CI. `-Gpu` needs the CUDA builds and the GPU alone and takes `-Before <previous cuda worker>` |
+| Default graphs of two revisions, module by module, and one ordinary step on each (outside CI, GPU alone, needs both checkouts built) | `default_identity.ps1 -Before <checkout>` |
 | Opening reply fields and reported limits | `worker_handshake.ps1`*, which needs the CPU worker build |
+| Optional `device` of the opening request, its refusals and `requested` in the reply | `worker_device.ps1`* (not in CI yet, run it locally), which needs the CPU worker build. `-Gpu` needs the CUDA worker and the GPU |
 | CPU `generate` with the key and value cache against uncached `logits`, with `-Reference <older worker>` for seeded sampling | `decode_cpu.ps1` |
 | Paired image and text inputs: pinned fixture hashes and refusals from an outside package | `vision_inputs.ps1`, which needs no worker and runs in CI |
+| Patch embedding: pinned digests of the reference scene and its patches, counts, and refusals of sizes and shapes that leave parameters unchanged, from an outside package | `vision_patches.ps1`, which needs no worker and can run in CI once the owner agrees |
+| BTP2 frozen base file: bounded chunked load, typed refusals and the CPU worker ([guide](../docs/btp2.md)) | `btp2.ps1`, which needs the CPU worker build and runs in CI. It also runs `btp2_tests.blood` and `runtime/btp2_file_tests.blood`, and checks that the root package needs no file access when installed by Git URL with only the Scheduler grant. `-Xl` generates the 6.23 GB GPT-2 XL shape file (7 GB disk, 9 GB memory, bigmem lock, alone) and deletes it |
 
 Run these CPU checks locally after the CLI and worker builds. They are outside CI.
 See the [coverage map](../docs/test-coverage.md) for inputs, expectations and remaining gaps.
@@ -45,8 +49,10 @@ See the [coverage map](../docs/test-coverage.md) for inputs, expectations and re
 | Typed refusals that keep the worker and its state alive | `worker_errors.ps1` |
 | CPU profiling refusal and exact sampler replay | `profile-replay.ps1` |
 | A frozen GPT-2 on the tape at 128 and 1024 positions ([guide](../docs/gpt2-tape.md)) | `gpt2_tape.ps1` runs GPT-2 small with generated weights and peaks near 4 GB of memory, so run it alone; `-Small` checks only the script |
+| LoRA adapters over the frozen GPT-2 ([guide](../docs/lora.md)): held-out loss, base hash after each operation, unloading, merged and adapter-only reload, refusals and resume in new processes | `lora.ps1` runs GPT-2 small with generated weights in three processes and peaks near 4 GB of memory, so run it alone; `-Small` checks only the script |
 | Library and streamed [snapshot writers](../docs/snapshots.md#verification) | `snapshot-writers.ps1` |
 | Backend contract and its CPU and CUDA adapters, see the [backend contract](../docs/backend.md#check) | `backend.ps1`, and with `-Gpu` the CUDA cases alone on an idle GPU |
+| Conformance of a backend candidate with the CPU reference, see [conformance](../docs/conformance.md#check) | `conformance.ps1`, and with `-Gpu` the CUDA measures alone on an idle GPU |
 | Root scratch exclusion and invalid UTF-8 in an archive | `build-inputs.ps1` with Git and the pinned compiler, then `candidate.ps1` after commit |
 | Licences, notices and DLLs of the two workers against the [inventory](../docs/worker-notices.md) | `worker_notices.ps1`, which builds both workers and needs the CUDA 13 DLLs, or `-CpuOnly` |
 | Corpus record, manifest hashes and the decontamination method on synthetic text (needs no build); with `-Shards <folder>` also the hashes of the approved downloads | `corpus_record.ps1`; the counts themselves come from the record-only `corpus_counts.py` (Python with pyarrow, not a CI check) |
@@ -57,7 +63,7 @@ runner records its output.
 
 `large_workspace.ps1` runs the planner boundary tests on the CPU, which `build.ps1` also runs. With `-Gpu` it loads, captures and replays a [20 GiB workspace](../docs/large-workspace.md) on the GPU and checks the gradient norm against FP64. Run that part alone, with 22 GiB free VRAM. CI has no GPU and does not run the script.
 
-CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `cuda-tensors.ps1`, `cuda-tensors-benchmark.ps1`, `decode.ps1`, `gemm_bench.ps1`, `gpt-benchmark.ps1`, `gpt2_tape.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1`, `pytorch-comparison.ps1`, `pytorch-comparison-report.ps1`, `v040-checkpoints.ps1`, `vulkan-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one. `v040-checkpoints.ps1` builds the v0.4.0 tag in a scratch worktree below `runs/`, so the tag must exist locally. `pytorch-comparison.ps1` follows the [PyTorch comparison protocol](../docs/pytorch-comparison.md), needs the optional PyTorch environment, and its `-Smoke` run is never evidence. `pytorch-comparison-report.ps1` makes the table from its run folder.
+CI does not run `accumulation-benchmark.ps1`, `attention-benchmark.ps1`, `baseline.ps1`, `benchmark.ps1`, `check-baseline.ps1`, `cuda-tensors.ps1`, `cuda-tensors-benchmark.ps1`, `decode.ps1`, `gemm_bench.ps1`, `gpt-benchmark.ps1`, `gpt2_tape.ps1`, `lora.ps1`, `matched.ps1`, `operators-benchmark.ps1`, `parity.ps1`, `pilot.ps1`, `precision-benchmark.ps1`, `pytorch-comparison.ps1`, `pytorch-comparison-report.ps1`, `v040-checkpoints.ps1`, `vulkan-benchmark.ps1` or `workers.ps1`. Most of them measure speed or need a GPU. Read the script and its protocol before starting one. `v040-checkpoints.ps1` builds the v0.4.0 tag in a scratch worktree below `runs/`, so the tag must exist locally. `pytorch-comparison.ps1` follows the [PyTorch comparison protocol](../docs/pytorch-comparison.md), needs the optional PyTorch environment, and its `-Smoke` run is never evidence. `pytorch-comparison-report.ps1` makes the table from its run folder.
 
 ## Rules
 
