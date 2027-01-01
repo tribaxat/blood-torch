@@ -17,6 +17,9 @@
 #   first run of this script measured 7.4e-4 between the two at this size, and that bound had no derivation for a trained adapter.
 #   It is recorded and the unit tests keep 2e-5 on the tiny model.
 #
+# The largest attention score of the float64 forward is recorded too (reload,attention_score_max): softmax amplifies the rounding of
+# large scores, which the model below leaves out.
+#
 # Derivation of B (committed before the run that checks it; when it fails, report it, never widen it). It is the model of the
 # stress bound of #141 (docs/gpt2-tape.md), with the quantities measured on the float64 forward of the adapted model:
 #   e = 2^-23 (the FP32 machine epsilon), L the layers, W the width, S the largest absolute value of the final residual stream,

@@ -170,7 +170,8 @@ fn ref_dense(x: [f64], p: [f32], d: bloodtorch.Dense, a: [f32], b: [f32], rank: 
     y
 }
 
-fn ref_forward(g: bloodtorch.GPT, p: [f32], spec: bloodtorch.LoraSpec, ps: bloodtorch.ParamSet, ids: [u64], time: u64, mut logits: Vec<f64>) -> Vec<f64> {
+// `scores` gets the largest absolute scaled attention score of every block (a record: softmax amplifies rounding of large scores).
+fn ref_forward(g: bloodtorch.GPT, p: [f32], spec: bloodtorch.LoraSpec, ps: bloodtorch.ParamSet, ids: [u64], time: u64, mut logits: Vec<f64>, mut scores: Vec<f64>) -> Vec<f64> {
     let w = g.width
     let n = ids.len()
     let none: [f32] = []
@@ -194,6 +195,7 @@ fn ref_forward(g: bloodtorch.GPT, p: [f32], spec: bloodtorch.LoraSpec, ps: blood
         let qkv = ref_dense(ref_ln(x,p,blk.n1,w),p,ds[0],la[0],lb[0],spec.rank,scale)
         let att = Vec.filled<f64>(n*w,0.0)
         let sc = Vec.filled<f64>(time,0.0)
+        let top: f64 = 0.0
         for s in 0..n/time { for h in 0..w/64 { for i in 0..time {
             let row = s*time+i
             let peak: f64 = -1.0e30
@@ -202,12 +204,14 @@ fn ref_forward(g: bloodtorch.GPT, p: [f32], spec: bloodtorch.LoraSpec, ps: blood
                 let dot: f64 = 0.0
                 for c in 0..64 { dot = dot+qkv[row*3*w+h*64+c]*qkv[o*3*w+w+h*64+c] }
                 sc[j] = dot*0.125
+                top = std.f64.max(top,std.f64.abs(sc[j]))
                 if sc[j] > peak { peak = sc[j] }
             }
             let sum: f64 = 0.0
             for j in 0..(i+1) { sc[j] = std.f64.exp(sc[j]-peak); sum = sum+sc[j] }
             for j in 0..(i+1) { let o = s*time+j; for c in 0..64 { att[row*w+h*64+c] = att[row*w+h*64+c]+sc[j]/sum*qkv[o*3*w+2*w+h*64+c] } }
         } } }
+        scores.push(top)
         let o = ref_dense(att,p,ds[1],la[1],lb[1],spec.rank,scale)
         for i in 0..x.len() { x[i] = x[i]+o[i] }
         let up = ref_dense(ref_ln(x,p,blk.n2,w),p,ds[2],la[2],lb[2],spec.rank,scale)
@@ -277,7 +281,8 @@ fn reload(dir: str, vocab: u64) needs { std.sys.Stdio, std.sys.Fs } fails { std.
     out("reload,base_vs_merged_logits,${max_diff(logits(mm,sp,empty,held_ids)?,logits(m,sp,empty,held_ids)?)}")?
     // The float64 reference of the adapted forward, and of the merged weights alone: see the derivation in verify/lora.ps1.
     let want = Vec.new<f64>()
-    let stream = ref_forward(base.g,base.p,file.spec,file.ps,held_ids,LEN,mut want)
+    let scores = Vec.new<f64>()
+    let stream = ref_forward(base.g,base.p,file.spec,file.ps,held_ids,LEN,mut want,mut scores)
     let w = base.g.width
     let smax: f64 = 0.0
     let sigma: f64 = 1.0e30
@@ -296,7 +301,11 @@ fn reload(dir: str, vocab: u64) needs { std.sys.Stdio, std.sys.Fs } fails { std.
         wn = std.f64.max(wn,std.f64.sqrt(s))
     }
     let merged_want = Vec.new<f64>()
-    let _ = ref_forward(merged.g,merged.p,sp,empty,held_ids,LEN,mut merged_want)
+    let spare = Vec.new<f64>()
+    let _ = ref_forward(merged.g,merged.p,sp,empty,held_ids,LEN,mut merged_want,mut spare)
+    let score_max: f64 = 0.0
+    for s in scores { score_max = std.f64.max(score_max,s) }
+    out("reload,attention_score_max,$score_max")?
     out("reload,stream_max,$smax")?
     out("reload,sigma_min,$sigma")?
     out("reload,wte_norm_max,$wn")?
