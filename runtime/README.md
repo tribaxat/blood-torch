@@ -9,7 +9,7 @@ pwsh -NoProfile -File runtime/build.ps1
 pwsh -NoProfile -File runtime/build.ps1 -Gpu
 ```
 
-The outputs are `runs/bloodtorch-cpu.exe` and `runs/bloodtorch-cuda.exe`. Select an alternate directory with `-OutputDirectory`. For CUDA set `BLOODTORCH_CUDA` or pass `-Cuda` with the CUDA toolkit root. Place the cuBLAS DLLs alongside the executable or on the child process PATH. The regular byte training CLI and the standalone GPU benchmark remain separate.
+The outputs are `runs/bloodtorch-cpu.exe` and `runs/bloodtorch-cuda.exe`. Select an alternate directory with `-OutputDirectory`. For CUDA set `BLOODTORCH_CUDA` or pass `-Cuda` with the CUDA toolkit root. Place the cuBLAS DLLs alongside the executable or on the child process PATH. The [worker notices](../docs/worker-notices.md) list what a host must ship or require. The regular byte training CLI and the standalone GPU benchmark remain separate.
 
 ## Example
 
@@ -47,7 +47,7 @@ The opening object requires an array of UTF-8 strings named `docs`. For inferenc
 | `context` | Rebuild for a different context while retaining weights and moments |
 | `score`, `read` | Measure bits per original UTF-8 byte through the last partial window, or return four answer losses for each question |
 | `logits` | Return the last position's raw logits for `ids`, using inference weights without the external index or adapter readouts |
-| `generate`, `xray`, `ablated` | Sample, inspect the next-token distribution or score with a selected head muted |
+| `generate`, `xray`, `ablated` | Sample, inspect the next-token distribution or score with a selected head muted. `generate` decodes with a [key and value cache](../docs/library.md#cached-cpu-decoding) held for the call unless an index, adapter, translation or auxiliary memory needs the full forward pass. The text is the same either way |
 | `save`, `restore` | Write an unused file, or restore a resumable snapshot with matching shape and tokenization |
 | `index` | Attach a validated external continuation table. The frozen table participates in scoring only |
 | `adapt`, `load_adapter`, `save_adapter`, `clear_adapter` | Train or manage rank-four, story recall and translation readouts separately from the base |
@@ -73,6 +73,12 @@ An invalid request in the table below returns one `{"error":"<name>"}` reply and
 The existing names such as `unsupported_cache`, `teacher_requires_fp32`, `invalid_windows`, `invalid_snapshot` and `nonfinite_update` are unchanged. Every other invalid request still ends the worker with a `std.Malformed`, `std.json.Bad` or I/O failure, for example `logits` with an empty `ids`, a `fit` with zero steps or a `save` of a legacy checkpoint with a custom shape. A failed or interrupted write or read, and any failure after the state may have changed, also end it. Discard the session after them.
 
 The opening request is the second exception. When it is refused for any reason, such as an unknown size, a base file that cannot be read or a budget that does not fit, the worker writes `{"error":"open_failed"}` to the reply stream and then exits with the original failure on standard error. A controller can rely on that line, but must still treat the exit status as the result. [worker_errors.ps1](../verify/worker_errors.ps1) checks every refusal against an uninterrupted control, and the boundary check covers the failures that remain fatal.
+
+### Opening reply fields
+
+The opening reply keeps its original fields in their original order and appends four more, so a client that ignores unknown fields runs unchanged. `worker_version` is the package version as a string. `protocol` is an integer, 1 here. It rises only when a request changes meaning, never for added reply fields. `limits` holds `max_params`, `max_context` and `max_vocab`, the same constants that the planner and the open path enforce, `snapshot_budget`, the byte limit this session applies to snapshot files (the request's `snapshot_budget_bytes`, capped), and `snapshot_max`, that cap. `device_info` is `{"kind":"cpu"}` on the CPU worker. On the CUDA worker it also holds the device `name` and its `total_bytes` and `free_bytes`, as the driver reports them when the reply is written, after the job is open. If the memory query fails, the byte fields are left out and the worker keeps running. `device` is unchanged.
+
+A worker that lacks `worker_version`, `protocol` or `limits` is older. A host detects that by their absence and must not assume any limit then. A request beyond a reported limit is refused as before. The reported limits are not a list of accepted requests: memory budgets and `rows` can still refuse a request within them. Run [worker_handshake.ps1](../verify/worker_handshake.ps1), with `-Gpu` after the CUDA build, to check names, order, source constants and refusals.
 
 ## Batch geometry
 
