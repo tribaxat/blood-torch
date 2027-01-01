@@ -60,6 +60,8 @@ jobs:
         run: ./verify/ladder.ps1
       - name: Validate archived baseline and reject broken evidence
         run: ./verify/test-baseline.ps1
+      - name: Check paired image and text inputs from an outside package
+        run: ./verify/vision_inputs.ps1
       - name: Rebuild CLI and worker from the tracked source archive
         run: ./verify/candidate.ps1
       - name: Exercise the pushed revision outside the workspace
