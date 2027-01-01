@@ -20,6 +20,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Frozen GPT-2 on the tape](gpt2-tape.md) | Run a GPT-2-shaped model with absolute positions on the CPU tape with a frozen backbone and train an adapter over it ([#141](https://github.com/tribaxat/blood-torch/issues/141)) |
 | [LoRA adapters](lora.md) | Train, save, resume, merge and reload a low-rank adapter over the frozen GPT-2 on the CPU, with the adapter file layout and its refusals ([#41](https://github.com/tribaxat/blood-torch/issues/41)) |
 | [BTP2 frozen base](btp2.md) | Write, load by path in bounded memory and identify a frozen GPT-2 base of several GB, and the refusals of a bad file ([#142](https://github.com/tribaxat/blood-torch/issues/142)) |
+| [Qwen3-4B descriptor](qwen3.md) | Write an importer or runtime for the dense Qwen3-4B text model: tensor names, shapes, conventions, refusals and a tiny generated reference. No such model runs yet ([#155](https://github.com/tribaxat/blood-torch/issues/155)) |
 | [Classifier](classifier.md) | Train, save and reload a non-GPT model from its own package (0.5.0) |
 | [Compatibility matrix](compatibility.md) | Check which operators, dtypes and devices the v0.5 tensor API supports, its numerical limits and what it refuses (0.5.0) |
 | [Composable GPT example](composable-gpt.md#running-it-from-your-own-project) | Run the GPT and classifier examples from independent projects with `verify/examples.ps1` (0.5.0) |

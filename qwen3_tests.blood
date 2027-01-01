@@ -1,0 +1,365 @@
+namespace bloodtorch
+
+// Tests of the Qwen3-4B descriptor and its tiny generated reference (qwen3.blood). Bounds, fixed before the first run:
+// the reference against values worked out by hand to ten digits 1e-6, against the second formulation below 1e-10 (both are
+// float64), and a changed convention must move a logit by more than 1e-4.
+const Q3_HAND: f64 = 0.000001
+const Q3_SAME: f64 = 0.0000000001
+const Q3_MOVED: f64 = 0.0001
+
+priv fn q3_diff(a: [f64], b: [f64]) -> f64 {
+    assert a.len() == b.len()
+    let d: f64 = 0.0
+    for i in 0..a.len() {
+        assert std.f64.is_finite(a[i]) && std.f64.is_finite(b[i])
+        d = std.f64.max(d,std.f64.abs(a[i]-b[i]))
+    }
+    d
+}
+
+priv fn q3_put(mut o: Vec<Qwen3Option>, name: str, move value: Qwen3Value) { o.push(Qwen3Option { name: name.clone(), value: move value }) }
+
+// The options of the pinned config.json, without the entry `skip`.
+priv fn q3_options(skip: str) -> Vec<Qwen3Option> {
+    let all = Vec.new<Qwen3Option>()
+    let names: [str] = ["vocab_size","hidden_size","intermediate_size","num_hidden_layers","num_attention_heads","num_key_value_heads",
+        "head_dim","max_position_embeddings","bos_token_id","eos_token_id","rope_theta"]
+    let sizes: [u64] = [151936,2560,9728,36,32,8,128,40960,151643,151645,1000000]
+    for i in 0..names.len() { if names[i] != skip { q3_put(mut all,names[i],Qwen3Value.Int { v: sizes[i] }) } }
+    if skip != "rms_norm_eps" { q3_put(mut all,"rms_norm_eps",Qwen3Value.Real { v: 0.000001 }) }
+    if skip != "architectures" { q3_put(mut all,"architectures",Qwen3Value.Text { v: "Qwen3ForCausalLM" }) }
+    if skip != "hidden_act" { q3_put(mut all,"hidden_act",Qwen3Value.Text { v: "silu" }) }
+    if skip != "tie_word_embeddings" { q3_put(mut all,"tie_word_embeddings",Qwen3Value.Flag { v: true }) }
+    if skip != "attention_bias" { q3_put(mut all,"attention_bias",Qwen3Value.Flag { v: false }) }
+    if skip != "torch_dtype" { q3_put(mut all,"torch_dtype",Qwen3Value.Text { v: "bfloat16" }) }
+    all
+}
+
+priv fn q3_options_error(o: [Qwen3Option]) -> Option<Qwen3Error> {
+    try { let _ = Qwen3Config.from_options(o)?; Option.None } catch { e => .Some(e) }
+}
+
+// The refusal when `name` has this value instead of the pinned one. The entry is the last of the list.
+priv fn q3_changed(name: str, move value: Qwen3Value) -> Option<Qwen3Error> {
+    let o = q3_options(name)
+    q3_put(mut o,name,move value)
+    q3_options_error(o)
+}
+
+priv fn q3_check_error(c: Qwen3Config) -> Option<Qwen3Error> { try { c.check()?; Option.None } catch { e => .Some(e) } }
+priv fn q3_pinned_error(c: Qwen3Config) -> Option<Qwen3Error> { try { c.require_4b()?; Option.None } catch { e => .Some(e) } }
+
+priv fn q3_tensors_error(c: Qwen3Config, given: [Qwen3Tensor]) -> Option<Qwen3Error> {
+    try { c.check_tensors(given)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn q3_reference_error(c: Qwen3Config, w: [Vec<f32>], ids: [u64]) -> Option<Qwen3Error> {
+    try { let _ = c.reference(w,ids)?; Option.None } catch { e => .Some(e) }
+}
+
+test "qwen3 options of the pinned config give the 4B descriptor, and an unknown, repeated or missing one is refused" {
+    let c = Qwen3Config.from_options(q3_options(""))?
+    assert c == Qwen3Config.qwen3_4b()
+    c.require_4b()?
+    // Entries that do not change inference are accepted, and the optional ones with their one supported value.
+    let full = q3_options("")
+    q3_put(mut full,"model_type",Qwen3Value.Text { v: "qwen3" })
+    q3_put(mut full,"rope_scaling",Qwen3Value.Null)
+    q3_put(mut full,"sliding_window",Qwen3Value.Null)
+    q3_put(mut full,"use_sliding_window",Qwen3Value.Flag { v: false })
+    q3_put(mut full,"use_cache",Qwen3Value.Flag { v: true })
+    assert Qwen3Config.from_options(full)? == c
+    // Mixture of experts, multimodal and mistyped options.
+    for name in ["num_experts","moe_intermediate_size","vision_config","num_key_value_head"] {
+        assert q3_changed(name,Qwen3Value.Int { v: 8 }) == Option.Some(Qwen3Error.UnknownOption { at: 17 })
+    }
+    let twice = q3_options("")
+    q3_put(mut twice,"head_dim",Qwen3Value.Int { v: 128 })
+    assert q3_options_error(twice) == Option.Some(Qwen3Error.DuplicateOption { at: 17 })
+    // Every required option, one at a time.
+    let names = qwen3_option_names()
+    for k in 0..QWEN3_REQUIRED { assert q3_options_error(q3_options(names[k])) == Option.Some(Qwen3Error.MissingOption { at: k }) }
+    assert (Qwen3Error.MissingOption { at: 6 }).message() == "required option head_dim is missing"
+}
+
+test "qwen3 refuses a wrong head ratio and the values of other variants" {
+    let c = Qwen3Config.qwen3_4b()
+    assert q3_check_error(c) == Option.None
+    assert q3_changed("num_key_value_heads",Qwen3Value.Int { v: 7 }) == Option.Some(Qwen3Error.HeadRatio { heads: 32, kv_heads: 7 })
+    for kv in [0u64,5,33,64] { assert q3_check_error(Qwen3Config { kv_heads: kv, ..c }) == Option.Some(Qwen3Error.HeadRatio { heads: 32, kv_heads: kv }) }
+    // Sixteen divides 32, so it is a dense model, but not the pinned one.
+    let other = Qwen3Config { kv_heads: 16, ..c }
+    assert q3_check_error(other) == Option.None
+    assert q3_pinned_error(other) == Option.Some(Qwen3Error.HeadRatio { heads: 32, kv_heads: 16 })
+    assert q3_pinned_error(Qwen3Config { head_dim: 80, ..c }) == Option.Some(Qwen3Error.NotPinned)
+    assert q3_pinned_error(Qwen3Config.tiny()) == Option.Some(Qwen3Error.HeadRatio { heads: 4, kv_heads: 2 })
+    for bad in [Qwen3Config { hidden: 0, ..c },Qwen3Config { layers: 129, ..c },Qwen3Config { head_dim: 127, ..c },Qwen3Config { head_dim: 0, ..c },
+            Qwen3Config { epsilon: 0.0, ..c },Qwen3Config { theta: -1.0, ..c },Qwen3Config { dtype: .I64, ..c }] {
+        assert q3_check_error(bad) == Option.Some(Qwen3Error.Shape)
+    }
+    assert q3_check_error(Qwen3Config { eos: 151936, ..c }) == Option.Some(Qwen3Error.SpecialToken { id: 151936 })
+    let refused = Option.Some(Qwen3Error.Unsupported { at: 16 })
+    assert q3_changed("architectures",Qwen3Value.Text { v: "Qwen3MoeForCausalLM" }) == refused
+    assert q3_changed("hidden_act",Qwen3Value.Text { v: "gelu" }) == refused
+    assert q3_changed("tie_word_embeddings",Qwen3Value.Flag { v: false }) == refused
+    assert q3_changed("attention_bias",Qwen3Value.Flag { v: true }) == refused
+    assert q3_changed("torch_dtype",Qwen3Value.Text { v: "float16" }) == refused
+    assert q3_changed("head_dim",Qwen3Value.Text { v: "128" }) == refused
+    let optional = Option.Some(Qwen3Error.Unsupported { at: 17 })
+    assert q3_changed("rope_scaling",Qwen3Value.Text { v: "yarn" }) == optional
+    assert q3_changed("sliding_window",Qwen3Value.Int { v: 4096 }) == optional
+    assert q3_changed("use_sliding_window",Qwen3Value.Flag { v: true }) == optional
+    assert q3_changed("model_type",Qwen3Value.Text { v: "qwen3_moe" }) == optional
+}
+
+test "qwen3 tensors have the 4B names, shapes and count, and a missing, extra or misshapen one is refused" {
+    let c = Qwen3Config.qwen3_4b()
+    let t = c.tensors()
+    // 36 blocks of 11, the embedding and the final norm. 388956160 + 36*100930816 + 2560 values.
+    assert t.len() == 398 && c.count() == 4022468096
+    assert t[0].name == "model.embed_tokens.weight" && t[0].shape[0] == 151936 && t[0].shape[1] == 2560
+    let names: [str] = ["input_layernorm","self_attn.q_proj","self_attn.k_proj","self_attn.v_proj","self_attn.o_proj","self_attn.q_norm","self_attn.k_norm",
+        "post_attention_layernorm","mlp.gate_proj","mlp.up_proj","mlp.down_proj"]
+    let first: [u64] = [2560,4096,1024,1024,2560,128,128,2560,9728,9728,2560]
+    let second: [u64] = [0,2560,2560,2560,4096,0,0,0,2560,2560,9728]
+    for k in 0..11 {
+        let x = 1+35*11+k
+        assert t[x].name == "model.layers.35.${names[k]}.weight" && t[x].shape[0] == first[k]
+        assert t[x].shape.len() == (if second[k] == 0 { 1u64 } else { 2u64 })
+        if second[k] != 0 { assert t[x].shape[1] == second[k] }
+    }
+    assert t[397].name == "model.norm.weight" && t[397].shape.len() == 1
+    assert q3_tensors_error(c,t) == Option.None
+    // Any order is accepted.
+    let back = Vec.new<Qwen3Tensor>()
+    for k in 0..t.len() { let s = t[t.len()-1-k]; back.push(Qwen3Tensor { name: s.name.clone(), shape: s.shape.clone(), dtype: s.dtype }) }
+    assert q3_tensors_error(c,back) == Option.None
+    // Each tensor of the tiny model is required.
+    let small = Qwen3Config.tiny()
+    for gone in 0..small.tensors().len() {
+        let some = Vec.new<Qwen3Tensor>()
+        let all = small.tensors()
+        for k in 0..all.len() { if k != gone { some.push(Qwen3Tensor { name: all[k].name.clone(), shape: all[k].shape.clone(), dtype: all[k].dtype }) } }
+        assert q3_tensors_error(small,some) == Option.Some(Qwen3Error.MissingTensor { at: gone })
+    }
+    let spare = small.tensors()
+    // A separate output matrix contradicts the tied embedding. Biases and experts are not part of the model.
+    for name in ["lm_head.weight","model.layers.0.self_attn.q_proj.bias","model.layers.0.mlp.experts.0.up_proj.weight","model.layers.2.input_layernorm.weight"] {
+        let extra = small.tensors()
+        extra.push(Qwen3Tensor { name: name.clone(), shape: spare[0].shape.clone(), dtype: .F32 })
+        assert q3_tensors_error(small,extra) == Option.Some(Qwen3Error.UnknownTensor { at: 24 })
+    }
+    let twice = small.tensors()
+    twice.push(Qwen3Tensor { name: spare[3].name.clone(), shape: spare[3].shape.clone(), dtype: .F32 })
+    assert q3_tensors_error(small,twice) == Option.Some(Qwen3Error.DuplicateTensor { at: 24 })
+    // A transposed query projection, as GPT-2 stores it, and another dtype.
+    let turned = small.tensors()
+    turned[2].shape[0] = 12
+    turned[2].shape[1] = 16
+    assert q3_tensors_error(small,turned) == Option.Some(Qwen3Error.TensorShape { at: 2 })
+    let typed = small.tensors()
+    typed[5].dtype = DType.BF16
+    assert q3_tensors_error(small,typed) == Option.Some(Qwen3Error.TensorType { at: 5 })
+}
+
+priv fn q3_values(x: [f32]) -> Vec<f32> { x.to_vec() }
+
+// One block, two tokens, worked out by hand in docs/qwen3.md. Epsilon is 1e-12 here, so that it is below the bound.
+priv fn q3_hand_config() -> Qwen3Config {
+    let tiny = Qwen3Config.tiny()
+    Qwen3Config { vocab: 3, hidden: 2, intermediate: 2, layers: 1, heads: 2, kv_heads: 1, head_dim: 2, context: 4, bos: 0, eos: 1, epsilon: 0.000000000001, ..tiny }
+}
+
+priv fn q3_hand_weights() -> Vec<Vec<f32>> {
+    let w = Vec.new<Vec<f32>>()
+    w.push(q3_values([1.0,1.0,1.0,-1.0,0.5,2.0]))
+    w.push(q3_values([1.0,1.0]))
+    // Query head 0 is the input, head 1 the input with its channels swapped.
+    w.push(q3_values([1.0,0.0,0.0,1.0,0.0,1.0,1.0,0.0]))
+    w.push(q3_values([1.0,0.0,0.0,1.0]))
+    w.push(q3_values([1.0,0.0,0.0,1.0]))
+    w.push(q3_values([0.0,1.0,0.0,0.0,0.0,0.0,0.0,2.0]))
+    w.push(q3_values([1.0,1.0]))
+    w.push(q3_values([1.0,1.0]))
+    w.push(q3_values([1.0,1.0]))
+    w.push(q3_values([1.0,0.0,0.0,1.0]))
+    w.push(q3_values([0.0,1.0,1.0,1.0]))
+    w.push(q3_values([1.0,1.0,0.0,1.0]))
+    w.push(q3_values([2.0,1.0]))
+    w
+}
+
+test "qwen3 reference gives the layer output and logits worked out by hand, and swapped gate and up matrices do not" {
+    let c = q3_hand_config()
+    let w = q3_hand_weights()
+    let ids: [u64] = [0,1]
+    let r = c.reference(w,ids)?
+    let layer: [f64] = [4.3977153205,4.7638923733,0.1162346534,-0.8119517747]
+    let last: [f64] = [1.9185309012,1.0391389691,0.4008162452,-1.3999416360]
+    let logits: [f64] = [2.9576698703,0.8793919321,3.0375433888,-0.9991253908,1.8007578812,-2.5994751494]
+    assert r.layers.len() == 1
+    assert q3_diff(r.layers[0],layer) <= Q3_HAND
+    assert q3_diff(r.last,last) <= Q3_HAND
+    assert q3_diff(r.logits,logits) <= Q3_HAND
+    let swapped = q3_hand_weights()
+    swapped[9] = q3_values([0.0,1.0,1.0,1.0])
+    swapped[10] = q3_values([1.0,0.0,0.0,1.0])
+    assert q3_diff(c.reference(swapped,ids)?.logits,logits) > Q3_MOVED
+}
+
+test "qwen3 norm divides by the root mean square plus epsilon, without a mean, and the rotation pairs half the head" {
+    // The mean square is epsilon, so the divisor is sqrt(2e-6). A constant row is not sent to zero. A zero row stays zero.
+    let small: [f64] = [0.001,0.001]
+    let gain: [f32] = [1.0,2.0]
+    let want: [f64] = [0.7071067811865476,1.4142135623730951]
+    assert q3_diff(qwen3_rms_norm(small,gain,0.000001),want) <= 0.000000000001
+    assert q3_diff(qwen3_rms_norm(small,gain,0.00001),want) > 0.1
+    let zero: [f64] = [0.0,0.0]
+    assert q3_diff(qwen3_rms_norm(zero,gain,0.000001),zero) == 0.0
+    // Two positions of one head of four. Channel 0 turns with channel 2 by 1 radian, channel 1 with channel 3 by 1/1000.
+    let ones: [f64] = [1.0,1.0,0.0,0.0,1.0,1.0,0.0,0.0]
+    let x = ones.to_vec()
+    qwen3_rotate(mut x,1,4,1000000.0)
+    let turned: [f64] = [1.0,1.0,0.0,0.0,0.5403023058681398,0.9999995000000417,0.8414709848078965,0.0009999998333333417]
+    assert q3_diff(x,turned) <= 0.000000000001
+}
+
+// A second formulation of the same model: one token at a time with stored keys and values, key and value heads repeated for
+// each query head, rotation as x*cos + rotate_half(x)*sin, softmax without a peak. `mode` breaks one convention: 1 rotates
+// adjacent pairs, 2 deals the key heads out in turn, 3 leaves out the query and key norms.
+priv fn q3_rows(w: [f32], x: [f64]) -> Vec<f64> {
+    let y = Vec.new<f64>()
+    for r in 0..w.len()/x.len() {
+        let s: f64 = 0.0
+        for j in 0..x.len() { s = s+w[r*x.len()+j].to_f64()*x[j] }
+        y.push(s)
+    }
+    y
+}
+
+priv fn q3_unit(x: [f64], gain: [f32], epsilon: f64) -> Vec<f64> {
+    let m = epsilon
+    for v in x { m = m+v*v/x.len().to_f64() }
+    let y = Vec.new<f64>()
+    for j in 0..x.len() { y.push(gain[j].to_f64()*x[j]/std.f64.sqrt(m)) }
+    y
+}
+
+priv fn q3_turn(x: [f64], position: u64, theta: f64, mode: u64) -> Vec<f64> {
+    let half = x.len()/2
+    let y = Vec.new<f64>()
+    for j in 0..x.len() {
+        let pair = if mode == 1 { j/2 } else { j%half }
+        let angle = position.to_f64()/std.f64.exp(std.f64.ln(theta)*pair.to_f64()/half.to_f64())
+        let other = if mode == 1 { if j%2 == 0 { -x[j+1] } else { x[j-1] } } else if j < half { -x[j+half] } else { x[j-half] }
+        y.push(x[j]*std.f64.cos(angle)+other*std.f64.sin(angle))
+    }
+    y
+}
+
+priv fn q3_steps(c: Qwen3Config, w: [Vec<f32>], ids: [u64], mode: u64) -> Vec<f64> {
+    let hd = c.head_dim
+    let logits = Vec.new<f64>()
+    let keys = Vec.new<Vec<f64>>()
+    let values = Vec.new<Vec<f64>>()
+    for _ in 0..c.layers*c.heads {
+        keys.push(Vec.new<f64>())
+        values.push(Vec.new<f64>())
+    }
+    for t in 0..ids.len() {
+        let x = Vec.new<f64>()
+        for j in 0..c.hidden { x.push(w[0][ids[t]*c.hidden+j].to_f64()) }
+        for l in 0..c.layers {
+            let b = 1+11*l
+            let n = q3_unit(x,w[b],c.epsilon)
+            let q = q3_rows(w[b+1],n)
+            let k = q3_rows(w[b+2],n)
+            let v = q3_rows(w[b+3],n)
+            let merged = Vec.new<f64>()
+            for h in 0..c.heads {
+                let g = if mode == 2 { h%c.kv_heads } else { h*c.kv_heads/c.heads }
+                let qh = q[h*hd..(h+1)*hd].to_vec()
+                let kh = k[g*hd..(g+1)*hd].to_vec()
+                if mode != 3 {
+                    qh = q3_unit(qh,w[b+5],c.epsilon)
+                    kh = q3_unit(kh,w[b+6],c.epsilon)
+                }
+                let qr = q3_turn(qh,t,c.theta,mode)
+                let kr = q3_turn(kh,t,c.theta,mode)
+                let s = l*c.heads+h
+                for e in 0..hd {
+                    keys[s].push(kr[e])
+                    values[s].push(v[g*hd+e])
+                }
+                let out = Vec.filled<f64>(hd,0.0)
+                let sum: f64 = 0.0
+                for j in 0..(t+1) {
+                    let score: f64 = 0.0
+                    for e in 0..hd { score = score+qr[e]*keys[s][j*hd+e] }
+                    let p = std.f64.exp(score/std.f64.sqrt(hd.to_f64()))
+                    sum = sum+p
+                    for e in 0..hd { out[e] = out[e]+p*values[s][j*hd+e] }
+                }
+                for e in 0..hd { merged.push(out[e]/sum) }
+            }
+            let att = q3_rows(w[b+4],merged)
+            for j in 0..x.len() { x[j] = x[j]+att[j] }
+            let m = q3_unit(x,w[b+7],c.epsilon)
+            let gate = q3_rows(w[b+8],m)
+            let up = q3_rows(w[b+9],m)
+            for j in 0..up.len() { up[j] = up[j]*gate[j]*(1.0/(1.0+std.f64.exp(-gate[j]))) }
+            let down = q3_rows(w[b+10],up)
+            for j in 0..x.len() { x[j] = x[j]+down[j] }
+        }
+        for v in q3_rows(w[0],q3_unit(x,w[w.len()-1],c.epsilon)) { logits.push(v) }
+    }
+    logits
+}
+
+test "qwen3 tiny fixture logits equal a second formulation with stored keys, and a changed convention does not" {
+    let c = Qwen3Config.tiny()
+    let w = qwen3_tiny_weights()
+    let ids = qwen3_tiny_ids()
+    let r = c.reference(w,ids)?
+    assert r.layers.len() == 2 && r.layers[0].len() == 7*12 && r.layers[1].len() == 7*12 && r.last.len() == 7*12 && r.logits.len() == 7*24
+    assert q3_diff(r.logits,q3_steps(c,w,ids,0)) <= Q3_SAME
+    for mode in 1..4 { assert q3_diff(r.logits,q3_steps(c,w,ids,mode)) > Q3_MOVED }
+    // Each block changes the stream, and the same token at positions 2 and 4 does not give the same logits.
+    assert q3_diff(r.layers[0],r.layers[1]) > Q3_MOVED
+    assert ids[2] == ids[4] && q3_diff(r.logits[2*24..3*24],r.logits[4*24..5*24]) > Q3_MOVED
+    // Causal: a shorter input and a changed last token leave the earlier positions as they were.
+    assert q3_diff(c.reference(w,ids[0..4])?.logits,r.logits[0..4*24]) == 0.0
+    let other = ids.clone()
+    other[6] = 20
+    let moved = c.reference(w,other)?
+    assert q3_diff(moved.logits[0..6*24],r.logits[0..6*24]) == 0.0
+    assert q3_diff(moved.logits[6*24..7*24],r.logits[6*24..7*24]) > Q3_MOVED
+}
+
+test "qwen3 tiny fixture is deterministic with an identity that changes with any input, and bad inputs are refused" {
+    let c = Qwen3Config.tiny()
+    let w = qwen3_tiny_weights()
+    let ids = qwen3_tiny_ids()
+    let id = c.identity(w,ids)?
+    assert id.len() == 32 && lo_same_bytes(id,c.identity(qwen3_tiny_weights(),qwen3_tiny_ids())?)
+    assert q3_diff(c.reference(w,ids)?.logits,c.reference(qwen3_tiny_weights(),ids)?.logits) == 0.0
+    // Generated values, from the formula: (5-63)/256 and (42-63)/256, and the first gain of block 0, 1+(3-4)/32.
+    assert w[0][0] == -0.2265625 && w[0][1] == -0.08203125 && w[1][0] == 0.96875
+    let changed = qwen3_tiny_weights()
+    changed[7][0] = changed[7][0]+0.03125
+    assert !lo_same_bytes(c.identity(changed,ids)?,id)
+    assert !lo_same_bytes(c.identity(w,ids[0..6])?,id)
+    assert !lo_same_bytes((Qwen3Config { theta: 10000.0, ..c }).identity(w,ids)?,id)
+    // The refusals of the reference, each against the control that runs.
+    assert q3_reference_error(c,w,ids) == Option.None
+    assert q3_reference_error(c,w[0..23],ids) == Option.Some(Qwen3Error.Count { expected: 24, actual: 23 })
+    let short = qwen3_tiny_weights()
+    let _ = short[2].pop() ?? 0.0
+    assert q3_reference_error(c,short,ids) == Option.Some(Qwen3Error.Length { at: 2, expected: 192, actual: 191 })
+    assert q3_reference_error(c,w,[]) == Option.Some(Qwen3Error.Context { len: 0, limit: 32 })
+    assert q3_reference_error(c,w,Vec.filled<u64>(33,1)) == Option.Some(Qwen3Error.Context { len: 33, limit: 32 })
+    let bad = ids.clone()
+    bad[3] = 24
+    assert q3_reference_error(c,w,bad) == Option.Some(Qwen3Error.Token { at: 3, id: 24 })
+    assert q3_reference_error(Qwen3Config { kv_heads: 3, ..c },w,ids) == Option.Some(Qwen3Error.HeadRatio { heads: 4, kv_heads: 3 })
+}

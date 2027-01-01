@@ -1,0 +1,430 @@
+namespace bloodtorch
+
+// The dense Qwen3-4B text architecture as data: configuration, tensor names and shapes, and a tiny generated model with a
+// float64 reference forward. See docs/qwen3.md. An importer and a runtime test against this, without downloaded weights.
+// The reference is slow and for checks only. Mixture-of-experts and multimodal variants are refused.
+
+// Tensors of one block, in the order of Qwen3Config.tensors.
+const QWEN3_BLOCK: u64 = 11
+// Bound of every size, so that no product of a shape wraps.
+const QWEN3_MAX_SIZE: u64 = 1048576
+
+// Option positions are those of the caller's list, except in MissingOption, which is a position of qwen3_option_names.
+// Tensor positions are those of the caller's list, except in MissingTensor, which is a position of Qwen3Config.tensors.
+@derive(Copy, Eq, Show)
+enum Qwen3Error {
+    // An option this architecture does not have, such as num_experts or vision_config.
+    UnknownOption { at: u64 },
+    DuplicateOption { at: u64 },
+    MissingOption { at: u64 },
+    // A known option with a value or type this architecture does not support.
+    Unsupported { at: u64 },
+    // Query heads are not a whole multiple of the key and value heads, or not the pinned ratio.
+    HeadRatio { heads: u64, kv_heads: u64 },
+    // A size that is zero, too large or, for the head, odd. Also an epsilon or theta that is not positive and finite, and
+    // a dtype other than BF16 and F32.
+    Shape,
+    // A special token that is not below the vocabulary.
+    SpecialToken { id: u64 },
+    // A valid dense configuration that is not Qwen3-4B.
+    NotPinned,
+    UnknownTensor { at: u64 },
+    DuplicateTensor { at: u64 },
+    MissingTensor { at: u64 },
+    TensorShape { at: u64 },
+    TensorType { at: u64 },
+    // The reference forward: the number of tensors, the elements of one, an empty or too long input, an id past the vocabulary.
+    Count { expected: u64, actual: u64 },
+    Length { at: u64, expected: u64, actual: u64 },
+    Context { len: u64, limit: u64 },
+    Token { at: u64, id: u64 }
+}
+
+fn Qwen3Error.message(e: Qwen3Error) -> str {
+    match e {
+        .UnknownOption { at } => "option ${at} is not part of the dense Qwen3 text architecture",
+        .DuplicateOption { at } => "option ${at} is given twice",
+        .MissingOption { at } => "required option ${qwen3_option_name(at)} is missing",
+        .Unsupported { at } => "option ${at} has an unsupported value",
+        .HeadRatio { heads, kv_heads } => "${heads} query heads do not fit ${kv_heads} key and value heads",
+        .Shape => "a size, epsilon, theta or dtype is not supported",
+        .SpecialToken { id } => "special token ${id} is not below the vocabulary",
+        .NotPinned => "a dense Qwen3 configuration, but not Qwen3-4B",
+        .UnknownTensor { at } => "tensor ${at} is not part of the architecture",
+        .DuplicateTensor { at } => "tensor ${at} is given twice",
+        .MissingTensor { at } => "required tensor ${at} is missing",
+        .TensorShape { at } => "tensor ${at} has the wrong shape",
+        .TensorType { at } => "tensor ${at} has the wrong dtype",
+        .Count { expected, actual } => "${actual} tensors, expected ${expected}",
+        .Length { at, expected, actual } => "tensor ${at} has ${actual} values, expected ${expected}",
+        .Context { len, limit } => "input of ${len} tokens must be 1..${limit}",
+        .Token { at, id } => "token ${id} at ${at} is not below the vocabulary",
+    }
+}
+
+// Fixed by the architecture and so not fields: tied embedding, no bias, SiLU gated MLP, no rotary scaling, no sliding window.
+// head_dim is its own value: heads*head_dim need not be hidden (4096 against 2560 in Qwen3-4B).
+@derive(Copy, Eq, Show)
+struct Qwen3Config {
+    vocab: u64, hidden: u64, intermediate: u64, layers: u64, heads: u64, kv_heads: u64, head_dim: u64, context: u64,
+    bos: u64, eos: u64, epsilon: f64, theta: f64, dtype: DType
+}
+
+// Qwen/Qwen3-4B, config.json at revision 1cfa9a7208912126459214e8b04321603b3df60c.
+fn Qwen3Config.qwen3_4b() -> Qwen3Config {
+    Qwen3Config {
+        vocab: 151936, hidden: 2560, intermediate: 9728, layers: 36, heads: 32, kv_heads: 8, head_dim: 128, context: 40960,
+        bos: 151643, eos: 151645, epsilon: 0.000001, theta: 1000000.0, dtype: .BF16
+    }
+}
+
+priv fn qwen3_size(n: u64) -> bool { n > 0 && n <= QWEN3_MAX_SIZE }
+
+// Whether the values describe a dense Qwen3 text model of any size.
+fn Qwen3Config.check(c: Qwen3Config) fails { Qwen3Error } {
+    if c.kv_heads == 0 || c.heads == 0 || c.heads%c.kv_heads != 0 { fail Qwen3Error.HeadRatio { heads: c.heads, kv_heads: c.kv_heads } }
+    if !qwen3_size(c.vocab) || !qwen3_size(c.hidden) || !qwen3_size(c.intermediate) || !qwen3_size(c.context) { fail Qwen3Error.Shape }
+    if c.layers == 0 || c.layers > 128 || c.heads > 1024 || c.head_dim == 0 || c.head_dim > 1024 || c.head_dim%2 != 0 { fail Qwen3Error.Shape }
+    if !std.f64.is_finite(c.epsilon) || c.epsilon <= 0.0 || !std.f64.is_finite(c.theta) || c.theta <= 0.0 { fail Qwen3Error.Shape }
+    if c.dtype != .BF16 && c.dtype != .F32 { fail Qwen3Error.Shape }
+    if c.bos >= c.vocab { fail Qwen3Error.SpecialToken { id: c.bos } }
+    if c.eos >= c.vocab { fail Qwen3Error.SpecialToken { id: c.eos } }
+}
+
+// Refuses everything but the pinned model, the head geometry first.
+fn Qwen3Config.require_4b(c: Qwen3Config) fails { Qwen3Error } {
+    c.check()?
+    let want = Qwen3Config.qwen3_4b()
+    if c.heads != want.heads || c.kv_heads != want.kv_heads { fail Qwen3Error.HeadRatio { heads: c.heads, kv_heads: c.kv_heads } }
+    if c != want { fail Qwen3Error.NotPinned }
+}
+
+// One entry of config.json, decoded by the importer. `architectures` is passed as the text of its only element.
+enum Qwen3Value { Int { v: u64 }, Real { v: f64 }, Flag { v: bool }, Text { v: str }, Null }
+struct Qwen3Option { name: str, value: Qwen3Value }
+
+// The first QWEN3_REQUIRED names must be present. The next four may be absent and have one supported value.
+// The last five do not change inference and are accepted unread.
+const QWEN3_REQUIRED: u64 = 17
+fn qwen3_option_names() -> Vec<str> {
+    let out = Vec.new<str>()
+    let names: [str] = ["vocab_size","hidden_size","intermediate_size","num_hidden_layers","num_attention_heads","num_key_value_heads",
+        "head_dim","max_position_embeddings","bos_token_id","eos_token_id","rms_norm_eps","rope_theta",
+        "architectures","hidden_act","tie_word_embeddings","attention_bias","torch_dtype",
+        "model_type","rope_scaling","sliding_window","use_sliding_window",
+        "attention_dropout","initializer_range","max_window_layers","transformers_version","use_cache"]
+    for n in names { out.push(n.clone()) }
+    out
+}
+
+priv fn qwen3_option_name(at: u64) -> str {
+    let names = qwen3_option_names()
+    if at < names.len() { names[at].clone() } else { "unknown" }
+}
+
+priv fn qwen3_int(options: [Qwen3Option], at: u64) -> u64 fails { Qwen3Error } {
+    if options[at].value is .Int { v } { return v }
+    fail Qwen3Error.Unsupported { at }
+}
+
+// JSON writes 1000000 as an integer and 1e-06 as a real. Both are numbers.
+priv fn qwen3_real(options: [Qwen3Option], at: u64) -> f64 fails { Qwen3Error } {
+    if options[at].value is .Real { v } { return v }
+    if options[at].value is .Int { v } { return v.to_f64() }
+    fail Qwen3Error.Unsupported { at }
+}
+
+priv fn qwen3_is_text(options: [Qwen3Option], at: u64, want: str) -> bool {
+    if options[at].value is .Text { v } { return v == want }
+    false
+}
+
+priv fn qwen3_is_flag(options: [Qwen3Option], at: u64, want: bool) -> bool {
+    if options[at].value is .Flag { v } { return v == want }
+    false
+}
+
+// The configuration of the options of a config.json. Unknown and repeated names are refused before any value is read.
+// The result is a valid dense model of any size: call require_4b for the pinned one.
+fn Qwen3Config.from_options(options: [Qwen3Option]) -> Qwen3Config fails { Qwen3Error } {
+    let names = qwen3_option_names()
+    let none = options.len()
+    let at = Vec.filled<u64>(names.len(),none)
+    for i in 0..options.len() {
+        let k = names.len()
+        for n in 0..names.len() { if names[n] == options[i].name { k = n } }
+        if k == names.len() { fail Qwen3Error.UnknownOption { at: i } }
+        if at[k] != none { fail Qwen3Error.DuplicateOption { at: i } }
+        at[k] = i
+    }
+    for k in 0..QWEN3_REQUIRED { if at[k] == none { fail Qwen3Error.MissingOption { at: k } } }
+    if !qwen3_is_text(options,at[12],"Qwen3ForCausalLM") { fail Qwen3Error.Unsupported { at: at[12] } }
+    if !qwen3_is_text(options,at[13],"silu") { fail Qwen3Error.Unsupported { at: at[13] } }
+    if !qwen3_is_flag(options,at[14],true) { fail Qwen3Error.Unsupported { at: at[14] } }
+    if !qwen3_is_flag(options,at[15],false) { fail Qwen3Error.Unsupported { at: at[15] } }
+    let half = qwen3_is_text(options,at[16],"bfloat16")
+    if !half && !qwen3_is_text(options,at[16],"float32") { fail Qwen3Error.Unsupported { at: at[16] } }
+    if at[17] != none && !qwen3_is_text(options,at[17],"qwen3") { fail Qwen3Error.Unsupported { at: at[17] } }
+    for k in 18..20 {
+        if at[k] != none { if !(options[at[k]].value is .Null) { fail Qwen3Error.Unsupported { at: at[k] } } }
+    }
+    if at[20] != none && !qwen3_is_flag(options,at[20],false) { fail Qwen3Error.Unsupported { at: at[20] } }
+    let c = Qwen3Config {
+        vocab: qwen3_int(options,at[0])?, hidden: qwen3_int(options,at[1])?, intermediate: qwen3_int(options,at[2])?,
+        layers: qwen3_int(options,at[3])?, heads: qwen3_int(options,at[4])?, kv_heads: qwen3_int(options,at[5])?,
+        head_dim: qwen3_int(options,at[6])?, context: qwen3_int(options,at[7])?, bos: qwen3_int(options,at[8])?,
+        eos: qwen3_int(options,at[9])?, epsilon: qwen3_real(options,at[10])?, theta: qwen3_real(options,at[11])?,
+        dtype: if half { DType.BF16 } else { DType.F32 }
+    }
+    c.check()?
+    c
+}
+
+// Name, shape and dtype of a stored tensor. Matrices are [outputs, inputs], row-major, as safetensors stores them.
+struct Qwen3Tensor { name: str, shape: Vec<u64>, dtype: DType }
+
+priv fn qwen3_vector(mut out: Vec<Qwen3Tensor>, c: Qwen3Config, name: str, n: u64) {
+    let shape = Vec.new<u64>()
+    shape.push(n)
+    out.push(Qwen3Tensor { name: name.clone(), shape, dtype: c.dtype })
+}
+
+priv fn qwen3_matrix(mut out: Vec<Qwen3Tensor>, c: Qwen3Config, name: str, outputs: u64, inputs: u64) {
+    let shape = Vec.new<u64>()
+    shape.push(outputs)
+    shape.push(inputs)
+    out.push(Qwen3Tensor { name: name.clone(), shape, dtype: c.dtype })
+}
+
+// Every required tensor: the embedding, QWEN3_BLOCK per block, the final norm. The embedding is the output matrix too, so
+// lm_head.weight is not in the list and is refused. Call check first: a wrong configuration gives a wrong list.
+fn Qwen3Config.tensors(c: Qwen3Config) -> Vec<Qwen3Tensor> {
+    let out = Vec.new<Qwen3Tensor>()
+    let q = c.heads*c.head_dim
+    let kv = c.kv_heads*c.head_dim
+    qwen3_matrix(mut out,c,"model.embed_tokens.weight",c.vocab,c.hidden)
+    for i in 0..c.layers {
+        let p = "model.layers.${i}"
+        qwen3_vector(mut out,c,"${p}.input_layernorm.weight",c.hidden)
+        qwen3_matrix(mut out,c,"${p}.self_attn.q_proj.weight",q,c.hidden)
+        qwen3_matrix(mut out,c,"${p}.self_attn.k_proj.weight",kv,c.hidden)
+        qwen3_matrix(mut out,c,"${p}.self_attn.v_proj.weight",kv,c.hidden)
+        qwen3_matrix(mut out,c,"${p}.self_attn.o_proj.weight",c.hidden,q)
+        qwen3_vector(mut out,c,"${p}.self_attn.q_norm.weight",c.head_dim)
+        qwen3_vector(mut out,c,"${p}.self_attn.k_norm.weight",c.head_dim)
+        qwen3_vector(mut out,c,"${p}.post_attention_layernorm.weight",c.hidden)
+        qwen3_matrix(mut out,c,"${p}.mlp.gate_proj.weight",c.intermediate,c.hidden)
+        qwen3_matrix(mut out,c,"${p}.mlp.up_proj.weight",c.intermediate,c.hidden)
+        qwen3_matrix(mut out,c,"${p}.mlp.down_proj.weight",c.hidden,c.intermediate)
+    }
+    qwen3_vector(mut out,c,"model.norm.weight",c.hidden)
+    out
+}
+
+fn Qwen3Tensor.len(t: Qwen3Tensor) -> u64 {
+    let n: u64 = 1
+    for d in t.shape { n = n*d }
+    n
+}
+
+// Stored values. The tied embedding counts once.
+fn Qwen3Config.count(c: Qwen3Config) -> u64 {
+    let n: u64 = 0
+    for t in c.tensors() { n = n+t.len() }
+    n
+}
+
+// Checks the tensor headers of a file, in any order, against the configuration.
+fn Qwen3Config.check_tensors(c: Qwen3Config, given: [Qwen3Tensor]) fails { Qwen3Error } {
+    c.check()?
+    let want = c.tensors()
+    let seen = Vec.filled<bool>(want.len(),false)
+    for i in 0..given.len() {
+        let k = want.len()
+        for j in 0..want.len() { if want[j].name == given[i].name { k = j } }
+        if k == want.len() { fail Qwen3Error.UnknownTensor { at: i } }
+        if seen[k] { fail Qwen3Error.DuplicateTensor { at: i } }
+        seen[k] = true
+        if given[i].shape.len() != want[k].shape.len() { fail Qwen3Error.TensorShape { at: i } }
+        for d in 0..want[k].shape.len() { if given[i].shape[d] != want[k].shape[d] { fail Qwen3Error.TensorShape { at: i } } }
+        if given[i].dtype != c.dtype { fail Qwen3Error.TensorType { at: i } }
+    }
+    for k in 0..want.len() { if !seen[k] { fail Qwen3Error.MissingTensor { at: k } } }
+}
+
+// y = x/sqrt(mean(x^2)+epsilon)*gain over each row of gain.len() values. No mean is subtracted and there is no bias.
+priv fn qwen3_rms_norm(x: [f64], gain: [f32], epsilon: f64) -> Vec<f64> {
+    let n = gain.len()
+    let y = Vec.filled<f64>(x.len(),0.0)
+    for r in 0..x.len()/n {
+        let sq: f64 = 0.0
+        for j in 0..n { sq = sq+x[r*n+j]*x[r*n+j] }
+        let inv = 1.0/std.f64.sqrt(sq/n.to_f64()+epsilon)
+        for j in 0..n { y[r*n+j] = x[r*n+j]*inv*gain[j].to_f64() }
+    }
+    y
+}
+
+// Each row of x through the [outputs, inputs] matrix w.
+priv fn qwen3_project(x: [f64], w: [f32], inputs: u64) -> Vec<f64> {
+    let outputs = w.len()/inputs
+    let rows = x.len()/inputs
+    let y = Vec.filled<f64>(rows*outputs,0.0)
+    for r in 0..rows { for j in 0..outputs {
+        let s: f64 = 0.0
+        for k in 0..inputs { s = s+x[r*inputs+k]*w[j*inputs+k].to_f64() }
+        y[r*outputs+j] = s
+    } }
+    y
+}
+
+// Rotary positions of x [time, heads, head_dim]: channel j pairs with channel j+head_dim/2, at the angle
+// position/theta^(2j/head_dim). GradTape.rotary differs: it pairs adjacent channels and its theta is 10000.
+priv fn qwen3_rotate(mut x: [f64], heads: u64, head_dim: u64, theta: f64) {
+    let half = head_dim/2
+    for t in 0..x.len()/(heads*head_dim) { for j in 0..half {
+        let angle = t.to_f64()*std.f64.exp(-std.f64.ln(theta)*j.to_f64()/half.to_f64())
+        let cs = std.f64.cos(angle)
+        let sn = std.f64.sin(angle)
+        for h in 0..heads {
+            let i = (t*heads+h)*head_dim+j
+            let a = x[i]
+            let b = x[i+half]
+            x[i] = a*cs-b*sn
+            x[i+half] = a*sn+b*cs
+        }
+    } }
+}
+
+// Causal attention. Key and value head g serves the heads/kv_heads consecutive query heads from g*heads/kv_heads.
+priv fn qwen3_attend(c: Qwen3Config, q: [f64], k: [f64], v: [f64], time: u64) -> Vec<f64> {
+    let hd = c.head_dim
+    let y = Vec.filled<f64>(time*c.heads*hd,0.0)
+    let p = Vec.filled<f64>(time,0.0)
+    let scale = 1.0/std.f64.sqrt(hd.to_f64())
+    for h in 0..c.heads {
+        let g = h/(c.heads/c.kv_heads)
+        for i in 0..time {
+            let peak: f64 = -1.0e300
+            for j in 0..(i+1) {
+                let s: f64 = 0.0
+                for e in 0..hd { s = s+q[(i*c.heads+h)*hd+e]*k[(j*c.kv_heads+g)*hd+e] }
+                p[j] = s*scale
+                if p[j] > peak { peak = p[j] }
+            }
+            let sum: f64 = 0.0
+            for j in 0..(i+1) {
+                p[j] = std.f64.exp(p[j]-peak)
+                sum = sum+p[j]
+            }
+            for j in 0..(i+1) { for e in 0..hd {
+                let at = (i*c.heads+h)*hd+e
+                y[at] = y[at]+p[j]/sum*v[(j*c.kv_heads+g)*hd+e]
+            } }
+        }
+    }
+    y
+}
+
+// SiLU, z*sigmoid(z).
+priv fn qwen3_silu(z: f64) -> f64 { z/(1.0+std.f64.exp(-z)) }
+
+// What a runtime compares with: the residual stream [time, hidden] after each block, the output of the final norm
+// [time, hidden] and the logits [time, vocab] of every position.
+struct Qwen3Trace { layers: Vec<Vec<f64>>, last: Vec<f64>, logits: Vec<f64> }
+
+// The float64 forward of one sequence. `weights` holds the values of c.tensors(), in that order. Everything is checked before
+// the first product.
+fn Qwen3Config.reference(c: Qwen3Config, weights: [Vec<f32>], ids: [u64]) -> Qwen3Trace fails { Qwen3Error } {
+    c.check()?
+    let want = c.tensors()
+    if weights.len() != want.len() { fail Qwen3Error.Count { expected: want.len(), actual: weights.len() } }
+    for i in 0..want.len() {
+        if weights[i].len() != want[i].len() { fail Qwen3Error.Length { at: i, expected: want[i].len(), actual: weights[i].len() } }
+    }
+    let time = ids.len()
+    if time == 0 || time > c.context { fail Qwen3Error.Context { len: time, limit: c.context } }
+    for i in 0..time { if ids[i] >= c.vocab { fail Qwen3Error.Token { at: i, id: ids[i] } } }
+    let w = c.hidden
+    let x = Vec.filled<f64>(time*w,0.0)
+    for t in 0..time { for j in 0..w { x[t*w+j] = weights[0][ids[t]*w+j].to_f64() } }
+    let layers = Vec.new<Vec<f64>>()
+    for l in 0..c.layers {
+        let b = 1+l*QWEN3_BLOCK
+        let n1 = qwen3_rms_norm(x,weights[b],c.epsilon)
+        // The query and key norms run over each head, before the rotation. The values have neither.
+        let q = qwen3_rms_norm(qwen3_project(n1,weights[b+1],w),weights[b+5],c.epsilon)
+        let k = qwen3_rms_norm(qwen3_project(n1,weights[b+2],w),weights[b+6],c.epsilon)
+        let v = qwen3_project(n1,weights[b+3],w)
+        qwen3_rotate(mut q,c.heads,c.head_dim,c.theta)
+        qwen3_rotate(mut k,c.kv_heads,c.head_dim,c.theta)
+        let att = qwen3_project(qwen3_attend(c,q,k,v,time),weights[b+4],c.heads*c.head_dim)
+        for i in 0..x.len() { x[i] = x[i]+att[i] }
+        let n2 = qwen3_rms_norm(x,weights[b+7],c.epsilon)
+        let gate = qwen3_project(n2,weights[b+8],w)
+        let up = qwen3_project(n2,weights[b+9],w)
+        for i in 0..up.len() { up[i] = qwen3_silu(gate[i])*up[i] }
+        let down = qwen3_project(up,weights[b+10],c.intermediate)
+        for i in 0..x.len() { x[i] = x[i]+down[i] }
+        layers.push(x.clone())
+    }
+    let last = qwen3_rms_norm(x,weights[want.len()-1],c.epsilon)
+    let logits = qwen3_project(last,weights[0],w)
+    Qwen3Trace { layers, last, logits }
+}
+
+// The tiny fixture, version 1. Its sizes keep what is easy to get wrong in Qwen3-4B: heads*head_dim is not hidden, two query heads
+// share a key head, two key heads, a head wide enough to tell half-split from adjacent rotary pairs, and two blocks.
+fn Qwen3Config.tiny() -> Qwen3Config {
+    Qwen3Config {
+        vocab: 24, hidden: 12, intermediate: 20, layers: 2, heads: 4, kv_heads: 2, head_dim: 4, context: 32,
+        bos: 1, eos: 2, epsilon: 0.000001, theta: 1000000.0, dtype: .F32
+    }
+}
+
+// Integers over a power of two, so every value is exact in FP32 and the same on every machine. Matrices are in -63/256..63/256,
+// norm gains in 28/32..36/32. `salt` is the position of the tensor.
+fn qwen3_tiny_weights() -> Vec<Vec<f32>> {
+    let out = Vec.new<Vec<f32>>()
+    let specs = Qwen3Config.tiny().tensors()
+    for salt in 0..specs.len() {
+        let v = zeros(specs[salt].len())
+        for i in 0..v.len() {
+            v[i] = if specs[salt].shape.len() == 1 { 1.0+(((i*5+salt*3)%9).to_f32()-4.0)/32.0 } else { (((i*37+(i/7)*13+salt*101+5)%127).to_f32()-63.0)/256.0 }
+        }
+        out.push(v)
+    }
+    out
+}
+
+// Begins with the BOS token and repeats one token, so that equal embeddings differ only by position.
+fn qwen3_tiny_ids() -> Vec<u64> {
+    let ids: [u64] = [1,5,9,17,9,23,3]
+    ids.to_vec()
+}
+
+// BLAKE3 of the configuration, the tensor names, shapes and FP32 bits, and the ids: what a recorded result names as its input.
+fn Qwen3Config.identity(c: Qwen3Config, weights: [Vec<f32>], ids: [u64]) -> Vec<u8> fails { Qwen3Error } {
+    c.check()?
+    let specs = c.tensors()
+    if weights.len() != specs.len() { fail Qwen3Error.Count { expected: specs.len(), actual: weights.len() } }
+    let h = std.hash.Blake3.new()
+    let b = std.bytes.Bytes.new()
+    b.push_str("BTQ3")
+    let sizes: [u64] = [c.vocab,c.hidden,c.intermediate,c.layers,c.heads,c.kv_heads,c.head_dim,c.context,c.bos,c.eos,c.dtype.bytes()]
+    for n in sizes { b.push_u64_le(n) }
+    b.push_u32_le(c.epsilon.to_f32().to_bits())
+    b.push_u32_le(c.theta.to_f32().to_bits())
+    for i in 0..specs.len() {
+        b.push_u64_le(specs[i].name.len())
+        b.push_str(specs[i].name)
+        b.push_u64_le(specs[i].shape.len())
+        for d in specs[i].shape { b.push_u64_le(d) }
+        b.push_u64_le(weights[i].len())
+        for x in weights[i] { b.push_u32_le(x.to_bits()) }
+    }
+    b.push_u64_le(ids.len())
+    for id in ids { b.push_u64_le(id) }
+    h.update(b.view_of())
+    lora_digest(h)
+}
