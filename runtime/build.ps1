@@ -26,7 +26,7 @@ try {
     } else {
         'Package { name: "bloodtorch", entry: "bloodtorch.main" }' | Set-Content package.blood -Encoding ascii
     }
-    $workerModules = $trainingModules + @('adapter','checkpoint','cpu_decode','concordance','inspect','tokenizer','training','translation')
+    $workerModules = $trainingModules + @('adapter','btp2','checkpoint','cpu_decode','concordance','inspect','tokenizer','training','translation')
     if ($Gpu) { $workerModules += $cudaTensorModules }
     foreach ($name in $workerModules) {
         Copy-Item -LiteralPath "$root\$name.blood" -Destination . -Force
