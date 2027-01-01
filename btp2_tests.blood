@@ -152,6 +152,11 @@ test "a truncated header and a header that declares 6 GB are refused before anyt
             std.sys.Fs.write("t.btp2",part)?
             assert b2_refusal("t.btp2",B2_ID,1000000) == .Some(Btp2Error.Truncated { length: cut, needed: 56 })
         }
+        // A short file that starts as BTP1 is a version error, not a truncation: the magic is read first.
+        let one = Vec.new<u8>()
+        for i in 0..20 { one.push(if i == 3 { 0x31 } else { bytes[i] }) }
+        std.sys.Fs.write("u.btp2",one)?
+        assert b2_refusal("u.btp2",B2_ID,1000000) == .Some(Btp2Error.Version { found: 1 })
         // GPT-2 XL shape, positions 1024: the header alone. Loading would need 6.23 GB; the refusal comes from the length.
         let xl = Btp2Header { g: GPT { layers: 48, width: 1600, vocab: 50257, absolute_head: 64 }, positions: 1024, identity: B2_ID }
         let head = std.bytes.Bytes.new()

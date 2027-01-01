@@ -71,4 +71,4 @@ The script prints `B` from the measured `S`, `sigma` and `R` and fails when eith
 
 ## Limits
 
-CPU only, one thread. No CUDA ([#143](https://github.com/tribaxat/blood-torch/issues/143)). No rotary or Llama-style blocks, no tokenizer, no full fine-tune. The worker does not expose the model. A model file with more than 128 positions needs a new format version and a review: BTP1 is unchanged.
+CPU only, one thread. No CUDA ([#143](https://github.com/tribaxat/blood-torch/issues/143)). No rotary or Llama-style blocks, no tokenizer, no full fine-tune. The worker does not expose the model. A model file with more than 128 positions is [BTP2](btp2.md): `btp2_load` returns `flat` and the position table for `Gpt2Tape.with_positions`. BTP1 is unchanged.
