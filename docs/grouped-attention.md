@@ -29,7 +29,7 @@ A call covers the queries of positions `start..start+rows` and the keys and valu
 
 - Queries and keys are the projections after any per-head norm and before the turn. The function turns them itself, keys from position 0 and queries from `start`. Values are not turned.
 - The query of position `p` sees the keys of positions `0..=p`. The first query of a sequence returns its own value.
-- The rows of a window equal the same rows of the whole sequence bit for bit, and so does every shorter sequence.
+- The rows of a window equal the same rows of the whole sequence bit for bit, whether its keys and values end at its last query or the window is a shorter sequence from position 0. The tests check every window of an 11-position sequence at one shape, not every shape.
 - Gradients are those of the inputs before the turn. `dk` and `dv` add up every query head of a group, and only the queries of this window. For a sequence split into windows, `dq` is the windows' rows and `dk` and `dv` are the sum of the windows' gradients.
 
 ## Conventions
@@ -47,10 +47,10 @@ Each is a `GqaError` with a `message()`, raised before anything is computed. The
 | --- | --- |
 | `HeadRatio { heads, kv_heads }` | Either count is zero or `heads` is not a whole multiple of `kv_heads` |
 | `Shape` | `head_dim` zero, odd or above 1,024, more than 1,024 heads, a context of zero or above 1,048,576, a theta that is not finite or below 1 |
-
-Theta must be at least 1, which is stricter than the descriptor's `Qwen3Config.check`. Below 1 the inverse frequency `theta^(-2j / head_dim)` grows with `j`. At theta 1e-307 and head width 1,024 the last pair's angle overflows float64 from position 128, and a smaller theta overflows the exponential itself, so the turn returns NaN. From theta 1 every inverse frequency is at most 1, so every angle is below the context, at most 2^20.
 | `Positions { start, rows, limit }` | `rows` is zero, or `start + rows` is above `context`. A start near 2^64 does not wrap |
 | `Length { input, expected, actual }` | Queries (0), keys (1), values (2) or the output gradient (3) with another number of values, for example keys of the window only |
+
+Theta must be at least 1, which is stricter than the descriptor's `Qwen3Config.check`. Below 1 the inverse frequency `theta^(-2j / head_dim)` grows with `j`. At theta 1e-307 and head width 1,024 the last pair's angle overflows float64 from position 128, and a smaller theta overflows the exponential itself, so the turn returns NaN. From theta 1 every inverse frequency is at most 1, so every angle is below the context, at most 2^20.
 
 ## Check
 
@@ -71,11 +71,11 @@ The inputs are generated: value `i` of input `s` (0 queries, 1 keys, 2 values, 3
 | Comparison | Bound, set before the first run |
 | --- | --- |
 | FP32 forward against a dense float64 reference (repeated key heads, `rotate_half`, the whole masked score matrix) and against the attention of the [Qwen3 reference](qwen3.md), for 4 over 4, 2 and 1, 6 over 3 and 2, and 8 over 2 heads, `head_dim` 4 to 16, 1, 2, 5 and 12 positions | 1e-5 |
-| Offset windows from positions 1, 4 and 10 of 11 and a window in the middle, against the dense reference | 1e-5 |
-| The same rows of the whole sequence, and every shorter sequence | Equal bits |
+| All 66 windows `start..end` of an 11-position sequence at 6 over 2 heads, `head_dim` 8, each with the keys and values of positions `0..end` only (prefixes, suffixes, windows in the middle and the whole sequence), against the dense reference | 1e-5 |
+| The same 66 windows against the same rows of the whole sequence | Equal bits |
 | `dq`, `dk` and `dv` of a whole sequence and of an offset window against central differences (step 1e-6) of the dense reference | 1e-4 |
 | Shared `dk` and `dv` against the sum of the copies in an attention with one key head per query head, and against the sum over two windows | 1e-5 |
-| Adjacent rotary pairs, theta 10,000, key heads dealt out in turn, queries of a window turned from position 0, no causal mask, and the gradients of such references | A value must move by more than 1e-3 |
+| Adjacent rotary pairs, theta 10,000, key heads dealt out in turn, queries of a window turned from position 0 (every suffix window from positions 1 to 10), a suffix window against the whole sequence's first rows, no causal mask, and the gradients of such references | A value must move by more than 1e-3 |
 | Earlier outputs after a changed later key and value, gradients outside the causal cone | Equal bits, exact zeros |
 | Theta 1e-307 at head width 1,024: the turn at position 128 is not finite and the shape is refused. Theta 1 and 1e308 at head width 1,024: the turn at position 1,048,575 is finite and turns back, and the attention at positions 127 and 128 and its key gradient are finite | Refused; turned back within 1e-5 |
 
@@ -86,5 +86,6 @@ Both float64 references follow the conventions on this page and the descriptor, 
 | Commit | Command | Exit code | Recorded lines |
 | --- | --- | --- | --- |
 | 4f241fb | `pwsh -NoProfile -File build.ps1` | 0 | Only the example's output (`ok: built tensor_demo.main -> runs/tensor.exe` and the tensor demo lines). No `measure gqa` line |
+| 094c4e3 | `pwsh -NoProfile -File build.ps1` | 0 | `ok: built tensor_demo.main -> runs/tensor.exe`, `owner 9.0, alias 9.0, copy 5.0`, `oversized: TensorError.Oversized`, `dtype: TensorError.UnsupportedDType { dtype: DType.F16 }`, `device: TensorError.UnavailableDevice { device: TensorDevice.Cuda { index: 0 } }`. No `measure gqa` line |
 
-That run is from before the theta bound and its test. No focused run of `blood.exe test -k "grouped attention"` is recorded, so the fixture identity and the measured gaps are not known yet, and no failure is recorded either. Record the commit, the commands with their exit codes, the fixture identity and the `measure gqa` lines of the first passing focused run here.
+The run at 4f241fb is from before the theta bound and its test. The run at 094c4e3 includes the theta bound but is from before the window test covered every window and prefix. No focused run of `blood.exe test -k "grouped attention"` is recorded at either commit, so the fixture identity and the measured gaps are not known yet, and no test failure is recorded either. Record the commit, the commands with their exit codes, the fixture identity and the `measure gqa` lines of the first passing focused run here.

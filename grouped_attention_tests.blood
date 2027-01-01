@@ -237,35 +237,39 @@ test "grouped attention matches a dense float64 reference for each query groupin
     }
 }
 
-test "grouped attention on an offset window equals those rows of the whole sequence, and queries counted from zero do not" {
+test "grouped attention on every window and prefix equals those rows of the whole sequence, and queries counted from zero do not" {
     let s = ga_shape(6,2,8)
     let time: u64 = 11
     let wq = s.heads*s.head_dim
+    let wk = s.kv_heads*s.head_dim
     let x = ga_inputs(s,time,time)
     let full = s.forward(x.q,x.k,x.v,0,time)?
     let worst: f64 = 0.0
-    for start in [1u64,4,10] {
-        let rows = time-start
-        let w = GaInputs { q: x.q[start*wq..time*wq].to_vec(), k: x.k.clone(), v: x.v.clone() }
-        let f = s.forward(w.q,w.k,w.v,start,rows)?
-        assert ga_same(f.y,full.y[start*wq..time*wq])
-        let gap = ga_gap(f.y,ga_dense_of(s,w,start,rows,0))
-        worst = std.f64.max(worst,gap)
-        assert gap <= GA_FORWARD
-        // Queries turned from position 0 see the keys at the wrong distance.
-        assert ga_gap(f.y,ga_dense_of(s,w,start,rows,3)) > GA_MOVED
-        // The window does not equal the whole sequence's first rows either.
-        assert ga_far(f.y,full.y[0..rows*wq]) > GA_MOVED
+    let windows: u64 = 0
+    // Every window start..end of the sequence, with the keys and values of positions 0..end only: start 0 is a prefix, end
+    // `time` a suffix, the rest windows in the middle. 66 windows, the whole sequence among them.
+    for start in 0..time {
+        let last = time+1
+        for end in (start+1)..last {
+            let rows = end-start
+            let w = GaInputs { q: x.q[start*wq..end*wq].to_vec(), k: x.k[0..end*wk].to_vec(), v: x.v[0..end*wk].to_vec() }
+            let f = s.forward(w.q,w.k,w.v,start,rows)?
+            assert f.y.len() == rows*wq && f.probs.len() == rows*s.heads*end
+            assert ga_same(f.y,full.y[start*wq..end*wq])
+            let gap = ga_gap(f.y,ga_dense_of(s,w,start,rows,0))
+            worst = std.f64.max(worst,gap)
+            assert gap <= GA_FORWARD
+            windows = windows+1
+            if start > 0 && end == time {
+                // Queries turned from position 0 see the keys at the wrong distance.
+                assert ga_gap(f.y,ga_dense_of(s,w,start,rows,3)) > GA_MOVED
+                // The window does not equal the whole sequence's first rows either.
+                assert ga_far(f.y,full.y[0..rows*wq]) > GA_MOVED
+            }
+        }
     }
-    // A window in the middle, keys up to its last query only.
-    let mid = s.forward(x.q[3*wq..7*wq],x.k[0..7*s.kv_heads*s.head_dim],x.v[0..7*s.kv_heads*s.head_dim],3,4)?
-    assert ga_same(mid.y,full.y[3*wq..7*wq])
-    // Prefix invariance: a shorter sequence gives the first rows of the longer one bit for bit.
-    for n in [1u64,5,10] {
-        let kw = n*s.kv_heads*s.head_dim
-        assert ga_same(s.forward(x.q[0..n*wq],x.k[0..kw],x.v[0..kw],0,n)?.y,full.y[0..n*wq])
-    }
-    provide { std.sys.Host } { std.sys.Stdio.write_out("measure gqa window max_abs dense=$worst bound=$GA_FORWARD\n")? }
+    assert windows == time*(time+1)/2
+    provide { std.sys.Host } { std.sys.Stdio.write_out("measure gqa window max_abs dense=$worst windows=$windows bound=$GA_FORWARD\n")? }
 }
 
 test "grouped attention gradients match finite differences of the dense reference, and a wrong grouping or rotation does not" {
