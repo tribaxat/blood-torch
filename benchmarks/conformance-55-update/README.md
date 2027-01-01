@@ -44,7 +44,7 @@ Worst value over the six update comparisons of each quantity (one update in whol
 | Gradient | 1.9e-3 | 0.0703125 | 2.1e-4 | 0.0087890625 | 4.7e-7 (1e-3) |
 | First moment | 1.8e-3 | 0.140625 | 2.0e-4 | 0.017578125 | 6.7e-7 (1e-3) |
 | Second moment | 1.7e-3 | 0.28125 | 2.3e-4 | 0.03515625 | 1.1e-6 (2e-3) |
-| Weights after the step (largest absolute difference, in the unit of the largest weight) | 0.0040 | 0.0050 (0.004 + 1e-3) | 0.0027 (at the small scale) | 0.0043 (at the small scale) | 1.7e-5 (1e-3) |
+| Weights after the step (absolute difference of the largest element, not relative; the ratio to the largest weight is `relative_to_scale` in raw.txt) | 0.0040 | 0.0050 (0.004 + 1e-3) | 0.0027 (at the small scale) | 0.0043 (at the small scale) | 1.7e-5 (1e-3) |
 | **Update, element by element** | inside every limit of the six lines | floor 2.1e-5 plus rate times min(L dx, 2 K_n) | inside every limit of the six lines | same form | 2.1e-3 (1e-2) |
 | **Update from the device's own moments** (new line, mixed dtypes only) | 7.4e-6 | 1e-2 | 3.6e-6 | 1e-2 | not run |
 | Replay loss against the CPU | 9.2e-7 | 0.0125 | 5.5e-7 | 0.0015625 | 4.6e-8 (1e-4) |
