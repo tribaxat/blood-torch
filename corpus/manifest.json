@@ -3,7 +3,7 @@
   "source": "https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu",
   "revision": "87f09149ef4734204d70ed1d046ddc9ca3f2b8f9",
   "config": "sample-10BT",
-  "hash": "sha256 of the whole file, taken from the Hugging Face LFS object id; not yet recomputed from downloaded bytes",
+  "hash": "sha256 of the whole file, taken from the Hugging Face LFS object id. The two shards in use were recomputed from the downloaded bytes on 2027-01-01 and match; the other 12 were not downloaded",
   "shards": [
     {
       "path": "sample/10BT/000_00000.parquet",

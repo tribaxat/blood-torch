@@ -40,6 +40,29 @@ function Test-Record($record,$manifest) {
         if ($prev -and $prev.after -isnot [string] -and $s.before -isnot [string] -and $prev.after -ne $s.before) { $e+="step $($s.id) does not start where $($prev.id) ended" }
         $prev=$s
     }
+    $st=@{}; foreach ($s in $record.steps) { $st[$s.id]=$s }
+    $num={ param($v) $v -is [int64] -or $v -is [int] }
+    foreach ($s in $record.steps) {
+        $p=$s.provisional
+        if ($p) {
+            if ($s.before -isnot [string] -or $s.after -isnot [string]) { $e+="step $($s.id) has counts and a provisional pair" }
+            if ($p.after -gt $p.before) { $e+="step $($s.id) provisional adds documents" }
+            if ($p.before -ne $st.heldout_overlap.after) { $e+="step $($s.id) provisional does not start where heldout_overlap ended" }
+        }
+    }
+    if (& $num $st.heldout.after) {
+        $r=$record.counts_run
+        if (!$r) { $e+='counts are filled without counts_run' }
+        else {
+            if ($st.subset.before -ne $r.rows_in_shards) { $e+='subset before differs from the rows of the shards' }
+            if ($st.heldout.before - $st.heldout.after -ne $r.heldout_documents) { $e+='held-out documents differ from the carved count' }
+            if (!$r.python -or !$r.pyarrow -or !$r.helper -or !$r.command) { $e+='counts_run has no tool versions or command' }
+        }
+        $pl=@($record.isolation_check.planted)
+        if (!$pl.Count) { $e+='counts are filled without an isolation check' }
+        foreach ($x in $pl) { if ($x.found -ne $x.must) { $e+="planted $($x.name) was $($x.found), not $($x.must)" } }
+        if (!@($pl | Where-Object must -eq 'heldout_overlap').Count -or !@($pl | Where-Object must -eq 'kept').Count) { $e+='isolation check lacks a planted copy or a control' }
+    }
     $seen=@{}
     $sum=0L
     foreach ($s in $manifest.shards) {
@@ -134,6 +157,18 @@ $r=Copy-Deep $record; $r.parts[0].status='unclear'
 Assert-Fails (Test-Record $r $manifest) 'status unclear' 'an unclear part passed'
 $r=Copy-Deep $record; $r.corpus.choice_evidence.source=''
 Assert-Fails (Test-Record $r $manifest) 'no stated evidence' 'a choice without evidence passed'
+$r=Copy-Deep $record; $r.isolation_check.planted[0].found='kept'
+Assert-Fails (Test-Record $r $manifest) 'was kept, not heldout_overlap' 'a planted copy that survived passed'
+$r=Copy-Deep $record; $r.isolation_check.planted=@($r.isolation_check.planted | Where-Object must -ne 'kept')
+Assert-Fails (Test-Record $r $manifest) 'lacks a planted copy or a control' 'an isolation check without a control passed'
+$r=Copy-Deep $record; $r.counts_run.heldout_documents=1033
+Assert-Fails (Test-Record $r $manifest) 'held-out documents differ' 'a held-out count that does not match passed'
+$r=Copy-Deep $record; $r.counts_run.pyarrow=''
+Assert-Fails (Test-Record $r $manifest) 'no tool versions' 'counts without a tool version passed'
+$r=Copy-Deep $record; $r.steps[4].provisional.after=$r.steps[4].provisional.before+1
+Assert-Fails (Test-Record $r $manifest) 'provisional adds' 'a provisional step that adds documents passed'
+$r=Copy-Deep $record; $r.steps[4].provisional.before=1
+Assert-Fails (Test-Record $r $manifest) 'provisional does not start' 'a provisional count off the chain passed'
 'record counterexamples ok'
 
 # 3. A changed byte in a shard fails the hash check; the unchanged shard passes.
@@ -185,3 +220,4 @@ try {
     "decontamination ok: before $($train.Count), held-out overlap -$($ho.Count), benchmark -$($bd.Count), near-duplicate -$($nd.Count), after $($res.kept.Count)"
 } finally { Remove-Item -Recurse -Force $dir }
 'corpus record check passed'
+exit 0
