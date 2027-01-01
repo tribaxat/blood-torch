@@ -185,8 +185,6 @@ test "conformance a resumable checkpoint carries weights and moments between bac
         assert measure("m",back.opt.first,opt.first,zero).ok() && measure("v",back.opt.second,opt.second,zero).ok()
         // The next update from the reloaded state is the next update of the original.
         let next = conformance_case(1)?
-        let q = Vec.new<f32>()
-        for x in p { q.push(x) }
         let o = AdamW { first: back.opt.first.clone(), second: back.opt.second.clone(), step: back.opt.step }
         let a = reference_step(next,mut p,mut opt,next.mask,0.002,0.05)?
         let b = reference_step(next,mut back.p,mut o,next.mask,0.002,0.05)?
@@ -213,5 +211,32 @@ test "conformance the CPU reference refuses a mask value of 0.5 and an id outsid
         assert bad_mask && bad_id && no_target
         // Control: the same inputs with a valid mask succeed after the refusals.
         assert reference_gradient(c,p,c.mask)?.valid == 28
+    }
+}
+
+priv fn cft_update(c: Case, p0: [f32], rate: f32, decay: f32) -> Vec<f32> needs { std.tasks.Tasks } fails { std.Malformed } {
+    let p = Vec.new<f32>()
+    for x in p0 { p.push(x) }
+    let opt = AdamW.new(c.g.count())
+    let _ = reference_step(c,mut p,mut opt,c.mask,rate,decay)?
+    update_delta(p,p0)
+}
+
+test "conformance the update measure sees missing weight decay and a changed rate" {
+    provide { std.tasks.PoolTasks } {
+        let c = conformance_case(0)?
+        let p0 = c.g.init(17)
+        let full = cft_update(c,p0,0.002,0.05)?
+        let lim = Limits.pinned().update
+        assert measure("same",full,full,lim).ok()
+        assert !measure("no decay",full,cft_update(c,p0,0.002,0.0)?,lim).ok()
+        assert !measure("half rate",full,cft_update(c,p0,0.001,0.05)?,lim).ok()
+        // The weights bound alone cannot see it: that is why the update has its own measure.
+        let a = Vec.new<f32>()
+        let b = Vec.new<f32>()
+        for i in 0..p0.len() { a.push(p0[i]+full[i]) }
+        let nd = cft_update(c,p0,0.002,0.0)?
+        for i in 0..p0.len() { b.push(p0[i]+nd[i]) }
+        assert measure("weights",b,a,Limits.pinned().weights).ok()
     }
 }

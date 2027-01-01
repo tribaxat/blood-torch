@@ -61,6 +61,7 @@ fn compare_update(mut t: Tally, label: str, lim: bloodtorch.Limits, mut tr: bloo
     let hp = Vec.filled<f32>(c.g.count(),0.0)
     let hopt = bloodtorch.AdamW.new(c.g.count())
     tr.download(mut hp,mut hopt)?
+    let start = copy(p)
     let ref = bloodtorch.reference_step(c,mut p,mut opt,c.mask,rate,decay)?
     report(mut t,bloodtorch.measure_scalar("$label loss",dev.0,ref.loss,lim.loss))?
     report(mut t,bloodtorch.measure_scalar("$label norm",dev.1.to_f64(),ref.norm.to_f64(),lim.norm))?
@@ -73,12 +74,24 @@ fn compare_update(mut t: Tally, label: str, lim: bloodtorch.Limits, mut tr: bloo
     report(mut t,bloodtorch.measure("$label second moment",hopt.second,opt.second,lim.second))?
     report(mut t,bloodtorch.measure("$label first moment",hopt.first,opt.first,lim.gradient))?
     report(mut t,bloodtorch.measure("$label weights",hp,p,lim.weights))?
+    // The step itself: weights after minus weights before, against its own scale, so decay and the rate are seen.
+    let moved = bloodtorch.update_delta(hp,hp0)
+    report(mut t,bloodtorch.measure("$label update",moved,bloodtorch.update_delta(p,start),lim.update))?
     note(mut t,"$label step counters agree",before.step+1 == hopt.step && hopt.step == opt.step)?
     // Controls: the same device values against a reference with the wrong mask or the wrong step are refused.
     let wrong = bloodtorch.mask_rows(c.mask,c.context,[true,true,true,false])
     let other = bloodtorch.reference_gradient(c,hp0,wrong)?
     note(mut t,"$label control a reference without row 3 is refused",!bloodtorch.measure_scalar("control",dev.0,other.loss,lim.loss).ok())?
     note(mut t,"$label control the weights of the step before are refused",!bloodtorch.measure("control",hp,hp0,lim.weights).ok())?
+    // The same update on the CPU without weight decay, and with half the rate, must be refused.
+    let plain = bloodtorch.AdamW { first: copy(before.first), second: copy(before.second), step: before.step }
+    let nodecay = copy(hp0)
+    let _ = bloodtorch.reference_step(c,mut nodecay,mut plain,c.mask,rate,0.0)?
+    note(mut t,"$label control an update without weight decay is refused",!bloodtorch.measure("control",moved,bloodtorch.update_delta(nodecay,hp0),lim.update).ok())?
+    let slow = bloodtorch.AdamW { first: copy(before.first), second: copy(before.second), step: before.step }
+    let halved = copy(hp0)
+    let _ = bloodtorch.reference_step(c,mut halved,mut slow,c.mask,rate*0.5,decay)?
+    note(mut t,"$label control an update at half the rate is refused",!bloodtorch.measure("control",moved,bloodtorch.update_delta(halved,hp0),lim.update).ok())?
     (dev.0,ref,hp,hopt)
 }
 

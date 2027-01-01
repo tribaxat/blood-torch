@@ -12,9 +12,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
-$expectedTests = 11
-$expectedMeasures = 57
-$expectedCases = 38
+$expectedTests = 12
+$expectedMeasures = 63
+$expectedCases = 50
 . "$root/scripts/windows.ps1"
 $old = $env:Path,$env:LIB,$env:BLOOD_CC,$env:BLOOD_NO_VERDICT_CACHE
 try {

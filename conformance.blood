@@ -62,7 +62,7 @@ fn measure_scalar(name: str, got: f64, want: f64, tol: Tolerance) -> Measure {
 // Each is reported separately. See docs/conformance.md for the reasoning and the measured values.
 struct Limits {
     loss: Tolerance, norm: Tolerance, clip: Tolerance, gradient: Tolerance, second: Tolerance,
-    weights: Tolerance, logits: Tolerance, replay_loss: Tolerance, repeat: Tolerance
+    weights: Tolerance, update: Tolerance, logits: Tolerance, replay_loss: Tolerance, repeat: Tolerance
 }
 
 fn Limits.pinned() -> Limits {
@@ -73,6 +73,7 @@ fn Limits.pinned() -> Limits {
         gradient: Tolerance { abs: 0.0, rel: 0.001 },
         second: Tolerance { abs: 0.0, rel: 0.002 },
         weights: Tolerance { abs: 0.0, rel: 0.001 },
+        update: Tolerance { abs: 0.0, rel: 0.01 },
         logits: Tolerance { abs: 0.0, rel: 0.0001 },
         replay_loss: Tolerance { abs: 0.0, rel: 0.0001 },
         repeat: Tolerance { abs: 0.0, rel: 0.000001 }
@@ -171,6 +172,15 @@ fn reference_step(c: Case, mut p: [f32], mut opt: AdamW, mask: [f32], rate: f32,
     let r = reference_gradient(c,p,mask)?
     let _ = opt.apply(mut p,r.gradient,rate,0.95,decay,true)
     r
+}
+
+// What one update changed: after minus before. The weights bound is relative to the weights, which is
+// looser than the step itself (rate * decay * w is 1e-4 of a weight), so the update is compared as its own
+// quantity against its own scale. A device that skips decay or uses another rate is refused here.
+fn update_delta(after: [f32], before: [f32]) -> Vec<f32> {
+    let out = Vec.new<f32>()
+    for i in 0..after.len() { out.push(after[i]-before[i]) }
+    out
 }
 
 // The last position's logits of one row, for comparing inference.

@@ -36,19 +36,20 @@ The mask has 28 valid targets. `answer_mask_error(mask, lengths, context)` refus
 | Gradient norm before clipping, and the clip factor | `micro` result, and `min(1, 1/(norm + 1e-6))` | 1e-3 | 8.6e-8 |
 | Gradient | `(first moment after - 0.9 * first moment before) / (0.1 * clip)`, both moments downloaded | 1e-3 | 5e-7 |
 | First and second AdamW moments | `GpuTrainer.download` | 1e-3 and 2e-3 | 4.2e-7 and 8.2e-7 |
-| Weights after the update | `GpuTrainer.download` | 1e-3 | 1.7e-5 |
+| Weights after the update | `GpuTrainer.download` | 1e-3 | 1.0e-6 (1.7e-5 at the small scale) |
+| The update itself (weights after minus weights before) | `GpuTrainer.download` before and after, against the CPU delta | 1e-2 of the delta's own scale | 4.8e-4 (3.4e-5 on the second step, 2.1e-3 at the small scale) |
 | Reduction of the gradient | The same update sent as one chunk, as two chunks of two rows and as four chunks of one row, against one CPU reduction | as above | as above |
 | Repeated row and changed padding ids | Loss of row 0 alone, of row 1 alone, and with other ids in the padding | 1e-6 | 1.1e-7 and 0 |
 | Next step on the device | A second batch after the first update, with the CPU continuing from its own state | as above | as above |
 | Replay | A new trainer from the downloaded state takes the second step | 1e-4 (loss) | 9.8e-8 |
 
-The bounds are about 1e3 to 1e4 times the FP32 rounding error that the operations of one such step can add (a few units of 6e-8 per stage, summed over a few thousand terms), and they were written into `Limits.pinned()` before the first comparison on hardware. They are deliberately not tight. The measured values are about four orders of magnitude inside them, so a regression has room to show before a bound is hit, but a different kernel that is wrong by more than one part in a thousand is refused. Tighten them only with a measured record. Mixed precision has other bounds and lives in [precision](precision.md).
+The bounds are about 1e3 to 1e4 times the FP32 rounding error that the operations of one such step can add (a few units of 6e-8 per stage, summed over a few thousand terms), and they were written into `Limits.pinned()` before the first comparison on hardware. They are deliberately not tight. The measured values are about four orders of magnitude inside them, so a regression has room to show before a bound is hit, but a different kernel that is wrong by more than one part in a thousand is refused for every quantity except the weights, whose bound is relative to the weights themselves: one step moves a weight by about 2e-3 and weight decay by 1e-4 of it, inside that bound. The update is therefore compared as its own measure, against its own scale, and a CPU update without decay or at half the rate must be refused (CPU test and device control). At the 0.25 weight scale the margin of the update bound is only about 5 (4.3e-6 against 2.0e-5), so a larger model or scale needs its own record. Tighten them only with a measured record. Mixed precision has other bounds and lives in [precision](precision.md).
 
 Clipping is covered on both sides: the pinned weights give a gradient norm of 2.77 and a clip factor of 0.36, and the same weights scaled by 0.25 give 0.56 and no clipping. Both are compared.
 
 ## Controls
 
-Every comparison has a way to fail. The CPU tests check that a wrong vector, a length mismatch, a non-finite value and no data are refused, that another padding id changes nothing but another prompt id changes the gradient, that a repeated row weighs like the row alone and a row with another answer does not, that two chunks add up to the whole batch, and that an invalid mask is refused. On the device each update is also compared with a reference that leaves out row 3 and with the weights of the step before. Both comparisons must be refused.
+Every comparison has a way to fail. The CPU tests check that a wrong vector, a length mismatch, a non-finite value and no data are refused, that another padding id changes nothing but another prompt id changes the gradient, that a repeated row weighs like the row alone and a row with another answer does not, that two chunks add up to the whole batch, and that an invalid mask is refused. On the device each update is also compared with a reference that leaves out row 3, with the weights of the step before, with an update without weight decay and with an update at half the rate. All four comparisons must be refused.
 
 ## Transfers, views and cleanup
 
@@ -75,8 +76,8 @@ Recompute, mixed precision, the accumulation worker and the streamed trainers ha
 ## Check
 
 ```powershell
-pwsh -NoProfile -File verify/conformance.ps1          # the 11 CPU harness tests; each must run and pass
-pwsh -NoProfile -File verify/conformance.ps1 -Gpu     # also 57 measures and 38 cases on the local GPU, alone
+pwsh -NoProfile -File verify/conformance.ps1          # the 12 CPU harness tests; each must run and pass
+pwsh -NoProfile -File verify/conformance.ps1 -Gpu     # also 63 measures and 50 cases on the local GPU, alone
 ```
 
 The CPU tests are in [conformance_tests.blood](../conformance_tests.blood) and run in CI through `build.ps1`. The CUDA fixture is [verify/conformance-cuda.blood.txt](../verify/conformance-cuda.blood.txt). With `-Gpu` the script stages the library, builds the fixture, runs it and writes `raw.txt` and `results.json` (revision, a dirty flag, GPU, driver, compiler, program and harness hashes) into a new folder in `runs/`. Hold the `gpu` lock. The script prints every failed line and fails on a changed count of measures or cases. It measures no time.
@@ -84,6 +85,6 @@ The CPU tests are in [conformance_tests.blood](../conformance_tests.blood) and r
 ## Limits
 
 - The fixture is one tiny model on one device index. The bounds are not a proof for large models: the error of a reduction grows with its length. [Large workspace](large-workspace.md) and [accumulation](accumulation.md) report those.
-- Only FP32 is compared. The CUDA worker, its JSON protocol and the workers' `save` and `restore` are covered by [snapshots](snapshots.md) and the other checks in the [verification guide](../verify/AGENTS.md), not by this suite.
+- Only FP32 is compared: the dtype-specific limits here are FP32 limits, and mixed precision is in [precision](precision.md). The CUDA worker, its JSON protocol and the workers' `save` and `restore` are covered by [snapshots](snapshots.md) and the other checks in the [verification guide](../verify/AGENTS.md), not by this suite.
 - A candidate that is not CUDA needs a fixture like `conformance-cuda.blood.txt` for its own trainer. The harness and the reference are shared. The Vulkan backend has not been run against it.
 - The paired fixtures, the real image model and the run on a real device belong to [#122](https://github.com/tribaxat/blood-torch/issues/122). Nothing here reads pixels.
