@@ -74,6 +74,7 @@ No single local command matches CI. `build.ps1` covers its library step. Select 
 | Contract | Source |
 | --- | --- |
 | Model files BT01, BT02 and BT03, resumable files BTR1, BTR2 and BTR3 | [Snapshots](snapshots.md) and the [library guide](library.md#bt01-file-format) |
+| Frozen GPT-2 bases BTP1 and BTP2 | [Worker guide](../runtime/README.md#files-and-recovery) and the [BTP2 guide](btp2.md) |
 | Worker requests and replies | [Worker guide](../runtime/README.md#session-protocol) and [worker.blood](../runtime/worker.blood) |
 | Correctness thresholds against the CPU reference | [Baseline](baseline.md#what-must-match) |
 | Library API | [Library guide](library.md) |

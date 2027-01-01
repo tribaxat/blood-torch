@@ -1,0 +1,112 @@
+namespace btp2_check
+
+// Generates and loads BTP2 files (btp2.blood). Run by verify/btp2.ps1, which copies this file to app/main.blood next to the
+// library. Modes (the arguments after the mode are positional):
+//   gen <path> <layers> <width> <head> <merges> <positions> <identity>
+//       writes a file of normally distributed weights (sd 0.02, one generator, no model layout) in segments, so the
+//       weights never sit in memory; prints  gen,<values>,<bytes>,<checksum>,<seconds>
+//   load <path> <identity> <limit>
+//       loads by path and prints  load,<values>,<positions>,<checksum>,<seconds>,<peak_rss_before>,<peak_rss_after>,<parameter_bytes>,<chunk_bytes>
+//       a refusal prints  refused,<variant>,<peak_rss>  and exits 3
+//   old <path>   the BTP1 reader on the same file; prints  old,<refusal offset>  or  old,loaded
+// The checksum runs over the values in file order: h = (h*1000003 + bits) mod 2147483647. Gen and load must agree.
+
+const MOD: u64 = 2147483647
+const SEGMENT: u64 = 4194304
+
+fn fold(h: u64, values: [f32]) -> u64 {
+    let x = h
+    for v in values { x = (x*1000003+v.to_bits().to_u64())%MOD }
+    x
+}
+
+fn name(e: bloodtorch.Btp2Error) -> str {
+    match e {
+        .Format => "Format",
+        .Version { .. } => "Version",
+        .Truncated { .. } => "Truncated",
+        .Oversized { .. } => "Oversized",
+        .Size { .. } => "Size",
+        .Dtype { .. } => "Dtype",
+        .Shape => "Shape",
+        .Tokenizer { .. } => "Tokenizer",
+        .Merges => "Merges",
+        .Identity => "Identity",
+        .Value { .. } => "Value",
+        .Io => "Io",
+        .Unsupported => "Unsupported",
+    }
+}
+
+fn num(s: str) -> u64 { std.num.parse_u64(s) ?? 0 }
+
+fn merges(n: u64) -> Vec<bloodtorch.Merge> {
+    let m = Vec.new<bloodtorch.Merge>()
+    for i in 0..n { m.push(bloodtorch.Merge { left: i%256, right: i/256 }) }
+    m
+}
+
+// Appends every value of the header in segments and returns the checksum. The file is closed on every path.
+fn fill(move fd: std.os.Fd, h: bloodtorch.Btp2Header, seed: u64) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, bloodtorch.Btp2Error } {
+    defer std.sys.Fs.close(move fd)?
+    let rng = bloodtorch.Random { state: seed }
+    let total = h.values()
+    let seg = bloodtorch.zeros(SEGMENT)
+    let done: u64 = 0
+    let sum: u64 = 0
+    while done < total {
+        let take = std.num.min(total-done,SEGMENT)
+        bloodtorch.normal(mut seg,0,SEGMENT,0.02,mut rng)
+        bloodtorch.btp2_append(fd,seg[0..take])?
+        sum = fold(sum,seg[0..take])
+        done = done+take
+    }
+    if std.sys.Fs.size(fd)? != h.length() { fail bloodtorch.Btp2Error.Size { declared: std.sys.Fs.size(fd)?, expected: h.length() } }
+    sum
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 2 { fail std.Malformed { at: 0 } }
+        let mode = args[0]
+        let path = args[1]
+        if mode == "gen" {
+            let layers = num(args[2])
+            let width = num(args[3])
+            let head = num(args[4])
+            let n = num(args[5])
+            let positions = num(args[6])
+            let identity = num(args[7])
+            let h = bloodtorch.Btp2Header { g: bloodtorch.GPT { layers, width, vocab: 257+n, absolute_head: head }, positions, identity }
+            let started = std.perf.now_ns()
+            let made = try {
+                let fd = bloodtorch.btp2_create(path,h,merges(n))?
+                fill(move fd,h,7)?
+            } catch { std.sys.IoError { .. } => fail std.Malformed { at: 99 }, e => { std.sys.Stdio.write_out("refused,${name(e)},${std.perf.peak_rss_bytes() ?? 0}\n")?; return 3 } }
+            let seconds = (std.perf.now_ns()-started).to_f64()/1000000000.0
+            std.sys.Stdio.write_out("gen,${h.values()},${h.length()},$made,$seconds\n")?
+            return 0
+        }
+        if mode == "old" {
+            let bytes = std.sys.Fs.read(path)?
+            let at = try { let _ = bloodtorch.frozen_model(bytes,5)?; 0 } catch { std.Malformed { at } => at + 1 }
+            std.sys.Stdio.write_out(if at == 0 { "old,loaded\n" } else { "old,${at-1}\n" })?
+            return 0
+        }
+        let identity = num(args[2])
+        let limit = num(args[3])
+        let before = std.perf.peak_rss_bytes() ?? 0
+        let started = std.perf.now_ns()
+        let m = try { bloodtorch.btp2_load(path,identity,limit)? } catch {
+            std.sys.IoError { .. } => fail std.Malformed { at: 99 },
+            e => { std.sys.Stdio.write_out("refused,${name(e)},${std.perf.peak_rss_bytes() ?? 0}\n")?; return 3 }
+        }
+        let seconds = (std.perf.now_ns()-started).to_f64()/1000000000.0
+        let after = std.perf.peak_rss_bytes() ?? 0
+        let head = m.g.memory_offset()
+        let sum = fold(fold(0,m.flat[0..head]),m.wpe)
+        std.sys.Stdio.write_out("load,${m.g.count()-128*m.g.width+m.wpe.len()},${m.positions},$sum,$seconds,$before,$after,${4*m.flat.len()},${bloodtorch.BTP2_CHUNK}\n")?
+        0
+    }
+}
