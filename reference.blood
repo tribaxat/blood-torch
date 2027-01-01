@@ -142,12 +142,19 @@ priv fn ref_cases(s: TrainingState, context: u64) -> Vec<ReferenceCase> fails { 
     out
 }
 
+// The descriptor of the state that loading checkpoint(s,false) gives. That file
+// holds the average, if any, as its plain weights. The descriptor reads no weights.
+priv fn ref_predictor(s: TrainingState, context: u64) -> str {
+    let exported = TrainingState { g: s.g, p: Vec.new<f32>(), tok: s.tok.clone(), average: Vec.new<f32>(), opt: AdamW.new(0), rng: Random { state: 1 } }
+    predictor_descriptor(exported,[],context,Precision {},0)
+}
+
 // Everything before the cases. The model hash covers the weight-only file of checkpoint().
 priv fn ref_header(s: TrainingState, context: u64) -> str {
     let scoring = "{\"logits\":\"raw\",\"row\":\"next_token\",\"windows\":\"consecutive\",\"window_tokens\":$context,\"positions\":\"restart_at_zero\"}"
     let greedy = "{\"temperature\":0,\"tie\":\"lowest_id\",\"window\":\"newest\",\"window_tokens\":$context,\"max_tokens\":$REFERENCE_GREEDY,\"stop_id\":256}"
     let precision = "{\"dtype\":\"fp32\",\"storage\":\"fp32\",\"logits\":\"ieee754_binary32_bits\"}"
-    let predictor = predictor_descriptor(s,[],context,Precision {},0)
+    let predictor = ref_predictor(s,context)
     "{\"reference_version\":$REFERENCE_VERSION,\"context\":$context,\"model_blake3\":\"${reference_blake3(checkpoint(s,false))}\",\"tokenizer_blake3\":\"${ref_hex(s.tok.identity())}\",\"scoring\":$scoring,\"greedy\":$greedy,\"precision\":$precision,\"predictor\":$predictor,\"cases\":"
 }
 

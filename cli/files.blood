@@ -57,5 +57,5 @@ fn check_reference(model_path: str, fixture_path: str) needs { std.sys.Fs, std.s
             fail std.Malformed { at: 0 }
         }
     }
-    std.sys.Stdio.write_out("reference verified model_blake3=${bloodtorch.reference_blake3(model.view_of())} fixture_blake3=${bloodtorch.reference_blake3(data.view_of())} cases=${report.cases} rows=${report.rows} tolerance=0\nnegative controls refused=${report.controls} margin=${report.margin} token_order=${report.token_order} positions=${report.positions}\n")?
+    std.sys.Stdio.write_out("reference verified model_blake3=${bloodtorch.reference_blake3(model.view_of())} fixture_blake3=${bloodtorch.reference_blake3(data.view_of())} cases=${report.cases}\nnegative controls refused=${report.controls} margin=${report.margin} order_distance=${report.token_order} position_distance=${report.positions} rows=${report.rows} tolerance=0\n")?
 }

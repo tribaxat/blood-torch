@@ -54,7 +54,7 @@ below needs a new version.
 | `scoring` | Raw logits for the next token, before softmax. Windows are consecutive without overlap, and positions restart at 0 in each, as in the worker's `score` |
 | `greedy` | At most 16 tokens at temperature 0. The lowest ID wins a tie. Each step reads the newest `context` tokens from position 0, as in the worker's `generate`. ID 256 ends the text and is not stored |
 | `precision` | FP32 arithmetic and storage. Each logit is the unsigned integer value of its IEEE 754 binary32 bits |
-| `predictor` | The [predictor descriptor](../runtime/README.md#predictor-descriptor) of the loaded model |
+| `predictor` | The [predictor descriptor](../runtime/README.md#predictor-descriptor) of the model as loaded from the weight-only file |
 | `cases` | `name`, `text`, `ids`, `positions`, `logits`, `greedy` and `stop` (`length` or `eos`) |
 
 `ids` starts with the document marker. `positions[i]` is the position of `ids[i]`
@@ -83,7 +83,9 @@ cannot notice a header field that loading discards. Use the first for files.
 `reference_fixture(state, context)` captures the same texts for your own model.
 Its `model_blake3` is that of `checkpoint(state, false)`, so write the model file
 with that function. A worker snapshot of the same weights can have another header
-and is then refused. The capture refuses learned memory, adapters,
+and is then refused. For a state with averaged weights, the fixture and that file
+both describe the average, stored as plain weights, so `predictor` records
+`"average":false`. The capture refuses learned memory, adapters,
 translation readouts and imported GPT-2 models. See [reference.blood](../reference.blood).
 
 ## Negative controls
@@ -97,8 +99,9 @@ different neighbouring tokens (all but `empty`):
 - **Position mapping.** Swap the two positions and keep the tokens.
 
 Each must move at least one logit by more than 0.001, and by more than the
-tolerance in use. The printed `token_order` and `positions` are the smallest such
-distances over the cases. Adding one offset to all positions is not a control:
+tolerance in use. The printed `order_distance` (token order) and
+`position_distance` (position mapping) are the smallest such distances over the
+cases. Adding one offset to all positions is not a control:
 rotary attention depends on relative positions, so the logits stay the same up to
 rounding.
 
@@ -106,7 +109,8 @@ rounding.
 
 [reference_tests.blood](../reference_tests.blood) checks hand-written IDs, both
 context boundaries, bit equality with the [cached decoder](library.md#cached-cpu-decoding),
-a byte-identical repeat after a reload, both controls fed to the checker as
+a byte-identical repeat after a reload, a round trip of an averaged state through
+its exported file, both controls fed to the checker as
 fixtures, a refusal for each damaged field, and a refusal of model files whose
 header, weights or length changed. After the
 [session setup](stack.md#commands):
@@ -120,4 +124,18 @@ header, weights or length changed. After the
 
 When recording a run, keep the build revision, both BLAKE3 values, the commands,
 the tolerance and the full output of `reference-check`, including any failure.
-No run is recorded yet.
+
+One run is recorded, of commit `711bd7de0ec0ba2ef485693c568fb7bbe3b441e4` on the CPU:
+
+| Item | Result |
+| --- | --- |
+| `pwsh -NoProfile -File build.ps1` | Exit code 0 |
+| `model_blake3` from `reference` | `d5785f862a24b0e5b4f0323b11d629d34c9b836a3b236ce62927618298df0414` |
+| `fixture_blake3` from `reference` | `27ffd21499de8c7c567945b5f03e35cbcb3e08b49c2bd7206605066b34e7ffa3` |
+| `reference-check` in a second process, tolerance 0 | Verified, 5 cases, the same two BLAKE3 values |
+| The four focused test commands above | Passed |
+
+No failure was reported. The retained output of this run lacks the control
+distances, so none are given here. The check passes only if both exceed the
+margin of 0.001. That commit printed them as `token_order` and `positions`. It is
+older than the averaged-state round trip, which this run therefore does not cover.

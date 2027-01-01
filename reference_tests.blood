@@ -86,6 +86,35 @@ test "reference fixture repeats byte for byte from a reloaded model and passes i
     assert doc.field("model_blake3")?.as_str()? == reference_blake3(checkpoint(s,false))
 }
 
+test "reference fixture of an averaged state passes its check with the exported file" {
+    let s = reference_model()?
+    s.smooth(1.0)
+    s.p[0] = s.p[0]+1.0
+    s.smooth(0.5)
+    // The live weights, the average and the original model now differ.
+    let original = reference_model()?
+    assert s.inference()[0] != s.p[0] && s.inference()[0] != original.p[0]
+    let text = reference_fixture(s,128)?
+    let file = checkpoint(s,false)
+    assert !std.json.Cursor.new(text).field("predictor")?.field("components")?.bool_or("average",true)?
+    // The file holds the average as plain weights, and every route accepts the fixture.
+    assert rf_file_refusal(text,file,0.0) is .None
+    assert rf_refusal(text,s,0.0) is .None
+    let loaded = restore_training(file,1,false)?
+    assert loaded.average.is_empty() && loaded.p[0] == s.average[0]
+    assert reference_fixture(loaded,128)? == text
+    // The capture leaves the state resumable with its average.
+    assert !s.average.is_empty()
+    // Counterexamples: the descriptor of the unexported state, and the live weights.
+    let parts = text.split("\"average\":false")
+    assert parts.len() == 2
+    assert rf_file_refusal("${parts[0]}\"average\":true${parts[1]}",file,0.0) == .Some(ReferenceError.Header)
+    let live = s.clone()
+    live.average = Vec.new<f32>()
+    assert rf_refusal(text,live,0.0) == .Some(ReferenceError.Model)
+    assert rf_file_refusal(text,checkpoint(live,false),0.0) == .Some(ReferenceError.Model)
+}
+
 test "reference check rejects a changed token order and a changed position mapping independently" {
     let s = reference_model()?
     let cases = ref_cases(s,128)?
