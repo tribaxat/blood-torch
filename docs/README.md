@@ -21,6 +21,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Extending](extending.md) | Add your own layer, backward rule and device declaration, or see which operators a convolutional or policy model still needs (0.5.0) |
 | [Optimizers](optimizers.md) | Update named parameters, schedule the rate and save the state (0.5.0) |
 | [Worker guide](../runtime/README.md) | Control training through JSON lines |
+| [Worker notices](worker-notices.md) | List the licences, notices and DLLs a host must know before it ships a worker ([#150](https://github.com/tribaxat/blood-torch/issues/150)) |
 | [Configuration](configuration.md) | Choose a model shape or look up historical settings |
 | [Memory](memory.md) | Estimate or limit memory before training |
 | [Snapshots](snapshots.md) | Save, resume or change a model file format |
@@ -58,6 +59,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | Read | When you |
 | --- | --- |
 | [Ecosystem](ecosystem.md) | Decide which repository owns a piece of work |
+| [Corpus record](../corpus/README.md) | Read which public corpus the 1B-token run uses, its terms, held-out split and cleaning ([#137](https://github.com/tribaxat/blood-torch/issues/137)) |
 | [Contributing](../CONTRIBUTING.md) | Prepare a change |
 | [Test coverage](test-coverage.md) | Find a behavior, its regression checks and verification limits |
 | [Refactoring assessment](refactoring-assessment.md) | Decide which changes are worth making and what must pass first |

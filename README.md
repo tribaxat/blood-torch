@@ -48,6 +48,7 @@ A [Vulkan backend](docs/vulkan.md) is in progress. So far it has the matrix prod
 | I want to… | Start here |
 | --- | --- |
 | Train on my own text and resume later | [JSON-lines worker](runtime/README.md) · [Streaming](docs/stream.md) · [Snapshots](docs/snapshots.md) |
+| Ship a worker and know its licences and notices | [Worker notices](docs/worker-notices.md) |
 | Use BloodTorch in a Blood package | [Install with the Scheduler grant](docs/library.md#install-from-github) · [One update](examples/one-step/main.blood) |
 | Build a model from layers | [Classifier](docs/classifier.md) · [GPT](docs/composable-gpt.md) · [Custom layer](docs/extending.md) |
 | Choose a backend or model size | [Supported operations](docs/compatibility.md) · [CUDA tensors](docs/cuda-tensors.md) · [Model shapes](docs/configuration.md#model-shapes) |
@@ -506,4 +507,4 @@ The [protocol](docs/pytorch-comparison.md#version-3) specifies the inputs, toler
 
 Blood is pre-alpha. Use the pinned compiler and check the [supported combinations](docs/compatibility.md) before starting a long run. For a bug report, include your command, hardware, expected result and actual output in a [GitHub issue](https://github.com/tribaxat/blood-torch/issues). See [Contributing](CONTRIBUTING.md) to run the checks locally.
 
-[MIT license](LICENSE) · Maintained by [tribaxat](https://github.com/tribaxat)
+[MIT license](LICENSE) (licences of the shipped workers: [record](docs/worker-notices.md)) · Maintained by [tribaxat](https://github.com/tribaxat)
