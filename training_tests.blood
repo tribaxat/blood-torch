@@ -213,6 +213,23 @@ test "FP32 plan matches aligned training arenas and rejects impossible sizes" {
     }
 }
 
+test "an accumulating CUDA plan adds the packet but no second gradient vector" {
+    for size in ["small","medium","large"] {
+        let g = model(size)?
+        let plain = memory_plan(g,16,128,8,false)?
+        let sum = plain.accumulating()
+        let n: u64 = 16*128
+        let packet = aligned_bytes(3*n+7)-aligned_bytes(2*n+5)
+        assert sum.gradient == plain.gradient && sum.gradient == plain.parameters
+        assert sum.workspace()-plain.workspace() == packet
+        // A second vector would cost at least one more gradient.
+        assert sum.workspace()-plain.workspace() < plain.parameters
+        assert sum.fits(true,sum.host_bytes(true),plain.workspace()+packet)
+        assert !sum.fits(true,sum.host_bytes(true),plain.workspace()+packet-1)
+        assert sum.cpu_gradients == plain.cpu_gradients+plain.parameters
+    }
+}
+
 test "explicit shapes preserve preset layout, initialization, logits and gradients" {
     let sizes = ["small","medium","large"]
     let shapes = ["2x64","4x128","6x192"]
@@ -562,4 +579,22 @@ test "recompute plan stores one input per layer and shares the other buffers" {
     let scores = aligned_bytes(128*4*128)
     assert square.attention == 2*4*scores && shared.attention == 2*scores
     assert shared.activations == (4+4+39)*aligned_bytes(128*128) && shared.logits == square.logits
+}
+
+test "the named model limits are exactly where configurations stop being accepted" {
+    let g = model("1x32")?
+    assert g.config_error(MAX_CONTEXT,false).is_empty()
+    assert !g.config_error(MAX_CONTEXT+32,false).is_empty()
+    // The memory planner uses the same constant, not its own copy.
+    assert memory_plan(g,1,MAX_CONTEXT,1,false)?.context == MAX_CONTEXT
+    let refused = try { let _ = memory_plan(g,1,MAX_CONTEXT+32,1,false)?; false }
+        catch { std.Malformed { .. } => true }
+    assert refused
+    assert GPT { vocab: MAX_VOCAB, ..g }.shape_error().is_empty()
+    assert !GPT { vocab: MAX_VOCAB+1, ..g }.shape_error().is_empty()
+    // At width 1024 eleven layers fit under the parameter cap and twelve do not.
+    let fits = GPT { layers: 11, width: 1024, ..g }
+    let over = GPT { layers: 12, width: 1024, ..g }
+    assert fits.count() <= MAX_PARAMS && fits.planning_error().is_empty()
+    assert over.count() > MAX_PARAMS && !over.planning_error().is_empty()
 }

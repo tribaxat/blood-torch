@@ -11,6 +11,7 @@ Work from the active checkout root. Before editing a directory, read its local g
 | [Verification](verify/AGENTS.md) | Which checks to run locally and in CI |
 | [Benchmarks](benchmarks/AGENTS.md) | Measurement protocols and immutable evidence |
 | [Examples](examples/AGENTS.md) | Workspace members and independent consumers |
+| [Corpus](corpus/AGENTS.md) | The 1B-token corpus record, its manifest and licence terms |
 
 ## Commands
 
@@ -74,7 +75,7 @@ Review independently of the implementation. Apply both reviews when scopes overl
 ## Easy to miss
 
 - **Adding or renaming a root module.** Update the shared [module lists](scripts/modules.ps1) or the worker-only list in `runtime/build.ps1`. Check both workers, the GPU trainer and the Vulkan check from empty staging directories. The root build cannot detect missing staged dependencies. The optional parity fixture uses only the model list.
-- **Changing the version.** It is stored in `package.blood`, `gpu/package.blood` and `vulkan/package.blood`. `verify/candidate.ps1` checks for the exact value in the first two.
+- **Changing the version.** It is stored in `package.blood`, `gpu/package.blood`, `vulkan/package.blood` and as `WORKER_VERSION` in `runtime/worker.blood`. `verify/candidate.ps1` checks for the exact value in the first two. `verify/worker_handshake.ps1` compares `WORKER_VERSION` with `package.blood`.
 - **Adding a file type.** `verify/candidate.ps1` checks committed files against the extension list, requires valid UTF-8 and rejects broken relative links in Markdown.
 - **Scratch programs.** Run `build.ps1 -CheckOnly` once to establish the ignored [package boundary](docs/stack.md#components) before direct compiler commands. Keep disposable sources under `runs/`.
 - **Worktrees in `runs/`.** They sit below this file. In one of them, follow the guide from its own checkout.

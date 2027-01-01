@@ -1,0 +1,12 @@
+device=NVIDIA GeForce RTX 3090 driver_api=13050 workspace_bytes=21474836480 count=1280000000 kernels=2 v_end_elements=5120000192
+loaded_and_captured free_before=24468520960 free_after=2427731968 total=25769148416
+sum_squares_fp64=84654.30370484441 sum_squares_device=84653.953125 ss_relative_error=4.141311534871261e-6 norm_fp64=290.95412646127636 norm_device=290.9535239948126 norm_relative_error=2.0706579112254097e-6 bound=0.0001
+probe index=0 v_element=3840000192 m=1.9870631e-6 v=1.97421e-11 moment_relative_error=0.0
+probe index=1 v_element=3840000193 m=-5.3175387e-7 v=1.4138108e-12 moment_relative_error=0.0
+probe index=640000000 v_element=4480000192 m=-2.8795037e-6 v=4.1457702e-11 moment_relative_error=0.0
+probe index=1279999999 v_element=5120000191 m=-1.9091146e-6 v=1.8223595e-11 moment_relative_error=0.0
+probe index=454967103 v_element=4294967295 m=-1.2315136e-6 v=7.583129e-12 moment_relative_error=0.0
+probe index=454967104 v_element=4294967296 m=3.3114143e-6 v=5.482732e-11 moment_relative_error=0.0
+probe index=454967105 v_element=4294967297 m=1.6903489e-6 v=1.4286396e-11 moment_relative_error=0.0
+workspace_ok
+

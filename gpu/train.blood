@@ -39,7 +39,9 @@ fn graph(mut plan: Plan, g: GPT, context: u64, frozen: bool) -> Buffers {
         if !frozen { plan.tile_grad = plan.reserve(scratch) }
     }
     let x = plan.reserve(plan.targets*w)
-    plan.clear(dp,g.count())
+    clear_gradients(mut plan,g.count(),dp,input+2*plan.targets)
+    plan.gradient = dp
+    plan.gradient_end = dp+g.count()
     plan.clear(loss,1)
     embedding(mut plan,w,input,x,dp,false)
     // Recompute keeps only each layer input. One shared region of forward buffers is rebuilt

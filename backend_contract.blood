@@ -1,0 +1,196 @@
+namespace bloodtorch
+
+// Shared backend contract and the CPU adapter. See docs/backend.md.
+// The CUDA adapter in gpu/backend_cuda.blood has the same method names,
+// errors, diagnostic and accounting. Neither adapter falls back silently:
+// an unavailable device or an unsupported operation is a typed refusal that
+// leaves the adapter as it was.
+
+@derive(Copy, Eq, Show)
+enum BackendOp { Add, Sub, Mul, Div, Sum, Mean, Max, Matmul }
+
+fn BackendOp.index(op: BackendOp) -> u64 {
+    match op {
+        .Add => 0, .Sub => 1, .Mul => 2, .Div => 3,
+        .Sum => 4, .Mean => 5, .Max => 6, .Matmul => 7,
+    }
+}
+
+fn BackendOp.name(op: BackendOp) -> str {
+    match op {
+        .Add => "add", .Sub => "sub", .Mul => "mul", .Div => "div",
+        .Sum => "sum", .Mean => "mean", .Max => "max", .Matmul => "matmul",
+    }
+}
+
+const BACKEND_OPS: u64 = 8
+
+// The device a caller asks for. Auto is the public default and means the CPU,
+// as for TensorSpec. A CUDA device is never chosen without being named.
+@derive(Copy, Eq, Show)
+enum DeviceRequest { Auto, Cpu, Cuda { index: u64 } }
+
+@derive(Copy, Eq, Show)
+enum BackendError {
+    Request,
+    Foreign,
+    Unavailable { device: TensorDevice },
+    OutOfMemory { bytes: u64, limit: u64 },
+    Unsupported { op: BackendOp, device: TensorDevice },
+    Tensor { error: TensorError },
+    Driver { status: i32 }
+}
+
+// Accepts auto, cpu, cuda and cuda:N, so a flag or configuration value can override the default.
+fn DeviceRequest.parse(text: str) -> DeviceRequest fails { BackendError } {
+    if text == "auto" { return .Auto }
+    if text == "cpu" { return .Cpu }
+    if text == "cuda" { return .Cuda { index: 0 } }
+    if text.starts_with("cuda:") && text.len() > 5 {
+        let index = std.num.parse_u64(text[5..text.len()]) ?? { fail BackendError.Request }
+        return .Cuda { index }
+    }
+    fail BackendError.Request
+}
+
+fn DeviceRequest.name(r: DeviceRequest) -> str {
+    match r { .Auto => "auto", .Cpu => "cpu", .Cuda { index } => "cuda:$index" }
+}
+
+// What an adapter promises. Every adapter has FP32 storage and FP32 compute.
+// `ops` is a bit mask over BackendOp.index. `ordered` is true when each call
+// finishes before the next starts, so no fence is needed between calls.
+@derive(Copy, Eq, Show)
+struct BackendCaps { device: TensorDevice, ops: u64, max_tensor_bytes: u64, ordered: bool, bf16: bool, f16: bool }
+
+fn BackendCaps.supports(c: BackendCaps, op: BackendOp) -> bool { (c.ops >> op.index()) & 1 == 1 }
+
+// Successful dispatches by operation. An operation counts after it succeeded
+// on the device the adapter reports, never when it was refused.
+struct DispatchLog { priv counts: [u64; 8] }
+
+fn DispatchLog.new() -> DispatchLog { DispatchLog { counts: [0,0,0,0,0,0,0,0] } }
+fn DispatchLog.record(mut l: DispatchLog, op: BackendOp) { l.counts[op.index()] = l.counts[op.index()]+1 }
+fn DispatchLog.count(l: DispatchLog, op: BackendOp) -> u64 { l.counts[op.index()] }
+
+// One line: "device=cpu requested=auto live=0 peak=0 add=1 sub=0 ...".
+fn DispatchLog.report(l: DispatchLog, device: str, requested: DeviceRequest, live: u64, peak: u64) -> str {
+    let text = "device=$device requested=${requested.name()} live=$live peak=$peak"
+    for op in [BackendOp.Add,.Sub,.Mul,.Div,.Sum,.Mean,.Max,.Matmul] { text.push(" ${op.name()}=${l.count(op)}") }
+    text
+}
+
+// The CPU adapter refuses a CUDA request as Unavailable. The CUDA adapter refuses Auto and Cpu as
+// Request, so a caller cannot land on the other device by mistake.
+fn DeviceRequest.is_cuda(r: DeviceRequest) -> bool { r is .Cuda { .. } }
+
+// Bytes of an FP32 tensor of this shape, or Oversized. Nothing is allocated.
+fn backend_estimate(shape: [u64]) -> u64 fails { BackendError } {
+    let layout = try { Layout.new(shape,.F32)? } catch { e => fail BackendError.Tensor { error: e } }
+    layout.len()*4
+}
+
+struct CpuBackend {
+    priv requested: DeviceRequest, priv live: u64, priv peak: u64, priv limit: u64, priv log: DispatchLog
+}
+
+// Cpu and Auto open. A CUDA request is Unavailable here, because the root package links no accelerator.
+fn CpuBackend.open(request: DeviceRequest) -> CpuBackend fails { BackendError } {
+    if request is .Cuda { index } { fail BackendError.Unavailable { device: .Cuda { index } } }
+    CpuBackend { requested: request, live: 0, peak: 0, limit: std.u64.MAX, log: DispatchLog.new() }
+}
+
+fn CpuBackend.caps(b: CpuBackend) -> BackendCaps {
+    BackendCaps { device: .Cpu, ops: 255, max_tensor_bytes: MAX_TENSOR_BYTES, ordered: true, bf16: false, f16: false }
+}
+
+fn CpuBackend.name(b: CpuBackend) -> str { "cpu" }
+fn CpuBackend.live(b: CpuBackend) -> u64 { b.live }
+fn CpuBackend.peak(b: CpuBackend) -> u64 { b.peak }
+// Refuses an allocation that would take live bytes above `bytes`. Pass std.u64.MAX to lift it.
+fn CpuBackend.limit(mut b: CpuBackend, bytes: u64) { b.limit = bytes }
+fn CpuBackend.dispatched(b: CpuBackend, op: BackendOp) -> u64 { b.log.count(op) }
+fn CpuBackend.diagnostic(b: CpuBackend) -> str { b.log.report("cpu",b.requested,b.live,b.peak) }
+
+// Every call is synchronous, so there is nothing to wait for.
+fn CpuBackend.sync(b: CpuBackend) {}
+
+priv fn CpuBackend.admit(b: CpuBackend, bytes: u64) fails { BackendError } {
+    if bytes > b.limit || b.live > b.limit-bytes { fail BackendError.OutOfMemory { bytes, limit: b.limit } }
+}
+
+priv fn CpuBackend.charge(mut b: CpuBackend, bytes: u64) fails { BackendError } {
+    b.admit(bytes)?
+    b.live = b.live+bytes
+    if b.live > b.peak { b.peak = b.live }
+}
+
+// A zeroed tensor. Dtype, shape and limit are checked before any storage exists.
+fn CpuBackend.zeros(mut b: CpuBackend, shape: [u64], dtype: DType) -> Tensor fails { BackendError } {
+    if dtype != .F32 { fail BackendError.Tensor { error: TensorError.UnsupportedDType { dtype } } }
+    let bytes = backend_estimate(shape)?
+    b.admit(bytes)?
+    let t = try { Tensor.zeros(shape)? } catch { e => fail BackendError.Tensor { error: e } }
+    b.charge(bytes)?
+    t
+}
+
+// Independent storage with the view's logical contents.
+fn CpuBackend.upload(mut b: CpuBackend, v: TensorView) -> Tensor fails { BackendError } {
+    let bytes = v.layout().len()*4
+    b.admit(bytes)?
+    let t = try { v.to_tensor()? } catch { e => fail BackendError.Tensor { error: e } }
+    b.charge(bytes)?
+    t
+}
+
+// A CPU tensor is already host memory, so a download is a copy the caller owns.
+fn CpuBackend.download(b: CpuBackend, t: Tensor) -> Tensor fails { BackendError } {
+    t.clone()
+}
+
+fn CpuBackend.release(mut b: CpuBackend, move t: Tensor) {
+    let bytes = t.layout().len()*4
+    b.live = if bytes > b.live { 0 } else { b.live-bytes }
+    t.release()
+}
+
+// The result is charged after it is computed. A refused result is dropped and not counted.
+priv fn CpuBackend.finish(mut b: CpuBackend, move out: Tensor, op: BackendOp) -> Tensor fails { BackendError } {
+    b.charge(out.layout().len()*4)?
+    b.log.record(op)
+    out
+}
+
+fn CpuBackend.binary(mut b: CpuBackend, x: Tensor, y: Tensor, op: BackendOp) -> Tensor fails { BackendError } {
+    if !(op is .Add || op is .Sub || op is .Mul || op is .Div) { fail BackendError.Unsupported { op, device: .Cpu } }
+    let out = try {
+        match op {
+            .Add => x.view().add(y.view())?,
+            .Sub => x.view().sub(y.view())?,
+            .Mul => x.view().mul(y.view())?,
+            _ => x.view().div(y.view())?,
+        }
+    } catch { e => fail BackendError.Tensor { error: e } }
+    b.finish(move out,op)?
+}
+
+fn CpuBackend.reduce(mut b: CpuBackend, x: Tensor, axes: [u64], keep: bool, op: BackendOp) -> Tensor fails { BackendError } {
+    if !(op is .Sum || op is .Mean || op is .Max) { fail BackendError.Unsupported { op, device: .Cpu } }
+    let out = try {
+        match op {
+            .Sum => x.view().sum(axes,keep)?,
+            .Mean => x.view().mean(axes,keep)?,
+            _ => x.view().max(axes,keep)?,
+        }
+    } catch { e => fail BackendError.Tensor { error: e } }
+    b.finish(move out,op)?
+}
+
+fn CpuBackend.matmul(mut b: CpuBackend, x: Tensor, y: Tensor) -> Tensor fails { BackendError } {
+    let out = try { x.view().matmul(y.view())? } catch { e => fail BackendError.Tensor { error: e } }
+    b.finish(move out,.Matmul)?
+}
+
+// Ends the adapter. Tensors it made stay valid, since they are plain host storage.
+fn CpuBackend.close(move b: CpuBackend) {}

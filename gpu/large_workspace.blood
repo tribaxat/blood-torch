@@ -1,0 +1,110 @@
+namespace bloodtorch
+
+// Issue 130 smoke: one synthetic module whose single .global workspace holds
+// weights, gradients and both moments of COUNT elements, padded to GIB GiB.
+// The graph is the production global-norm and update kernels. One replay must
+// match an FP64 norm and spot-checked moments beyond 2^32 elements.
+
+// Deterministic heavy-tailed gradient in FP32, a pure function of the index.
+priv fn workspace_gradient(i: u64) -> f32 {
+    let h = (i+1).wrapping_mul(0x9e3779b97f4a7c15)
+    h = (h ^ (h >> 29)).wrapping_mul(0xbf58476d1ce4e5b9)
+    h = h ^ (h >> 32)
+    let u = (h >> 40).to_f32()/16777216.0
+    let tail: f32 = if (h & 63) == 0 { 8.0 } else { 1.0 }
+    (u-0.5)*0.02*tail
+}
+
+priv fn workspace_probe(d: Device, at: u64) -> f32 needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    let x = zeros(1)
+    d.get(at,mut x)?
+    x[0]
+}
+
+// Stated before the first run in docs/large-workspace.md.
+priv fn workspace_trial(gib: u64, count: u64) needs { Cuda, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let bound: f64 = 0.0001
+    let target = gib*268435456
+    let name = device_name()?
+    let version = Vec.filled<i32>(1,0)
+    check(Cuda.driver(mut version),"driver version")?
+    let plan = Plan { commands: Vec.new<Command>() }
+    let weights = plan.reserve(count)
+    let dp = plan.reserve(count)
+    let coeff = plan.reserve(8)
+    let norm = plan.reserve(1)
+    let loss = plan.reserve(1)
+    let pair = optimize(mut plan,count,dp,coeff,norm,loss)
+    let m = pair.0
+    let v = pair.1
+    if plan.slots > target { fail std.Malformed { at: plan.slots } }
+    let _ = plan.reserve(target-plan.slots)
+    std.sys.Stdio.write_out("device=$name driver_api=${version[0]} workspace_bytes=${plan.slots*4} count=$count kernels=${plan.kernels} v_end_elements=${v+count}\n")?
+    if weights != 0 || plan.slots != target { fail std.Malformed { at: plan.slots } }
+    let free = Vec.filled<u64>(1,0)
+    let total = Vec.filled<u64>(1,0)
+    let ctx = Vec.filled<u64>(1,0)
+    check(Cuda.retain(mut ctx,0),"retain")?
+    check(Cuda.current(ctx[0]),"context")?
+    check(Cuda.available(mut free,mut total),"memory info")?
+    let before = free[0]
+    let d = prepare(plan)?
+    check(Cuda.available(mut free,mut total),"memory info")?
+    std.sys.Stdio.write_out("loaded_and_captured free_before=$before free_after=${free[0]} total=${total[0]}\n")?
+    let coefficients = zeros(8)
+    coefficients[0] = 1.0
+    coefficients[1] = 1.0
+    coefficients[2] = 0.001
+    d.put(coeff,coefficients)?
+    let chunk_size: u64 = 16777216
+    let chunk = zeros(chunk_size)
+    let reference: f64 = 0.0
+    let start: u64 = 0
+    while start < count {
+        let n = std.num.min(chunk_size,count-start)
+        let block: f64 = 0.0
+        for i in 0..chunk_size {
+            if i < n {
+                let g = workspace_gradient(start+i)
+                chunk[i] = g
+                let x = g.to_f64()
+                block = block+x*x
+            } else { chunk[i] = 0.0 }
+        }
+        reference = reference+block
+        d.put(dp+start,chunk[0..n])?
+        start = start+n
+    }
+    d.step()?
+    let device_ss = workspace_probe(d,norm)?
+    let ss = device_ss.to_f64()
+    let ss_error = std.f64.abs(ss-reference)/reference
+    let norm_error = std.f64.abs(std.f64.sqrt(ss)-std.f64.sqrt(reference))/std.f64.sqrt(reference)
+    std.sys.Stdio.write_out("sum_squares_fp64=$reference sum_squares_device=$ss ss_relative_error=$ss_error norm_fp64=${std.f64.sqrt(reference)} norm_device=${std.f64.sqrt(ss)} norm_relative_error=$norm_error bound=$bound\n")?
+    // Moments after one update from zero: m = 0.1*g and v = 0.05*g*g with g = raw*clip.
+    let clip = std.f32.min(1.0/(std.f32.sqrt(device_ss)+0.000001),1.0)
+    let worst: f64 = 0.0
+    // The element where the offset passes 2^32 exists only when the second moment spans it.
+    let probes: Vec<u64> = Vec.new<u64>()
+    for i in [0u64,1,count/2,count-1] { probes.push(i) }
+    if v < 4294967296 && v+count > 4294967297 {
+        let crossing = 4294967296-v
+        for i in [crossing-1,crossing,crossing+1] { probes.push(i) }
+    }
+    for i in probes {
+        let g = workspace_gradient(i)*clip
+        let wm = workspace_probe(d,m+i)?
+        let wv = workspace_probe(d,v+i)?
+        let em = g*0.1
+        let ev = g*g*0.05
+        let a = std.f64.abs((wm-em).to_f64())/std.f64.abs(em.to_f64())
+        let b = std.f64.abs((wv-ev).to_f64())/std.f64.abs(ev.to_f64())
+        worst = std.f64.max(worst,std.f64.max(a,b))
+        std.sys.Stdio.write_out("probe index=$i v_element=${v+i} m=$wm v=$wv moment_relative_error=${std.f64.max(a,b)}\n")?
+    }
+    d.close()?
+    let released = Cuda.release(0)
+    if !(norm_error <= bound) || !(worst <= 0.000001) || !(device_ss > 0.0) { fail std.Malformed { at: 1 } }
+    check(released,"release")?
+    std.sys.Stdio.write_out("workspace_ok\n")?
+}
