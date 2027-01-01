@@ -1,0 +1,111 @@
+namespace bloodtorch
+
+// Diagnostic for #141: per-layer x of the tape, with the tape's own block code.
+fn probe_tape(m: Gpt2Tape, ids: [u64], time: u64) -> Vec<Vec<f32>> fails { TapeError } {
+    let t = GradTape.new(false)
+    let ps = ParamSet.new()
+    let w = m.config.width
+    let rows = ids.len()/time
+    let at = Vec.with_capacity<u64>(ids.len())
+    for r in 0..ids.len() { at.push(r%time) }
+    let wte = gpt2_const(mut t,m.wte)
+    let first = t.embedding(ps,wte,ids)?
+    let pos = t.embedding(ps,gpt2_const(mut t,m.wpe),at)?
+    let x = t.reshape(ps,t.add(ps,first,pos)?,[rows,time,w])?
+    let out = Vec.new<Vec<f32>>()
+    out.push(t.value(ps,x).values().to_vec())
+    for i in 0..m.blocks.len() {
+        x = gpt2_block(m,mut t,ps,i,x,w/GPT2_HEAD,rows,time)?
+        out.push(t.value(ps,x).values().to_vec())
+    }
+    out
+}
+
+fn r64(x: [f32], i: u64) -> f64 { x[i].to_f64() }
+
+// f64 forward from the f32 flat weights. Returns x after each depth (0..layers) and the logits.
+fn probe_ref(g: GPT, p: [f32], ids: [u64], time: u64, mut logits: Vec<f64>) -> Vec<Vec<f64>> {
+    let w = g.width
+    let n = ids.len()
+    let x = Vec.filled<f64>(n*w,0.0)
+    for r in 0..n { for j in 0..w { x[r*w+j] = r64(p,ids[r]*w+j)+r64(p,g.memory_offset()+(r%time)*w+j) } }
+    let hist = Vec.new<Vec<f64>>()
+    hist.push(x.clone())
+    for l in 0..g.layers {
+        let b = g.block(l)
+        let n1 = probe_ln(x,p,b.n1,w)
+        let qkv = probe_dense(n1,p,b.qkv)
+        let att = Vec.filled<f64>(n*w,0.0)
+        let sc = Vec.filled<f64>(time,0.0)
+        for h in 0..w/64 { for i in 0..time { for q in 0..1 {
+            let peak: f64 = -1.0e30
+            for j in 0..(i+1) {
+                let s: f64 = 0.0
+                for c in 0..64 { s = s+qkv[i*3*w+h*64+c]*qkv[j*3*w+w+h*64+c] }
+                sc[j] = s*0.125
+                if sc[j] > peak { peak = sc[j] }
+            }
+            let sum: f64 = 0.0
+            for j in 0..(i+1) { sc[j] = std.f64.exp(sc[j]-peak); sum = sum+sc[j] }
+            for j in 0..(i+1) { for c in 0..64 { att[i*w+h*64+c] = att[i*w+h*64+c]+sc[j]/sum*qkv[j*3*w+2*w+h*64+c] } }
+        } } }
+        let o = probe_dense(att,p,b.out)
+        for i in 0..x.len() { x[i] = x[i]+o[i] }
+        let n2 = probe_ln(x,p,b.n2,w)
+        let up = probe_dense(n2,p,b.up)
+        for i in 0..up.len() {
+            let z = up[i]
+            up[i] = 0.5*z*(1.0+std.f64.tanh(0.7978845608*(z+0.044715*z*z*z)))
+        }
+        let dn = probe_dense(up,p,b.down)
+        for i in 0..x.len() { x[i] = x[i]+dn[i] }
+        hist.push(x.clone())
+    }
+    let last = probe_ln(x,p,g.start(g.layers),w)
+    for r in 0..n { for v in 0..g.vocab {
+        let s: f64 = 0.0
+        for c in 0..w { s = s+last[r*w+c]*r64(p,v*w+c) }
+        logits.push(s)
+    } }
+    hist
+}
+
+fn probe_ln(x: [f64], p: [f32], base: u64, w: u64) -> Vec<f64> {
+    let y = Vec.filled<f64>(x.len(),0.0)
+    for r in 0..x.len()/w {
+        let mean: f64 = 0.0
+        for j in 0..w { mean = mean+x[r*w+j] }
+        mean = mean/w.to_f64()
+        let var: f64 = 0.0
+        for j in 0..w { var = var+(x[r*w+j]-mean)*(x[r*w+j]-mean) }
+        let inv = 1.0/std.f64.sqrt(var/w.to_f64()+0.00001)
+        for j in 0..w { y[r*w+j] = (x[r*w+j]-mean)*inv*r64(p,base+j)+r64(p,base+w+j) }
+    }
+    y
+}
+
+fn probe_dense(x: [f64], p: [f32], d: Dense) -> Vec<f64> {
+    let n = d.inputs
+    let m = d.outputs
+    let rows = x.len()/n
+    let y = Vec.filled<f64>(rows*m,0.0)
+    for r in 0..rows { for j in 0..m {
+        let s: f64 = if d.bias { r64(p,d.offset+m*n+j) } else { 0.0 }
+        for k in 0..n { s = s+x[r*n+k]*r64(p,d.offset+j*n+k) }
+        y[r*m+j] = s
+    } }
+    y
+}
+
+// LN with the final gain and bias, of a row-major f32 or f64 x: used to compare all three paths in one space.
+fn probe_lnf32(x: [f32], p: [f32], base: u64, w: u64) -> Vec<f64> {
+    let d = Vec.filled<f64>(x.len(),0.0)
+    for i in 0..x.len() { d[i] = x[i].to_f64() }
+    probe_ln(d,p,base,w)
+}
+
+fn probe_maxdiff(a: [f64], b: [f64]) -> f64 {
+    let d: f64 = 0.0
+    for i in 0..a.len() { d = std.f64.max(d,std.f64.abs(a[i]-b[i])) }
+    d
+}

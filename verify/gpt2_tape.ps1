@@ -3,7 +3,7 @@
 # low-rank adapter on every qkv projection as the only trainable entries. By default GPT-2 small: 12 layers, 768
 # channels, 50257 tokens, about 124M parameters, with generated weights (no model file, no network, no Python).
 # Up to 128 positions the logits and the loss are compared with the frozen CPU forward (GPT.forward): the loss under
-# the bound of the unit tests (1e-5), the logits under 1e-4 of the largest logit, see below. At 1024 positions the program checks that the loss
+# the bound of the unit tests (1e-5), the logits under 2e-5 absolute, the bound of the unit tests and of imports. At 1024 positions the program checks that the loss
 # and every adapter gradient are finite and that every adapter entry gets a gradient.
 # Not run in CI (the full model peaks near 4 GB). Run it alone: the seconds are not a measurement. -Small uses 2 layers, 128 channels and 300 tokens
 # to check the script itself. Writes raw output, hashes and metadata to a new folder in runs/.
@@ -29,7 +29,7 @@ $meta = [ordered]@{
     shape = $shape -join 'x'
     program_sha256 = (Get-FileHash "$PSScriptRoot/gpt2_tape.blood.txt").Hash
     model_sha256 = (Get-FileHash "$root/gpt2_tape.blood").Hash
-    bounds = 'up to 128 positions: loss 1e-5 absolute, logits 1e-4 of the largest logit (the unit tests use 2e-5 absolute on a tiny model)'
+    bounds = 'up to 128 positions: loss 1e-5 absolute, logits 2e-5 absolute (as the unit tests)'
 }
 Push-Location $dir
 try {
@@ -56,10 +56,9 @@ foreach ($l in $lines | Where-Object { $_ -like 'check,*' }) {
     $checks["$($f[1]),$($f[2])"] = [double]::Parse($f[3],$inv)
 }
 if ($checks.Count -ne 4) { throw "Expected four checks at context 128, got $($checks.Count)" }
-# The unit tests bound the logits of a tiny model by 2e-5 absolute. Rounding grows with width, depth and the size of the
-# logits, so this model is held to 1e-4 of its largest logit, from the stage-count argument at the top of gpt_tape_tests.blood
-# (about 70 stages of dot products of up to 3072 terms). The first run of this script used 2e-5 and failed at 1.3e-4 for logits up to 8.5.
-if (-not ($checks['128,logits_max_diff'] -le 1e-4*$checks['128,logits_max_abs'])) { throw "Logits differ from the frozen forward by $($checks['128,logits_max_diff']), the largest logit is $($checks['128,logits_max_abs'])" }
+# The bound is the one of the unit tests and of imports, 2e-5 absolute. It is not loosened (criterion 1 of #141). On the generated
+# weights below it is not met at GPT-2 small size: see benchmarks/gpt2-tape-141/README.md for the float64 reference.
+if (-not ($checks['128,logits_max_diff'] -le 2e-5)) { throw "Logits differ from the frozen forward by $($checks['128,logits_max_diff']) (bound 2e-5), the largest logit is $($checks['128,logits_max_abs'])" }
 if (-not ($checks['128,loss_diff'] -le 1e-5)) { throw "Loss differs from the frozen forward by $($checks['128,loss_diff'])" }
 $results = @($lines | Where-Object { $_ -like 'result,*' })
 if ($results.Count -ne 2) { throw "Expected results at two contexts, got $($results.Count)" }
