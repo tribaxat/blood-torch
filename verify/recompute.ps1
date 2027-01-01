@@ -1,5 +1,5 @@
 #Requires -Version 7.4
-# Recompute mode: the CPU worker refuses it, the CUDA worker plans and trains with it.
+# Recompute mode: the CPU worker refuses it with open_failed, the CUDA worker plans and trains with it.
 # Run runtime/build.ps1 first, and runtime/build.ps1 -Gpu plus gpu/build.ps1 for -Gpu.
 param([switch]$Gpu)
 $ErrorActionPreference = 'Stop'
@@ -14,15 +14,22 @@ function Invoke-Session([string]$Exe,[object[]]$Queries) {
     $out
 }
 
-# A valid control opens and reports recompute off. One invalid input then fails with the specific message and no reply.
+# A valid control opens and reports recompute off. The refusal is the #146 opening refusal: one open_failed reply and nothing else
+# on the reply stream, the reason on standard error, exit 1. A second session then opens as usual.
 $control = Invoke-Session $cpu @(@{size='1x32';docs=@();recompute=$false})
 if ($control[0].recompute -ne $false) { throw 'CPU control did not report recompute false' }
 $open = @{size='1x32';docs=@();recompute=$true} | ConvertTo-Json -Compress
-$message = $open,'quit' | & $cpu 2>&1 | Out-String
-if (!$LASTEXITCODE -or $message -notlike '*recompute requires the CUDA worker*' -or $message -like '*"device"*') {
-    throw 'CPU worker accepted recompute'
+$err = "$root/runs/$([guid]::NewGuid()).stderr"
+try {
+    $replies = @($open,'quit' | & $cpu 2> $err); $code = $LASTEXITCODE
+    $message = Get-Content -LiteralPath $err -Raw
+} finally { Remove-Item -LiteralPath $err -ErrorAction SilentlyContinue }
+if ($code -ne 1 -or $replies.Count -ne 1 -or $replies[0] -cne '{"error":"open_failed"}' -or $message -notlike '*recompute requires the CUDA worker*') {
+    throw "CPU worker refusal is not open_failed with exit 1: exit $code, replies '$replies', stderr '$message'"
 }
-Write-Output 'cpu control=opened recompute=refused'
+$after = Invoke-Session $cpu @(@{size='1x32';docs=@();recompute=$false})
+if ($after[0].recompute -ne $false -or $after[0].device -ne 'cpu') { throw 'Session after the refusal did not open' }
+Write-Output 'cpu control=opened recompute=refused with open_failed and exit 1, next session opened'
 if (!$Gpu) { return }
 
 $old = $env:Path
