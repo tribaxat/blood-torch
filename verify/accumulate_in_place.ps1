@@ -126,8 +126,7 @@ try {
         $large = Measure-Run $cuda_exe "$dtype-large" $dtype @(8) $true
         $split = Measure-Run $cuda_exe "$dtype-8-micro" $dtype $eight $true
         Compare-Run $large $split $dtype
-        # The FP16 step and its accumulating graph differ by 7.6e-4 in weights before this change too, with
-        # either graph, so only FP32 and BF16 compare against an ordinary step.
+        # No FP16 ordinary step is compared: its agreement with an accumulated step is not shown here, so only FP32 and BF16 compare against one.
         if ($dtype -ne 'fp16') { Compare-Run (Measure-Run $cuda_exe "$dtype-step" $dtype @(8) $false) $split $dtype }
         Compare-Run $large (Measure-Run $cuda_exe "$dtype-4-4" $dtype @(4,4) $true) $dtype
         if ($dtype -eq 'fp32') {

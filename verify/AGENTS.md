@@ -27,7 +27,7 @@ These run in CI on CPU. Those marked with * also accept `-Gpu` after the CUDA bu
 | External package use | `consumer.ps1 -Revision <sha>`, which needs a pushed revision |
 | Both examples from new projects | `examples.ps1 -Revision <sha>`, which CI runs on pushes, or `-Local` before a push |
 | Operator and dtype rules of the [compatibility matrix](../docs/compatibility.md) | `compatibility.ps1` |
-| Accumulation into the single gradient buffer: plan bytes, eight micro-batches against one batch, refusal of each overwriting write (the counter is also a CI Blood test) | `accumulate_in_place.ps1`*, whose planner part needs the CPU worker build and runs in CI. `-Gpu` needs the CUDA builds and the GPU alone and takes `-Before <previous cuda worker>` |
+| Accumulation into the single gradient buffer: plan bytes, eight micro-batches against one batch, refusal of each overwriting write (CI runs only a Blood test of the counter with hand-written calls. Detection on a real graph needs `-Gpu`) | `accumulate_in_place.ps1`*, whose planner part needs the CPU worker build and runs in CI. `-Gpu` needs the CUDA builds and the GPU alone and takes `-Before <previous cuda worker>` |
 | Default graphs of two revisions, module by module, and one ordinary step on each (outside CI, GPU alone, needs both checkouts built) | `default_identity.ps1 -Before <checkout>` |
 | Opening reply fields and reported limits | `worker_handshake.ps1`*, which needs the CPU worker build |
 | CPU `generate` with the key and value cache against uncached `logits`, with `-Reference <older worker>` for seeded sampling | `decode_cpu.ps1` |
