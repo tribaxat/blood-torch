@@ -1,0 +1,253 @@
+namespace bloodtorch
+
+// Tolerances, fixed before the first run and not loosened:
+//   hand values and the layout of the whole fixture: exact, with identity weights every output is a copy of one input or a sum of exact small integers
+//   gradient of a sum: exact small integers
+//   GradCheck: its defaults (docs/autograd.md)
+
+// Slots: 0 the image [3, height, width], then weight, bias, rows, cols.
+priv fn pt_embed(width: u64, height: u64, patch: u64, outputs: u64) -> PatchEmbed {
+    PatchEmbed { weight: ParamId { at: 1 }, bias: ParamId { at: 2 }, rows: ParamId { at: 3 }, cols: ParamId { at: 4 }, width, height, patch, outputs }
+}
+
+// The image is pixel(c, y, x) = c*100 + y*10 + x. With `identity` the weight copies a patch through.
+priv fn pt_build(width: u64, height: u64, patch: u64, outputs: u64, identity: bool) -> ParamSet fails { PatchError, TensorError, ParamError, TapeError } {
+    let ps = ParamSet.new()
+    let img = Tensor.zeros([3,height,width])?
+    let w = img.values_mut()
+    for c in 0..3 { for y in 0..height { for x in 0..width { w[c*height*width+y*width+x] = (c*100+y*10+x).to_f32() } } }
+    let _ = ps.register("image",move img)?
+    let rng = Random { state: 5 }
+    let e = PatchEmbed.new(mut ps,"p",width,height,patch,outputs,mut rng)?
+    if identity {
+        for i in 0..e.inputs() { for k in 0..outputs { ps.set(e.weight,[i,k],if i == k { 1.0 } else { 0.0 }) } }
+        for k in 0..outputs { for r in 0..height/patch { ps.set(e.rows,[r,k],0.0) }; for c in 0..width/patch { ps.set(e.cols,[c,k],0.0) } }
+    }
+    ps
+}
+
+priv fn pt_sum(ps: ParamSet) -> f64 {
+    let s: f64 = 0.0
+    for id in ps.ids() { for x in ps.value(id).values() { s = s+x.to_f64() } }
+    s
+}
+
+test "patch projection flattens a patch channel first, then row, then column, in row-major patch order" {
+    // 4 by 4 image, 2 by 2 patches, so 12 values per patch. Values are 100*channel + 10*y + x.
+    let ps = pt_build(4,4,2,12,true)?
+    let e = pt_embed(4,4,2,12)
+    let t = GradTape.new(false)
+    let x = t.param(ps,ParamId { at: 0 })?
+    let y = e.forward(mut t,ps,x)?
+    assert t.value(ps,y).layout().shape() == [4u64,12]
+    let want: [[f32; 12]; 4] = [
+        [0.0,1.0,10.0,11.0, 100.0,101.0,110.0,111.0, 200.0,201.0,210.0,211.0],
+        [2.0,3.0,12.0,13.0, 102.0,103.0,112.0,113.0, 202.0,203.0,212.0,213.0],
+        [20.0,21.0,30.0,31.0, 120.0,121.0,130.0,131.0, 220.0,221.0,230.0,231.0],
+        [22.0,23.0,32.0,33.0, 122.0,123.0,132.0,133.0, 222.0,223.0,232.0,233.0]]
+    let got = t.value(ps,y).values()
+    for p in 0..4 { for k in 0..12 { assert got[p*12+k] == want[p][k] } }
+}
+
+test "patch projection adds row and column positions per patch, and the bias to every patch" {
+    let ps = pt_build(4,4,2,12,true)?
+    let e = pt_embed(4,4,2,12)
+    for k in 0..12 {
+        ps.set(e.bias,[k],0.5)
+        for r in 0..2 { ps.set(e.rows,[r,k],((r+1)*1000).to_f32()) }
+        for c in 0..2 { ps.set(e.cols,[c,k],((c+1)*100000).to_f32()) }
+    }
+    let t = GradTape.new(false)
+    let x = t.param(ps,ParamId { at: 0 })?
+    let y = e.forward(mut t,ps,x)?
+    let got = t.value(ps,y).values()
+    for r in 0..2 { for c in 0..2 { for k in 0..12 {
+        let cc = k/4
+        let yy = (k%4)/2
+        let xx = k%2
+        let pixel = (cc*100+(r*2+yy)*10+c*2+xx).to_f32()
+        assert got[(r*2+c)*12+k] == pixel+0.5+((r+1)*1000).to_f32()+((c+1)*100000).to_f32()
+    } } }
+}
+
+test "patch projection of the reference 64 by 64 fixture gives 64 patches of 192 values, each a copy of its pixels" {
+    let scenes = paired_scenes(1)?
+    let ps = ParamSet.new()
+    let _ = ps.register("image",scenes[0].pixels().to_tensor()?)?
+    let rng = Random { state: 9 }
+    let e = PatchEmbed.new(mut ps,"p",64,64,8,192,mut rng)?
+    assert e.count() == 64 && e.inputs() == 192
+    for i in 0..192 { for k in 0..192 { ps.set(e.weight,[i,k],if i == k { 1.0 } else { 0.0 }) } }
+    for r in 0..8 { for k in 0..192 { ps.set(e.rows,[r,k],0.0); ps.set(e.cols,[r,k],0.0) } }
+    let t = GradTape.new(false)
+    let x = t.param(ps,ParamId { at: 0 })?
+    let y = e.forward(mut t,ps,x)?
+    assert t.value(ps,y).layout().shape() == [64u64,192]
+    let got = t.value(ps,y).values()
+    let img = scenes[0].pixels()
+    for p in 0..64 { for c in 0..3 { for yy in 0..8 { for xx in 0..8 {
+        assert got[p*192+c*64+yy*8+xx] == img.at([c,(p/8)*8+yy,(p%8)*8+xx])
+    } } } }
+}
+
+test "patch projection trainable count and workspace match the parameters and the recorded tape" {
+    let ps = pt_build(64,64,8,64,false)?
+    let e = pt_embed(64,64,8,64)
+    // 192*64 weights, 64 bias, and 8 row and 8 column positions of 64.
+    assert e.trainable() == 13376
+    assert e.trainable() == ps.element_count()-3*64*64
+    let t = GradTape.new(true)
+    let x = t.param(ps,ParamId { at: 0 })?
+    let y = e.forward(mut t,ps,x)?
+    let held: u64 = 0
+    for i in 0..t.vals.len() { held = held+t.vals[i].layout().len() }
+    assert held == e.workspace()
+    assert e.workspace() == 3*12288+6*64*64
+    assert t.value(ps,y).layout().shape() == [64u64,64]
+}
+
+// Returns the refusal of new, or None when it was accepted. `ps` must be unchanged by a refusal.
+priv fn pt_refusal(mut ps: ParamSet, width: u64, height: u64, patch: u64, outputs: u64) -> Option<PatchError> {
+    let rng = Random { state: 1 }
+    try {
+        let _ = PatchEmbed.new(mut ps,"p",width,height,patch,outputs,mut rng)?
+        Option.None
+    } catch { e => .Some(e) }
+}
+
+test "patch projection refuses unsupported sizes and leaves the parameters as they were" {
+    let ps = pt_build(4,4,2,3,false)?
+    let count = ps.len()
+    let sum = pt_sum(ps)
+    assert pt_refusal(mut ps,64,64,0,8) == Option.Some(PatchError.Patch { patch: 0 })
+    assert pt_refusal(mut ps,0,64,8,8) == Option.Some(PatchError.Size { width: 0, height: 64 })
+    assert pt_refusal(mut ps,64,0,8,8) == Option.Some(PatchError.Size { width: 64, height: 0 })
+    assert pt_refusal(mut ps,257,64,1,8) == Option.Some(PatchError.Size { width: 257, height: 64 })
+    assert pt_refusal(mut ps,64,257,1,8) == Option.Some(PatchError.Size { width: 64, height: 257 })
+    assert pt_refusal(mut ps,std.u64.MAX,64,8,8) == Option.Some(PatchError.Size { width: std.u64.MAX, height: 64 })
+    assert pt_refusal(mut ps,60,64,8,8) == Option.Some(PatchError.Grid { width: 60, height: 64, patch: 8 })
+    assert pt_refusal(mut ps,64,60,8,8) == Option.Some(PatchError.Grid { width: 64, height: 60, patch: 8 })
+    assert pt_refusal(mut ps,8,8,16,8) == Option.Some(PatchError.Grid { width: 8, height: 8, patch: 16 })
+    assert pt_refusal(mut ps,64,64,std.u64.MAX,8) == Option.Some(PatchError.Grid { width: 64, height: 64, patch: std.u64.MAX })
+    assert pt_refusal(mut ps,64,64,8,0) == Option.Some(PatchError.Outputs { outputs: 0 })
+    assert pt_refusal(mut ps,64,64,8,16385) == Option.Some(PatchError.Outputs { outputs: 16385 })
+    assert pt_refusal(mut ps,64,64,8,std.u64.MAX) == Option.Some(PatchError.Outputs { outputs: std.u64.MAX })
+    // One patch of 256 by 256 has 196608 inputs, so 16384 outputs would be 3.2 billion weights.
+    assert pt_refusal(mut ps,256,256,256,16384) == Option.Some(PatchError.Oversized)
+    // The weight of 256 by 256 with patch 1 is only 3*outputs, but one forward pass holds 6*65536*outputs plus 9*65536.
+    assert pt_refusal(mut ps,256,256,1,16384) == Option.Some(PatchError.Workspace)
+    assert pt_refusal(mut ps,256,256,1,682) == Option.Some(PatchError.Workspace)
+    assert pt_refusal(mut ps,256,256,1,std.u64.MAX) == Option.Some(PatchError.Outputs { outputs: std.u64.MAX })
+    assert ps.len() == count && pt_sum(ps) == sum
+    // A name already taken, then the limits themselves as valid controls.
+    assert pt_refusal(mut ps,64,64,8,8) == Option.Some(PatchError.Param { error: ParamError.DuplicateName { id: ParamId { at: 1 } } })
+    assert ps.len() == count
+    let fresh = ParamSet.new()
+    assert pt_refusal(mut fresh,256,256,256,1024) == Option.None
+    assert fresh.len() == 4
+    // The workspace limit itself: (268435456-589824)/393216 = 681 outputs fit, 682 do not (above).
+    let edge = ParamSet.new()
+    assert pt_refusal(mut edge,256,256,1,681) == Option.None
+    assert edge.len() == 4
+    assert PatchEmbed { weight: ParamId { at: 0 }, bias: ParamId { at: 1 }, rows: ParamId { at: 2 }, cols: ParamId { at: 3 }, width: 256, height: 256, patch: 1, outputs: 681 }.workspace() <= MAX_PATCH_WORKSPACE
+}
+
+test "patch projection with a taken name refuses the whole layer and registers nothing" {
+    let ps = ParamSet.new()
+    let _ = ps.register("p.cols",Tensor.zeros([1])?)?
+    assert pt_refusal(mut ps,8,8,4,4) == Option.Some(PatchError.Param { error: ParamError.DuplicateName { id: ParamId { at: 0 } } })
+    assert ps.len() == 1
+}
+
+priv fn pt_forward_refusal(e: PatchEmbed, ps: ParamSet, shape: [u64]) -> (Option<TapeError>, bool) fails { TensorError } {
+    let t = GradTape.new(true)
+    let x = t.input(Tensor.zeros(shape)?)
+    let before = t.len()
+    try { let _ = e.forward(mut t,ps,x)?; (Option.None, true) } catch { err => (.Some(err), t.len() == before) }
+}
+
+test "patch projection refuses a wrong image shape before the tape or the parameters change" {
+    let ps = pt_build(6,4,2,3,false)?
+    let e = pt_embed(6,4,2,3)
+    let sum = pt_sum(ps)
+    assert pt_forward_refusal(e,ps,[3,4,6])? == (Option.None, true)
+    assert pt_forward_refusal(e,ps,[4,6])? == (Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 2 } }), true)
+    assert pt_forward_refusal(e,ps,[1,3,4,6])? == (Option.Some(TapeError.Tensor { error: TensorError.Rank { rank: 4 } }), true)
+    assert pt_forward_refusal(e,ps,[1,4,6])? == (Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 3, actual: 1 } }), true)
+    assert pt_forward_refusal(e,ps,[3,8,6])? == (Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 4, actual: 8 } }), true)
+    assert pt_forward_refusal(e,ps,[3,4,2])? == (Option.Some(TapeError.Tensor { error: TensorError.Length { expected: 6, actual: 2 } }), true)
+    assert pt_sum(ps) == sum
+}
+
+// sum(y*c) with a fixed c over slot 0 (the image) and the four parameters, which is also the seed.
+priv fn pt_loss(mut ps: ParamSet, grad: bool, width: u64, height: u64, patch: u64, outputs: u64) -> f32 fails { TapeError, TensorError } {
+    let e = pt_embed(width,height,patch,outputs)
+    let t = GradTape.new(grad)
+    let x = t.param(ps,ParamId { at: 0 })?
+    let y = e.forward(mut t,ps,x)?
+    let c = ly_fill(t.value(ps,y).layout().shape(),3)?
+    let sum: f64 = {
+        let v = t.value(ps,y).values()
+        let w = c.values()
+        let s: f64 = 0.0
+        for i in 0..v.len() { s = s+(v[i]*w[i]).to_f64() }
+        s
+    }
+    if grad { t.backward_with(mut ps,y,c)? }
+    sum.to_f32()
+}
+
+// Pixels in 0 to 1 like a normalized image, then the layer with its own initial values.
+priv fn pt_set(width: u64, height: u64, patch: u64, outputs: u64) -> ParamSet fails { PatchError, TensorError, ParamError } {
+    let ps = ParamSet.new()
+    let img = Tensor.zeros([3,height,width])?
+    let w = img.values_mut()
+    for i in 0..w.len() { w[i] = ((i*37+11)%101).to_f32()/100.0 }
+    let _ = ps.register("image",move img)?
+    let rng = Random { state: 21 }
+    let _ = PatchEmbed.new(mut ps,"p",width,height,patch,outputs,mut rng)?
+    ps
+}
+
+test "patch projection gradients of weight, bias, position and pixel match finite differences" {
+    let ps = pt_set(4,6,2,3)?
+    let r = (GradCheck {}).run(mut ps,{ (mut p: ParamSet, g: bool) -> f32 => pt_loss(mut p,g,4,6,2,3) ?? std.f32.NAN })
+    assert r.ok() && r.kinks == 0 && r.checked == ps.element_count()
+    // 3*6*4 pixels, 12*3 weights, 3 biases, 3 row and 2 column positions of 3.
+    assert r.checked == 72+36+3+9+6
+    // A non-square patch grid and the reference size, with a narrow output.
+    let big = pt_set(64,64,8,2)?
+    let rb = (GradCheck {}).run(mut big,{ (mut p: ParamSet, g: bool) -> f32 => pt_loss(mut p,g,64,64,8,2) ?? std.f32.NAN })
+    assert rb.ok() && rb.kinks == 0 && rb.checked == big.element_count()
+    assert rb.checked == 12288+384+2+32
+}
+
+priv fn pt_bent(mut ps: ParamSet, grad: bool) -> f32 {
+    let v = pt_loss(mut ps,grad,4,4,2,3) ?? std.f32.NAN
+    if grad { let w = ps.grads[0].values_mut(); w[5] = w[5]+0.5 }
+    v
+}
+
+test "patch projection gradient check catches a wrong gradient" {
+    // Counterexample: the check must fail when the analytic gradient is not the function's.
+    let ps = pt_set(4,4,2,3)?
+    let r = (GradCheck {}).run(mut ps,pt_bent)
+    assert !r.ok() && r.slot == 0 && r.index == 5
+}
+
+test "patch projection gradient of a sum reaches every pixel once and each position per patch row or column" {
+    let ps = pt_build(4,4,2,12,true)?
+    let e = pt_embed(4,4,2,12)
+    let t = GradTape.new(true)
+    let x = t.param(ps,ParamId { at: 0 })?
+    let y = e.forward(mut t,ps,x)?
+    let s = t.sum(ps,y,[0,1],false)?
+    t.backward(mut ps,s)?
+    // Identity weight: a pixel feeds one output of one patch.
+    for g in ps.grad(ParamId { at: 0 }).values() { assert g == 1.0 }
+    for g in ps.grad(e.bias).values() { assert g == 4.0 }
+    for g in ps.grad(e.rows).values() { assert g == 2.0 }
+    for g in ps.grad(e.cols).values() { assert g == 2.0 }
+    // d sum / d weight[i][j] is the sum over patches of input i: 0+2+20+22 for the first.
+    assert ps.grad(e.weight).at([0,5]) == 44.0
+}

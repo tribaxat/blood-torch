@@ -3,7 +3,8 @@
 A host that trains on pictures with questions needs one bounded, checked
 representation of the pair. `PairedExample` holds normalized pixels, UTF-8 text
 ids, a target mask and a stable identity. It is CPU only and pure Blood. No
-model reads it yet, so it does not change training, files or workers
+model reads it yet (the [patch embedding](patch-embedding.md) takes its pixel
+layout), so it does not change training, files or workers
 ([#116](https://github.com/tribaxat/blood-torch/issues/116)).
 
 BloodTorch has no image decoder. The host chooses the files, decodes them and

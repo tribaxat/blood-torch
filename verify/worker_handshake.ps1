@@ -38,7 +38,7 @@ try {
 
     # Existing fields keep their names and order. Compare keys, not just a parsed object.
     $legacy = 'device','dtype','storage','loss_scale','params','width','vocab','memory','step','rows','targets','config','starts'
-    $added = 'worker_version','protocol','limits','device_info','recompute'
+    $added = 'worker_version','protocol','limits','device_info','recompute','requested'
     $keys = @($reply.PSObject.Properties.Name)
     if (($keys -join ',') -ne (($legacy+$added) -join ',')) { throw "Unexpected keys $($keys -join ',')" }
     # A client written against the old reply reads only the old prefix. The text up to starts is unchanged.
