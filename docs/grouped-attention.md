@@ -87,5 +87,26 @@ Both float64 references follow the conventions on this page and the descriptor, 
 | --- | --- | --- | --- |
 | 4f241fb | `pwsh -NoProfile -File build.ps1` | 0 | Only the example's output (`ok: built tensor_demo.main -> runs/tensor.exe` and the tensor demo lines). No `measure gqa` line |
 | 094c4e3 | `pwsh -NoProfile -File build.ps1` | 0 | `ok: built tensor_demo.main -> runs/tensor.exe`, `owner 9.0, alias 9.0, copy 5.0`, `oversized: TensorError.Oversized`, `dtype: TensorError.UnsupportedDType { dtype: DType.F16 }`, `device: TensorError.UnavailableDevice { device: TensorDevice.Cuda { index: 0 } }`. No `measure gqa` line |
+| 67177ab | `pwsh -NoProfile -File build.ps1` | 0 | The same five lines as at 094c4e3. No `measure gqa` line |
+| 67177ab | `pwsh -NoProfile -File coordinator:focused-tests.ps1 grouped attention` | 0 | `picked=8 executed=8 passed=8 failed=0 skipped=0 refused=0` and the `measure gqa` lines below |
+| 67177ab | `pwsh -NoProfile -File runtime/build.ps1` | 0 | `ok: check`, CPU worker built |
+| 67177ab | `pwsh -NoProfile -File runtime/build.ps1 -Gpu` | 0 | `ok: check`, CUDA worker built, not run |
+| 67177ab | `pwsh -NoProfile -File gpu/build.ps1` | 0 | `ok: check`, CUDA trainer built, not run |
+| 67177ab | `pwsh -NoProfile -File vulkan/build.ps1 -CheckOnly` | 0 | `ok: check` |
 
-The run at 4f241fb is from before the theta bound and its test. The run at 094c4e3 includes the theta bound but is from before the window test covered every window and prefix. No focused run of `blood.exe test -k "grouped attention"` is recorded at either commit, so the fixture identity and the measured gaps are not known yet, and no test failure is recorded either. Record the commit, the commands with their exit codes, the fixture identity and the `measure gqa` lines of the first passing focused run here.
+The run at 4f241fb is from before the theta bound and its test. The run at 094c4e3 includes the theta bound but is from before the window test covered every window and prefix. The runs at 67177ab include both. `coordinator:focused-tests.ps1` is the maintainer's test runner, which is not in this repository. The `blood.exe test -k "grouped attention"` command above selects the same tests by name.
+
+### Measured at 67177ab
+
+Full revision `67177ab60e5cda8f132525b9f26e38f79fba6e8f`. Fixture v1 has the BLAKE3 identity `6fa6a97976938fc22decf96e41233cb948a604a4d5a0eff75b9da4c67e204793`. It names the 4-over-2-head fixture only. The other shapes use the same input formula and have no printed identity.
+
+| Largest absolute difference | Measured | Bound |
+| --- | --- | --- |
+| Forward against the dense float64 reference | 9.349519380918991e-8 | 1e-5 |
+| Forward against the Qwen3 reference attention | 9.349519380918991e-8 | 1e-5 |
+| 66 windows against the dense float64 reference | 7.06851353005078e-8 | 1e-5 |
+| `dq`, `dk` and `dv` against central differences | 2.8893532899587626e-7 | 1e-4 |
+| Shared `dk` and `dv` against the sum over repeated heads | 2.980232238769531e-7 | 1e-5 |
+| Shared `dk` and `dv` against the sum over two windows | 2.384185791015625e-7 | 1e-5 |
+
+All eight focused tests passed, with no failures, skips or refusals. The equal-bits checks, the refusals and the counterexamples, including the wrong rotation, are assertions in those tests and print no number.
