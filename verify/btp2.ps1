@@ -1,6 +1,7 @@
 #Requires -Version 7.4
 # BTP2 (btp2.blood, docs/btp2.md): generate a file, load it by path in bounded memory, refuse each broken variant with its own
-# typed error, and open it in the CPU worker. Default is a small shape (2 layers, width 128, 200 positions), which runs in CI after
+# typed error, and open it in the CPU worker. It also checks that the root package needs no file access under the Scheduler grant
+# and runs btp2_tests.blood and runtime/btp2_file_tests.blood. Default is a small shape (2 layers, width 128, 200 positions), which runs in CI after
 # the CPU worker build. -Xl generates the GPT-2 XL shape (48 layers, width 1,600, 25 heads of 64, 1,024 positions, 50,257 tokens,
 # about 6.23 GB), loads it, records the peak, refuses two one-byte edits of it and deletes it. Hold the bigmem lock for -Xl and
 # have 7 GB of free disk and 9 GB of free memory. Output goes to a new folder in runs/; -Xl leaves result.json there.
@@ -13,14 +14,32 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $PSScriptRoot
 . "$root/scripts/windows.ps1"
-$old = $env:Path,$env:BLOOD_CC,$env:LIB
+$old = $env:Path,$env:BLOOD_CC,$env:LIB,$env:BLOOD_GIT
 $dir = (New-Item -ItemType Directory -Path "$root/runs/btp2-$([guid]::NewGuid().ToString('n'))").FullName
 Write-Host "Results in runs/$(Split-Path $dir -Leaf)"
 New-Item -ItemType Directory -Path "$dir/lib","$dir/app" | Out-Null
 Get-ChildItem "$root/*.blood" -File | Where-Object { $_.Name -ne 'workspace.blood' -and $_.Name -notmatch '^checks|_tests' } | Copy-Item -Destination "$dir/lib"
 'Workspace { members: ["lib","app"] }' | Set-Content "$dir/workspace.blood" -Encoding ascii
 'Package { name: "btp2_check", entry: "btp2_check.main", deps: [Dep { name: "bloodtorch", source: .Path { path: "../lib" }, caps: [] }] }' | Set-Content "$dir/app/package.blood" -Encoding ascii
+Copy-Item "$root/runtime/btp2_file.blood" "$dir/lib"
 Copy-Item "$PSScriptRoot/btp2.blood.txt" "$dir/app/main.blood"
+# A consumer that installs the root modules alone from a Git URL with only the Scheduler grant, as CI's consumer check does. A
+# path dependency in a workspace does not enforce the grant, so the library is committed to a local repository and added by URL.
+$plain = "$dir/plain"
+New-Item -ItemType Directory -Path "$plain/lib","$plain/app" | Out-Null
+Get-ChildItem "$root/*.blood" -File | Where-Object { $_.Name -ne 'workspace.blood' -and $_.Name -notmatch '^checks|_tests' } | Copy-Item -Destination "$plain/lib"
+git -C "$plain/lib" init -q
+git -C "$plain/lib" add -A
+git -C "$plain/lib" -c user.name=check -c user.email=check@example.invalid commit -q -m lib
+$env:BLOOD_GIT = (Get-Command git).Source
+$rev = git -C "$plain/lib" rev-parse HEAD
+'Package { name: "plain", entry: "plain.main" }' | Set-Content "$plain/app/package.blood" -Encoding ascii
+"namespace plain`n`npub fn main() -> u8 { if bloodtorch.BTP2_CHUNK == 0 { 1 } else { 0 } }`n" | Set-Content "$plain/app/main.blood" -Encoding ascii
+# The same root modules, the file module and the BTP2 tests in one package, for blood test.
+$suite = "$dir/suite"
+New-Item -ItemType Directory -Path $suite | Out-Null
+Get-ChildItem "$root/*.blood" -File | Where-Object { $_.Name -ne 'workspace.blood' -and $_.Name -notmatch '^checks|_tests' } | Copy-Item -Destination $suite
+Copy-Item "$root/btp2_tests.blood","$root/runtime/btp2_file.blood","$root/runtime/btp2_file_tests.blood" $suite
 $shape = if ($Xl) { @{layers=48;width=1600;head=64;merges=50000;positions=1024} } else { @{layers=2;width=128;head=64;merges=300;positions=200} }
 $identity = [uint64]1311768467294899695
 $MiB = 1MB
@@ -32,6 +51,7 @@ $meta = [ordered]@{
     shape = ($shape.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ','
     program_sha256 = (Get-FileHash "$PSScriptRoot/btp2.blood.txt").Hash
     model_sha256 = (Get-FileHash "$root/btp2.blood").Hash
+    file_module_sha256 = (Get-FileHash "$root/runtime/btp2_file.blood").Hash
     chunk_bytes = 1048576
 }
 function Invoke-Program([string[]]$Arguments, [int]$Code = 0) {
@@ -55,6 +75,22 @@ try {
     $env:Path = "$root/.tools/bin;$root/.tools/llvm/bin;$env:WINDIR/System32"
     $env:BLOOD_CC = "$root/.tools/llvm/bin/clang-23.exe"
     $env:LIB = "$msvc\lib\x64;$sdk\ucrt\x64;$sdk\um\x64;$env:LIB"
+    # The root package must check with only the Scheduler grant: file access lives in runtime/btp2_file.blood.
+    Push-Location "$plain/app"
+    try {
+        $restricted = $env:Path
+        # Git needs the full path to clone from a file URL.
+        $env:Path = "$root/.tools/bin;$($old[0])"
+        $added = @(blood pkg add "file:///$("$plain/lib" -replace '\\','/')" --rev $rev --name bloodtorch --caps Scheduler 2>&1)
+        $env:Path = $restricted
+        if ($LASTEXITCODE) { throw "Could not add the root package by URL: $($added -join '; ')" }
+        $refused = @(blood check 2>&1)
+        if ($LASTEXITCODE) { throw "The root package does not check with only the Scheduler grant: $($refused -join '; ')" }
+    } finally { Pop-Location }
+    # The BTP2 tests: the byte-level ones and those that write and read files in memory.
+    Push-Location $suite
+    try { $tests = @(blood test); if ($LASTEXITCODE) { throw "BTP2 tests failed: $($tests -join '; ')" } } finally { Pop-Location }
+    Write-Host ($tests | Select-Object -Last 3 | Out-String).Trim()
     blood build btp2_check.main --release -o btp2.exe | Out-Null
     if ($LASTEXITCODE) { throw 'Build failed' }
     $env:Path = $old[0]
@@ -146,8 +182,11 @@ try {
         if (($a[1].logits -join ',') -ne ($b[1].logits -join ',') -or $b[1].logits.Count -ne 257 -or $b[0].config.position -ne 'absolute') { throw 'The worker answers differently for BTP2 and BTP1' }
         # Wrong or missing tokenizer identity: the worker refuses the open.
         $null = Invoke-WorkerFixture @(@{base="$dir/w2.btp2";docs=@();tokenizer_identity=$identity-1}) 'std.Malformed'
-        $null = Invoke-WorkerFixture @(@{base="$dir/w2.btp2";docs=@()}) 'std.Malformed'
-        $worker = 'same logits as BTP1; wrong and missing identity refused'
+        $null = Invoke-WorkerFixture @(@{base="$dir/w2.btp2";docs=@()}) 'std.json.Bad'
+        $null = Invoke-WorkerFixture @(@{base="$dir/w2.btp2";docs=@();tokenizer_identity=0}) 'std.Malformed'
+        # A BTP1 base needs no identity, as before.
+        $null = Invoke-WorkerFixture @(@{base="$dir/w1.btp";docs=@()},$ask)
+        $worker = 'same logits as BTP1; wrong, missing and zero identity refused'
     } else { $worker = 'not run' }
     $meta.finished_utc = [datetime]::UtcNow.ToString('o')
     $meta.file_bytes = $length
@@ -166,7 +205,7 @@ try {
     if ($Xl) { Remove-Item -LiteralPath $file; if (Test-Path $file) { throw 'Could not delete the generated file' } }
 } finally {
     Pop-Location
-    $env:Path,$env:BLOOD_CC,$env:LIB = $old
+    $env:Path,$env:BLOOD_CC,$env:LIB,$env:BLOOD_GIT = $old
 }
 Write-Output "BTP2 $($meta.shape): generated, loaded by path within the stated memory bound, refused each broken variant with its own error, BTP1 readers refuse BTP2 ($oldReader), worker: $worker"
 exit 0

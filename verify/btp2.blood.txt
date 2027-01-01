@@ -31,6 +31,7 @@ fn name(e: bloodtorch.Btp2Error) -> str {
         .Shape => "Shape",
         .Tokenizer { .. } => "Tokenizer",
         .Merges => "Merges",
+        .Identity => "Identity",
         .Value { .. } => "Value",
         .Io => "Io",
         .Unsupported => "Unsupported",

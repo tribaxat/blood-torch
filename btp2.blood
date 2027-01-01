@@ -1,6 +1,8 @@
 namespace bloodtorch
 
-// BTP2: the frozen GPT-2 interchange for bases too large for BTP1 (docs/btp2.md). Little endian. A 56-byte header, the merge
+// BTP2: the frozen GPT-2 interchange for bases too large for BTP1 (docs/btp2.md). Little endian.
+// This module works on bytes and holds no file access, so that a package that installs BloodTorch with only the Scheduler
+// grant can check it. The functions that open, read and write files are in runtime/btp2_file.blood, for the worker. A 56-byte header, the merge
 // pairs, then FP32 values: the tensors of the BTP1 layout in the order of GPT.count, but with `positions` rows of the position
 // table (1 to 1024) in place of its 128 rows. The file is read by path in chunks, so the only large allocation is the parameter
 // buffer. BTP1 is unchanged; its reader refuses BTP2 on the magic.
@@ -35,6 +37,8 @@ enum Btp2Error {
     Tokenizer { stored: u64, expected: u64 },
     // A merge pair that does not build a tokenizer.
     Merges,
+    // Tokenizer identity 0, in the file or named by the caller: 0 is not an identity.
+    Identity,
     // A weight that is NaN or infinite, at this value index.
     Value { at: u64 },
     // The file could not be opened or read.
@@ -54,6 +58,7 @@ fn Btp2Error.message(e: Btp2Error) -> str {
         .Shape => "shape outside the BTP2 limits",
         .Tokenizer { stored, expected } => "tokenizer identity ${stored}, expected ${expected}",
         .Merges => "merge table does not build a tokenizer",
+        .Identity => "tokenizer identity 0 is not allowed",
         .Value { at } => "non-finite weight at value ${at}",
         .Io => "file could not be read",
         .Unsupported => "not supported",
@@ -85,6 +90,19 @@ fn Btp2Header.length(h: Btp2Header) -> u64 { BTP2_HEADER+8*(h.g.vocab-257)+4*h.v
 // of the file, zero after them. `wpe` holds all `positions` rows. Gpt2Tape.with_positions(g, flat, wpe) takes both.
 struct Btp2Model { g: GPT, flat: Vec<f32>, wpe: Vec<f32>, positions: u64, tok: Tokenizer, identity: u64 }
 
+// The header and the merge pairs, as they start the file. Refuses a shape the reader would refuse, a merge count that is not
+// vocab-257 and identity 0.
+fn btp2_prefix(h: Btp2Header, merges: [Merge]) -> std.bytes.Bytes fails { Btp2Error } {
+    if !btp2_shape_error(h.g,h.positions).is_empty() || merges.len() != h.g.vocab-257 { fail Btp2Error.Shape }
+    if h.identity == 0 { fail Btp2Error.Identity }
+    let b = btp2_header_bytes(h)
+    for m in merges {
+        b.push_u32_le(m.left.to_u32())
+        b.push_u32_le(m.right.to_u32())
+    }
+    b
+}
+
 priv fn btp2_header_bytes(h: Btp2Header) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.with_capacity(BTP2_HEADER)
     b.push_str("BTP2")
@@ -101,62 +119,44 @@ priv fn btp2_header_bytes(h: Btp2Header) -> std.bytes.Bytes {
     b
 }
 
-// Creates `path` (it must not exist), writes the header and the merges and returns the descriptor. Append the values
-// with btp2_append, then btp2_finish. For generators whose weights do not fit in memory; btp2_save is the small case.
-fn btp2_create(path: str, h: Btp2Header, merges: [Merge]) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError, Btp2Error } {
-    if !btp2_shape_error(h.g,h.positions).is_empty() || merges.len() != h.g.vocab-257 { fail Btp2Error.Shape }
-    let fd = std.sys.Fs.open(path,.CreateNew)?
-    errdefer std.sys.Fs.close_quiet(move fd)
-    let b = btp2_header_bytes(h)
-    for m in merges {
-        b.push_u32_le(m.left.to_u32())
-        b.push_u32_le(m.right.to_u32())
-    }
-    std.sys.Fs.write_all(fd,b.view_of())?
-    fd
-}
-
-// Appends values, 64 KiB at a time. A non-finite value is refused before it is written.
-fn btp2_append(fd: std.os.Fd, values: [f32]) needs { std.sys.Fs } fails { std.sys.IoError, Btp2Error } {
-    let chunk = std.bytes.Bytes.with_capacity(65536)
+// Appends `values` as FP32 to `chunk`. A non-finite value is refused, at `first` plus its index, before it is written.
+fn btp2_pack(values: [f32], first: u64, mut chunk: std.bytes.Bytes) fails { Btp2Error } {
     for i in 0..values.len() {
-        if !std.f32.is_finite(values[i]) { fail Btp2Error.Value { at: i } }
+        if !std.f32.is_finite(values[i]) { fail Btp2Error.Value { at: first+i } }
         chunk.push_u32_le(values[i].to_bits())
-        if chunk.len() == 65536 {
-            std.sys.Fs.write_all(fd,chunk.view_of())?
-            chunk.clear()
-        }
     }
-    if !chunk.is_empty() { std.sys.Fs.write_all(fd,chunk.view_of())? }
 }
 
-// Closes the file after checking that exactly the declared length was written.
-fn btp2_finish(move fd: std.os.Fd, h: Btp2Header) needs { std.sys.Fs } fails { std.sys.IoError, Btp2Error } {
-    defer std.sys.Fs.close(move fd)?
-    btp2_check_written(fd,h)?
-}
-
-priv fn btp2_check_written(fd: std.os.Fd, h: Btp2Header) needs { std.sys.Fs } fails { std.sys.IoError, Btp2Error } {
-    let size = std.sys.Fs.size(fd)?
-    std.sys.Fs.sync(fd,.Stable)?
+// The length a finished file must have: `size` bytes were written.
+fn btp2_check_size(size: u64, h: Btp2Header) fails { Btp2Error } {
     if size != h.length() { fail Btp2Error.Size { declared: size, expected: h.length() } }
 }
 
-// Writes a whole model held in memory: `flat` in the layout of GPT.count (its 128 position rows are ignored) and `wpe`,
-// `positions` rows of `width` values.
-fn btp2_save(path: str, h: Btp2Header, merges: [Merge], flat: [f32], wpe: [f32]) needs { std.sys.Fs } fails { std.sys.IoError, Btp2Error } {
-    let w = h.g.width
-    if flat.len() != h.g.count() || wpe.len() != h.positions*w { fail Btp2Error.Unsupported }
-    let fd = btp2_create(path,h,merges)?
-    defer std.sys.Fs.close(move fd)?
-    btp2_append(fd,flat[0..h.g.memory_offset()])?
-    btp2_append(fd,wpe)?
-    btp2_check_written(fd,h)?
+// `count` FP32 values from `chunk` into dst[from..]. `index` is the value index of the first one in the file, for the error.
+fn btp2_unpack(chunk: [u8], count: u64, mut dst: [f32], from: u64, index: u64) fails { Btp2Error } {
+    let r = std.bytes.Reader.new(chunk)
+    for i in 0..count {
+        let x = std.f32.from_bits(r.u32_le() ?? 0x7fc00000)
+        if !std.f32.is_finite(x) { fail Btp2Error.Value { at: index+i } }
+        dst[from+i] = x
+    }
+}
+
+// The tokenizer of the `n` merge pairs at the start of `bytes`.
+fn btp2_tokenizer(bytes: [u8], n: u64) -> Tokenizer fails { Btp2Error } {
+    let r = std.bytes.Reader.new(bytes)
+    let pairs = Vec.new<Merge>()
+    for _ in 0..n {
+        let left = (r.u32_le() ?? 0).to_u64()
+        let right = (r.u32_le() ?? 0).to_u64()
+        pairs.push(Merge { left, right })
+    }
+    try { Tokenizer.from_pairs(pairs,true)? } catch { std.Malformed { .. } => fail Btp2Error.Merges }
 }
 
 // Every check before an allocation: the header, the dtype, the shape, the declared sizes against the shape, the limit and the
-// file length, the tokenizer identity. `length` is the file length. Returns the header on success.
-priv fn btp2_check(head: [u8], length: u64, expected: u64, limit: u64) -> Btp2Header fails { Btp2Error } {
+// file length, the tokenizer identity (neither may be 0). `length` is the file length. Returns the header on success.
+fn btp2_check(head: [u8], length: u64, expected: u64, limit: u64) -> Btp2Header fails { Btp2Error } {
     if length < 4 || head.len() < 4 { fail Btp2Error.Truncated { length, needed: BTP2_HEADER } }
     let r = std.bytes.Reader.new(head)
     let magic = r.u32_le() ?? 0
@@ -185,76 +185,9 @@ priv fn btp2_check(head: [u8], length: u64, expected: u64, limit: u64) -> Btp2He
     if declared > limit { fail Btp2Error.Oversized { length: declared, limit } }
     if length < declared { fail Btp2Error.Truncated { length, needed: declared } }
     if length > declared { fail Btp2Error.Oversized { length, limit: declared } }
+    if identity == 0 || expected == 0 { fail Btp2Error.Identity }
     if identity != expected { fail Btp2Error.Tokenizer { stored: identity, expected } }
     h
-}
-
-// Reads `count` FP32 values at file offset `at` into dst[from..], one chunk at a time. `index` is the value index of the first
-// one in the file, for the error.
-priv fn btp2_read_values(fd: std.os.Fd, at: u64, mut dst: [f32], from: u64, count: u64, index: u64, mut chunk: std.bytes.Bytes)
-    needs { std.sys.Fs } fails { std.sys.IoError, Btp2Error } {
-    let per = BTP2_CHUNK/4
-    let done: u64 = 0
-    while done < count {
-        let take = std.num.min(count-done,per)
-        chunk.clear()
-        if std.sys.Fs.read_at(fd,at+4*done,4*take,mut chunk)? != 4*take {
-            fail Btp2Error.Truncated { length: at+4*done, needed: at+4*(done+take) }
-        }
-        let r = std.bytes.Reader.new(chunk.view_of())
-        for i in 0..take {
-            let x = std.f32.from_bits(r.u32_le() ?? 0x7fc00000)
-            if !std.f32.is_finite(x) { fail Btp2Error.Value { at: index+done+i } }
-            dst[from+done+i] = x
-        }
-        done = done+take
-    }
-}
-
-// Reads and checks only the header of the file at `path`, allocating nothing beyond the 56 header bytes.
-fn btp2_inspect(path: str, expected: u64, limit: u64) -> Btp2Header needs { std.sys.Fs } fails { std.sys.IoError, Btp2Error } {
-    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
-    defer std.sys.Fs.close_quiet(move fd)
-    let stat = std.sys.Fs.stat_fd(fd)?
-    if stat.kind != .File { fail Btp2Error.Format }
-    let head = std.bytes.Bytes.with_capacity(BTP2_HEADER)
-    let _ = std.sys.Fs.read_at(fd,0,BTP2_HEADER,mut head)?
-    btp2_check(head.view_of(),stat.len,expected,limit)?
-}
-
-// Loads the BTP2 file at `path` in chunks of BTP2_CHUNK bytes. `expected` is the tokenizer identity the caller names and
-// `limit` the largest file it accepts. Every refusal above comes before the parameter buffer is allocated. Peak memory is
-// 4*g.count() bytes for `flat`, 4*positions*width for `wpe`, one chunk, the merge table and the tokenizer.
-fn btp2_load(path: str, expected: u64, limit: u64) -> Btp2Model needs { std.sys.Fs } fails { std.sys.IoError, Btp2Error } {
-    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
-    defer std.sys.Fs.close_quiet(move fd)
-    let stat = std.sys.Fs.stat_fd(fd)?
-    if stat.kind != .File { fail Btp2Error.Format }
-    let chunk = std.bytes.Bytes.with_capacity(BTP2_CHUNK)
-    let _ = std.sys.Fs.read_at(fd,0,BTP2_HEADER,mut chunk)?
-    let h = btp2_check(chunk.view_of(),stat.len,expected,limit)?
-    let g = h.g
-    let w = g.width
-    let n = g.vocab-257
-    chunk.clear()
-    if std.sys.Fs.read_at(fd,BTP2_HEADER,8*n,mut chunk)? != 8*n { fail Btp2Error.Truncated { length: stat.len, needed: h.length() } }
-    let r = std.bytes.Reader.new(chunk.view_of())
-    let pairs = Vec.new<Merge>()
-    for _ in 0..n {
-        let left = (r.u32_le() ?? 0).to_u64()
-        let right = (r.u32_le() ?? 0).to_u64()
-        pairs.push(Merge { left, right })
-    }
-    let tok = try { Tokenizer.from_pairs(pairs,true)? } catch { std.Malformed { .. } => fail Btp2Error.Merges }
-    let base = BTP2_HEADER+8*n
-    let head = g.memory_offset()
-    let flat = zeros(g.count())
-    btp2_read_values(fd,base,mut flat,0,head,0,mut chunk)?
-    let wpe = zeros(h.positions*w)
-    btp2_read_values(fd,base+4*head,mut wpe,0,h.positions*w,head,mut chunk)?
-    let keep = std.num.min(h.positions,128)*w
-    for i in 0..keep { flat[head+i] = wpe[i] }
-    Btp2Model { g, flat, wpe, positions: h.positions, tok, identity: h.identity }
 }
 
 // The model as the frozen CPU worker state. The worker's forward keeps 128 positions, so a table of fewer rows is refused
@@ -262,10 +195,4 @@ fn btp2_load(path: str, expected: u64, limit: u64) -> Btp2Model needs { std.sys.
 fn Btp2Model.frozen(move m: Btp2Model, seed: u64) -> TrainingState fails { Btp2Error } {
     if m.positions < 128 || seed == 0 || seed >= 2147483647 { fail Btp2Error.Unsupported }
     TrainingState { g: m.g, p: m.flat, tok: m.tok, average: Vec.new<f32>(), opt: AdamW.new(0), rng: Random { state: seed } }
-}
-
-// btp2_load and Btp2Model.frozen with one error type: a file that cannot be opened or read is Btp2Error.Io.
-fn btp2_frozen_state(path: str, expected: u64, limit: u64, seed: u64) -> TrainingState needs { std.sys.Fs } fails { Btp2Error } {
-    let m = try { btp2_load(path,expected,limit)? } catch { std.sys.IoError { .. } => fail Btp2Error.Io, e => fail e }
-    m.frozen(seed)?
 }

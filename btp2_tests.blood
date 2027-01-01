@@ -1,243 +1,74 @@
 namespace bloodtorch
 
-// BTP2 (btp2.blood) on tiny models in memory. Every refusal is built by editing one field of a valid file, so each case
-// has a valid control (the unedited file loads) and names its own typed error.
+// BTP2 on bytes (btp2.blood), which needs no file access. The cases that write and read files are in
+// runtime/btp2_file_tests.blood and run under verify/btp2.ps1.
 
-const B2_ID: u64 = 0x1234567890abcdef
+const B2B_ID: u64 = 0x1234567890abcdef
 
-priv fn b2_config(width: u64) -> GPT { GPT { layers: 1, width, vocab: 259, absolute_head: 8 } }
+priv fn b2b_config() -> GPT { GPT { layers: 1, width: 16, vocab: 259, absolute_head: 8 } }
 
-priv fn b2_merges() -> Vec<Merge> {
+priv fn b2b_merges() -> Vec<Merge> {
     let m = Vec.new<Merge>()
     m.push(Merge { left: 65, right: 66 })
     m.push(Merge { left: 257, right: 67 })
     m
 }
 
-// Values that differ everywhere, so that a shifted or dropped value changes a comparison.
-priv fn b2_values(n: u64, salt: u64) -> Vec<f32> {
-    let v = zeros(n)
-    for i in 0..n { v[i] = ((i*31+salt)%1009).to_f32()*0.001-0.5 }
-    v
+priv fn b2b_checked(head: [u8], length: u64, expected: u64, limit: u64) -> Option<Btp2Error> {
+    try { let _ = btp2_check(head,length,expected,limit)?; Option.None } catch { e => .Some(e) }
 }
 
-// Writes a file of `positions` rows and returns what was written: flat (128 rows of garbage the writer must ignore), wpe.
-priv fn b2_write(path: str, g: GPT, positions: u64) -> Vec<f32> needs { std.sys.Fs } fails { std.sys.IoError, Btp2Error } {
-    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
-    let h = Btp2Header { g, positions, identity: B2_ID }
-    let wpe = b2_values(positions*g.width,7)
-    btp2_save(path,h,b2_merges(),b2_values(g.count(),3),wpe)?
-    wpe
+test "BTP2 prefix bytes pass the reader's checks and are refused for identity 0 or a wrong merge count" {
+    let h = Btp2Header { g: b2b_config(), positions: 2, identity: B2B_ID }
+    let bytes = btp2_prefix(h,b2b_merges())?
+    assert bytes.len() == 56+16
+    let head = bytes.view_of()[0..56]
+    let parsed = btp2_check(head,h.length(),B2B_ID,1000000)?
+    assert parsed.positions == 2 && parsed.identity == B2B_ID && parsed.g.vocab == 259 && parsed.values() == h.values()
+    // The same header with the identity 0 in it, and the identity 0 named by the caller.
+    assert b2b_checked(head,h.length(),0,1000000) == .Some(Btp2Error.Identity)
+    assert b2b_checked(head,h.length(),B2B_ID+1,1000000) == .Some(Btp2Error.Tokenizer { stored: B2B_ID, expected: B2B_ID+1 })
+    let zero: Option<Btp2Error> = try { let _ = btp2_prefix(Btp2Header { g: b2b_config(), positions: 2, identity: 0 },b2b_merges())?; Option.None } catch { e => .Some(e) }
+    assert zero == .Some(Btp2Error.Identity)
+    let few = Vec.new<Merge>()
+    let wrong: Option<Btp2Error> = try { let _ = btp2_prefix(h,few)?; Option.None } catch { e => .Some(e) }
+    assert wrong == .Some(Btp2Error.Shape)
 }
 
-priv fn b2_refusal(path: str, expected: u64, limit: u64) -> Option<Btp2Error> needs { std.sys.Fs } {
-    try { let _ = btp2_load(path,expected,limit)?; Option.None } catch { std.sys.IoError { .. } => Option.None, e => .Some(e) }
+test "BTP2 values pack and unpack exactly and a non-finite value is refused at its index" {
+    let values = Vec.new<f32>()
+    for i in 0..5 { values.push(i.to_f32()*0.25-0.5) }
+    let chunk = std.bytes.Bytes.new()
+    btp2_pack(values,0,mut chunk)?
+    assert chunk.len() == 20
+    let out = zeros(8)
+    btp2_unpack(chunk.view_of(),5,mut out,2,100)?
+    for i in 0..5 { assert out[2+i] == values[i] }
+    assert out[0] == 0.0 && out[7] == 0.0
+    values[3] = std.f32.from_bits(0x7f800000)
+    let bad = std.bytes.Bytes.new()
+    let packed: Option<Btp2Error> = try { btp2_pack(values,10,mut bad)?; Option.None } catch { e => .Some(e) }
+    assert packed == .Some(Btp2Error.Value { at: 13 })
+    let nan = std.bytes.Bytes.new()
+    nan.push_u32_le(0x7fc00000)
+    let unpacked: Option<Btp2Error> = try { btp2_unpack(nan.view_of(),1,mut out,0,40)?; Option.None } catch { e => .Some(e) }
+    assert unpacked == .Some(Btp2Error.Value { at: 40 })
 }
 
-priv fn b2_put32(mut bytes: Vec<u8>, at: u64, v: u32) {
-    for i in 0..4 { bytes[at+i] = ((v>>(8*i.to_u32()))&255).to_u8() }
+test "BTP2 merge pairs build a tokenizer and a pair that does not is refused" {
+    let prefix = btp2_prefix(Btp2Header { g: b2b_config(), positions: 1, identity: 1 },b2b_merges())?
+    let tok = btp2_tokenizer(prefix.view_of()[56..72],2)?
+    assert tok.merges.len() == 2 && tok.merges[1].left == 257
+    let bad = std.bytes.Bytes.new()
+    bad.push_u32_le(300)
+    bad.push_u32_le(1)
+    let refused: Option<Btp2Error> = try { let _ = btp2_tokenizer(bad.view_of(),1)?; Option.None } catch { e => .Some(e) }
+    assert refused == .Some(Btp2Error.Merges)
 }
 
-priv fn b2_put64(mut bytes: Vec<u8>, at: u64, v: u64) {
-    for i in 0..8 { bytes[at+i] = ((v>>(8*i))&255).to_u8() }
-}
-
-// A valid 2-position-row file with one edit, then loaded with the right identity and a large limit.
-priv fn b2_edited(path: str, which: str) -> Option<Btp2Error> needs { std.sys.Fs } fails { std.sys.IoError, Btp2Error } {
-    let _ = b2_write(path,b2_config(16),2)?
-    let bytes = std.sys.Fs.read(path)?
-    b2_edit(mut bytes,which)
-    std.sys.Fs.write(path,bytes)?
-    b2_refusal(path,B2_ID,1000000)
-}
-
-priv fn b2_edit(mut b: Vec<u8>, which: str) {
-    if which == "version3" { b[3] = 0x33 }
-    if which == "version1" { b[3] = 0x31 }
-    if which == "not_btp" { b[0] = 0x58 }
-    if which == "not_digit" { b[3] = 0x41 }
-    if which == "f16" { b2_put32(mut b,28,2) }
-    if which == "dtype_zero" { b2_put32(mut b,28,0) }
-    if which == "zero_layers" { b2_put32(mut b,4,0) }
-    if which == "width_huge" { b2_put32(mut b,8,4096*1024) }
-    if which == "head_seven" { b2_put32(mut b,12,7) }
-    if which == "zero_positions" { b2_put32(mut b,24,0) }
-    if which == "many_positions" { b2_put32(mut b,24,1025) }
-    if which == "nan_epsilon" { b2_put32(mut b,16,0x7fc00000) }
-    if which == "values_plus_one" { b2_put64(mut b,40,b2_get64(b,40)+1) }
-    if which == "length_plus_one" { b2_put64(mut b,48,b2_get64(b,48)+1) }
-    if which == "identity" { b2_put64(mut b,32,B2_ID+1) }
-    if which == "nan_weight" { b2_put32(mut b,b.len()-4,0x7fc00000) }
-    if which == "bad_merge" { b2_put32(mut b,56,300) }
-    if which == "drop_last" { let _ = b.pop() ?? 0 }
-    if which == "add_byte" { b.push(0) }
-}
-
-priv fn b2_get64(b: Vec<u8>, at: u64) -> u64 {
-    let v: u64 = 0
-    for i in 0..8 { v = v+(b[at+i].to_u64()<<(8*i)) }
-    v
-}
-
-priv fn b2_is(got: Option<Btp2Error>, want: Btp2Error) -> bool {
-    match got { .Some(e) => e == want, .None => false }
-}
-
-test "BTP2 loads every value and the position table at the stored length" {
-    provide { std.sys.MemFs } {
-        for positions in [1u64,64,128,200] {
-            let g = b2_config(16)
-            let wpe = b2_write("m.btp2",g,positions)?
-            let m = btp2_load("m.btp2",B2_ID,1000000)?
-            assert m.positions == positions && m.wpe.len() == positions*16 && m.identity == B2_ID
-            assert m.g.layers == 1 && m.g.width == 16 && m.g.vocab == 259 && m.g.absolute_head == 8 && m.g.epsilon == 0.00001
-            assert m.flat.len() == g.count() && m.tok.merges.len() == 2 && m.tok.merges[1].left == 257
-            let written = b2_values(g.count(),3)
-            let head = g.memory_offset()
-            for i in 0..head { assert m.flat[i] == written[i] }
-            for i in 0..wpe.len() { assert m.wpe[i] == wpe[i] }
-            // flat carries the first min(positions,128) rows and zero after them: no row is invented.
-            for i in 0..128*16 {
-                let want: f32 = if i < std.num.min(positions,128)*16 { wpe[i] } else { 0.0 }
-                assert m.flat[head+i] == want
-            }
-        }
-    }
-}
-
-test "BTP2 is refused for each broken header field with its own typed error" {
-    provide { std.sys.MemFs } {
-        assert b2_edited("a.btp2","nothing")?.is_none()
-        assert b2_is(b2_edited("b.btp2","version3")?,.Version { found: 3 })
-        assert b2_is(b2_edited("c.btp2","version1")?,.Version { found: 1 })
-        assert b2_is(b2_edited("d.btp2","not_btp")?,.Format)
-        assert b2_is(b2_edited("e.btp2","not_digit")?,.Format)
-        assert b2_is(b2_edited("f.btp2","f16")?,.Dtype { code: 2 })
-        assert b2_is(b2_edited("g.btp2","dtype_zero")?,.Dtype { code: 0 })
-        assert b2_is(b2_edited("h.btp2","zero_layers")?,.Shape)
-        assert b2_is(b2_edited("i.btp2","width_huge")?,.Shape)
-        assert b2_is(b2_edited("j.btp2","head_seven")?,.Shape)
-        assert b2_is(b2_edited("k.btp2","zero_positions")?,.Shape)
-        assert b2_is(b2_edited("l.btp2","many_positions")?,.Shape)
-        assert b2_is(b2_edited("m.btp2","nan_epsilon")?,.Shape)
-        assert b2_edited("n.btp2","identity")? == .Some(Btp2Error.Tokenizer { stored: B2_ID+1, expected: B2_ID })
-        assert b2_is(b2_edited("o.btp2","nan_weight")?,.Value { at: b2_config(16).count()-128*16+2*16-1 })
-        assert b2_is(b2_edited("p.btp2","bad_merge")?,.Merges)
-    }
-}
-
-test "BTP2 declared sizes that disagree with the shape or the file are refused" {
-    provide { std.sys.MemFs } {
-        let g = b2_config(16)
-        let values = g.count()-128*16+2*16
-        let length = 56+16+4*values
-        assert b2_edited("a.btp2","values_plus_one")? == .Some(Btp2Error.Size { declared: values+1, expected: values })
-        assert b2_edited("b.btp2","length_plus_one")? == .Some(Btp2Error.Size { declared: length+1, expected: length })
-        assert b2_edited("c.btp2","drop_last")? == .Some(Btp2Error.Truncated { length: length-1, needed: length })
-        assert b2_edited("d.btp2","add_byte")? == .Some(Btp2Error.Oversized { length: length+1, limit: length })
-        // The caller's limit applies to the declared length, before the file is read.
-        let _ = b2_write("e.btp2",g,2)?
-        assert b2_refusal("e.btp2",B2_ID,length-1) == .Some(Btp2Error.Oversized { length, limit: length-1 })
-        assert b2_refusal("e.btp2",B2_ID,length).is_none()
-    }
-}
-
-test "a truncated header and a header that declares 6 GB are refused before anything is allocated" {
-    provide { std.sys.MemFs } {
-        let _ = b2_write("s.btp2",b2_config(16),2)?
-        let bytes = std.sys.Fs.read("s.btp2")?
-        for cut in [0u64,3,55] {
-            let part = Vec.new<u8>()
-            for i in 0..cut { part.push(bytes[i]) }
-            std.sys.Fs.write("t.btp2",part)?
-            assert b2_refusal("t.btp2",B2_ID,1000000) == .Some(Btp2Error.Truncated { length: cut, needed: 56 })
-        }
-        // A short file that starts as BTP1 is a version error, not a truncation: the magic is read first.
-        let one = Vec.new<u8>()
-        for i in 0..20 { one.push(if i == 3 { 0x31 } else { bytes[i] }) }
-        std.sys.Fs.write("u.btp2",one)?
-        assert b2_refusal("u.btp2",B2_ID,1000000) == .Some(Btp2Error.Version { found: 1 })
-        // GPT-2 XL shape, positions 1024: the header alone. Loading would need 6.23 GB; the refusal comes from the length.
-        let xl = Btp2Header { g: GPT { layers: 48, width: 1600, vocab: 50257, absolute_head: 64 }, positions: 1024, identity: B2_ID }
-        let head = std.bytes.Bytes.new()
-        head.push_str("BTP2")
-        head.push_u32_le(48)
-        head.push_u32_le(1600)
-        head.push_u32_le(64)
-        head.push_u32_le(xl.g.epsilon.to_bits())
-        head.push_u32_le(50000)
-        head.push_u32_le(1024)
-        head.push_u32_le(1)
-        head.push_u64_le(B2_ID)
-        head.push_u64_le(xl.values())
-        head.push_u64_le(xl.length())
-        std.sys.Fs.write("xl.btp2",std.bytes.Bytes.into_vec(move head))?
-        assert b2_refusal("xl.btp2",B2_ID,8000000000) == .Some(Btp2Error.Truncated { length: 56, needed: xl.length() })
-        assert b2_refusal("xl.btp2",B2_ID,1000000000) == .Some(Btp2Error.Oversized { length: xl.length(), limit: 1000000000 })
-    }
-}
-
-test "BTP2 writer refuses a shape the reader would refuse and a non-finite weight" {
-    provide { std.sys.MemFs } {
-        let g = b2_config(16)
-        let bad: Option<Btp2Error> = try { btp2_save("w.btp2",Btp2Header { g, positions: 0, identity: 1 },b2_merges(),b2_values(g.count(),1),zeros(0))?; Option.None } catch { std.sys.IoError { .. } => Option.None, e => .Some(e) }
-        assert bad == .Some(Btp2Error.Shape)
-        let flat = b2_values(g.count(),1)
-        flat[5] = std.f32.from_bits(0x7f800000)
-        let inf: Option<Btp2Error> = try { btp2_save("x.btp2",Btp2Header { g, positions: 1, identity: 1 },b2_merges(),flat,zeros(16))?; Option.None } catch { std.sys.IoError { .. } => Option.None, e => .Some(e) }
-        assert inf == .Some(Btp2Error.Value { at: 5 })
-    }
-}
-
-test "BTP2 becomes frozen worker state only with all 128 rows and BTP1 readers refuse it" {
-    provide { std.sys.MemFs } {
-        let g = b2_config(16)
-        let _ = b2_write("f.btp2",g,128)?
-        let state = btp2_load("f.btp2",B2_ID,1000000)?.frozen(5)?
-        assert state.g.count() == g.count() && state.p.len() == g.count() && state.tok.merges.len() == 2
-        let _ = b2_write("g.btp2",g,127)?
-        let few: Option<Btp2Error> = try { let _ = btp2_load("g.btp2",B2_ID,1000000)?.frozen(5)?; Option.None } catch { std.sys.IoError { .. } => Option.None, e => .Some(e) }
-        assert few == .Some(Btp2Error.Unsupported)
-        // The BTP1 reader refuses the magic: a version error, at offset 0.
-        let two = std.sys.Fs.read("f.btp2")?
-        let old = try { let _ = frozen_model(two,5)?; false } catch { std.Malformed { at } => at == 0 }
-        assert old
-    }
-}
-
-// The BTP1 bytes of the same weights, written by hand as before BTP2 existed.
-priv fn b2_btp1(g: GPT, flat: [f32]) -> Vec<u8> {
-    let b = std.bytes.Bytes.new()
-    b.push_u32_le(0x31505442)
-    b.push_u32_le(g.layers.to_u32())
-    b.push_u32_le(g.width.to_u32())
-    b.push_u32_le(g.absolute_head.to_u32())
-    b.push_u32_le(g.epsilon.to_bits())
-    b.push_u32_le(2)
-    for m in b2_merges() {
-        b.push_u32_le(m.left.to_u32())
-        b.push_u32_le(m.right.to_u32())
-    }
-    for x in flat { b.push_u32_le(x.to_bits()) }
-    std.bytes.Bytes.into_vec(move b)
-}
-
-test "BTP1 and BTP2 of the same 128-row weights give the same frozen state" {
-    provide { std.sys.MemFs } {
-        let g = b2_config(16)
-        let _ = b2_write("f.btp2",g,128)?
-        let two = btp2_load("f.btp2",B2_ID,1000000)?
-        // BTP1 bytes from the BTP2 content: the flat vector the loader built is the BTP1 layout.
-        let one = frozen_model(b2_btp1(g,two.flat),5)?
-        let flat = two.flat.clone()
-        let other = two.frozen(5)?
-        assert one.p.len() == other.p.len() && one.g.count() == other.g.count()
-        for i in 0..one.p.len() { assert one.p[i] == other.p[i] }
-        assert one.tok.merges.len() == other.tok.merges.len()
-        // A BTP1 file with an extra byte is still refused as before.
-        let longer = b2_btp1(g,flat)
-        longer.push(0)
-        let refused = try { let _ = frozen_model(longer,5)?; false } catch { std.Malformed { .. } => true }
-        assert refused
-    }
+test "BTP2 written length must equal the declared length" {
+    let h = Btp2Header { g: b2b_config(), positions: 2, identity: 1 }
+    btp2_check_size(h.length(),h)?
+    let short: Option<Btp2Error> = try { btp2_check_size(h.length()-1,h)?; Option.None } catch { e => .Some(e) }
+    assert short == .Some(Btp2Error.Size { declared: h.length()-1, expected: h.length() })
 }

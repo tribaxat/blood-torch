@@ -45,14 +45,20 @@ fn unmap_snapshot(move mapping: std.ReadMap) {
 }
 
 // A BTP2 base is read in chunks from `path`. The worker keeps its 128 positions: a table of fewer rows is refused.
-// `tokenizer` is the identity the caller names and the file must store. A refusal is named on stderr.
+// `tokenizer` is the identity the caller names and the file must store; 0 is refused. The file is capped at MAX_SNAPSHOT
+// like the other formats. A refusal is named on stderr.
 fn read_btp2(path: str, seed: u64, tokenizer: u64, limit: u64) -> TrainingState needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    try { btp2_frozen_state(path,tokenizer,limit,seed)? } catch {
+    try { btp2_frozen_state(path,tokenizer,std.num.min(limit,MAX_SNAPSHOT),seed)? } catch {
         e => {
             std.sys.Stdio.eprintln("BTP2 refused: ${e.message()}")
             fail std.Malformed { at: 0 }
         }
     }
+}
+
+// The tokenizer identity of the request. Only a `.btp2` base that is not a resume names one, and it is required there.
+fn base_identity(path: str, resume: bool, req: std.json.Cursor) -> u64 fails { std.Malformed, std.json.Bad } {
+    if path.ends_with(".btp2") && !resume { req.field("tokenizer_identity")?.as_u64()? } else { 0 }
 }
 
 fn read_state(path: str, seed: u64, resume: bool, context: u64, rows: u64, workers: u64, limit: u64, host: u64, tokenizer: u64)
@@ -183,7 +189,8 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
     let snapshot_budget = req.u64_or("snapshot_budget_bytes",DEFAULT_SNAPSHOT_BUDGET)?
     let path = req.str_or("base","")?
     let state = if path != "" {
-        read_state(path,seed,req.bool_or("resume",false)?,context,rows,workers,snapshot_budget,host_budget,req.u64_or("tokenizer_identity",0)?)?
+        let resume = req.bool_or("resume",false)?
+        read_state(path,seed,resume,context,rows,workers,snapshot_budget,host_budget,base_identity(path,resume,req)?)?
     } else {
         let n = req.u64_or("merges",0)?
         let tok = if n == 0 { Tokenizer.restore([])? } else { Tokenizer.learn(docs,n)? }
@@ -494,7 +501,8 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
     if op == "teacher" {
         let plan = plan_job(j.state.g,j.context,j.rows,j.workers,true,j.accumulating,j.recompute)?
         if !plan.fits(cuda_backend(),j.host_budget,j.device_budget) { return "{\"error\":\"memory_budget\"}" }
-        let ref_model = read_state(req.field("path")?.as_str()?,1,false,j.context,j.rows,j.workers,j.snapshot_budget,j.host_budget,req.u64_or("tokenizer_identity",0)?)?
+        let teacher_path = req.field("path")?.as_str()?
+        let ref_model = read_state(teacher_path,1,false,j.context,j.rows,j.workers,j.snapshot_budget,j.host_budget,base_identity(teacher_path,false,req)?)?
         // The teacher graph uses the student's offsets. Different shapes can have the same count.
         if ref_model.g.layers != j.state.g.layers || ref_model.g.width != j.state.g.width ||
             ref_model.g.memory != j.state.g.memory || ref_model.g.vocab != j.state.g.vocab ||

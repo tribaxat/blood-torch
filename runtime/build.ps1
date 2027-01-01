@@ -35,6 +35,7 @@ try {
     Copy-Item -LiteralPath "$PSScriptRoot\worker.blood" -Destination . -Force
     Copy-Item -LiteralPath "$PSScriptRoot\accumulate.blood" -Destination . -Force
     Copy-Item -LiteralPath "$PSScriptRoot\lessons.blood" -Destination . -Force
+    Copy-Item -LiteralPath "$PSScriptRoot\btp2_file.blood" -Destination . -Force
     Copy-Item -LiteralPath "$PSScriptRoot\adjust.blood" -Destination . -Force
     if ($Gpu) {
         $env:LIB="$Cuda\lib\x64;$env:LIB"
