@@ -45,7 +45,22 @@ The model reads the set `ps` for the entries `h<i>.qkv.lora_a` `[width, rank]` a
 
 Fixed in [`gpt2_tape_tests.blood`](../gpt2_tape_tests.blood) before the first comparison: logits 2e-5 and loss 1e-5 against the frozen CPU forward (`GPT.forward`, `objective`), the bounds of [`GptTape`](composable-gpt.md#tolerances). They are not loosened. Gradients go through `GradCheck` with its defaults, including a counterexample that scales the gradient by 1.5 and must fail.
 
-The claim above is for the generated small model of the tests. At GPT-2 small size with the generated weights of [`verify/gpt2_tape.ps1`](../verify/gpt2_tape.ps1) the logits bound of 2e-5 is **not met**: the tape and the frozen forward differ by 1.3e-4 for logits up to 8.5. The script keeps the bound and fails. A float64 reference forward of the same weights, compared layer by layer, shows no wrong operation: the tape is 5.9e-5 from the float64 logits and the frozen forward 8.8e-5, and their hidden states stay close to the float64 values at every layer. The cause is f32 rounding in sums of up to 3072 terms over 12 layers, made large by the weights of the script (their residual stream reaches 537, so 1 ulp is 6e-5). With the same shape and unperturbed GPT-2-scale weights (residual stream up to 1.3, logits up to 2.8) the two agree to 6.7e-6. The [record](../benchmarks/gpt2-tape-141/README.md) holds the revision, hashes, raw outputs, the float64 evidence and the failed first run.
+Two kinds of fixture, decided by the owner after a float64 reference (the [record](../benchmarks/gpt2-tape-141/README.md)) showed that the earlier 1.3e-4 difference was FP32 rounding and not a bug:
+
+- **Realistic fixture, bound 2e-5, criterion 1.** GPT-2-small shape with `Gpt2Tape.init_flat` as it is: GPT-2's scales, gains 1, biases 0. The tape and the frozen forward must agree within 2e-5 on the logits and 1e-5 on the loss at 128 positions. A control with nonzero biases (up to 0.02) and gains not all 1 (up to 0.05 away) holds the same 2e-5 and must move the logits by more than 10 times the bound, so the fixture still exercises biases and gains. The 2e-5 is never widened.
+- **Stress fixture, recorded.** The same weights with a periodic offset of up to 0.02 on every entry, which drives the residual stream to hundreds. One FP32 step of a value near 537 is 6e-5, so an absolute 2e-5 between two FP32 forwards is out of reach there. The check is instead that the tape forward and the frozen forward each stay within a bound `B` of a float64 forward of the same weights.
+
+### The stress bound, derived before the run
+
+`e` is 2^-23, the FP32 machine epsilon. `L` is the number of layers and `W` the width. Measured on the float64 reference: `S`, the largest absolute value of the final residual stream; `sigma`, the smallest row standard deviation of that stream; `R`, the largest 2-norm of a token embedding row (the head). `G` is 1.02, the largest norm gain of the fixture.
+
+1. Each of the 2L residual additions rounds the stream by at most `e*S/2`. The roundings inside a block (projections, attention, GELU) are allowed the same again, so each addition carries at most `e*S`. The error of any stream element is at most `2L*e*S`. This is an assumption of the model, and the run tests it.
+2. The final layer norm divides by the row standard deviation (at least `sigma`) and multiplies by a gain (at most `G`): an element of its output is off by at most `2L*e*S*G/sigma`, and the row by at most `sqrt(W)` times that in the 2-norm.
+3. A logit is that row times a token embedding row, so by Cauchy-Schwarz it is off by at most
+
+   `B = 2L * e * S * G * sqrt(W) * R / sigma`.
+
+The script prints `B` from the measured `S`, `sigma` and `R` and fails when either forward is further than `B` from float64. The difference between the two forwards is recorded, not bounded on its own (at most `2B`). The rounding of the head product is not in the model. If a run fails, it is reported: `B` is not changed afterwards.
 
 ## Checks
 

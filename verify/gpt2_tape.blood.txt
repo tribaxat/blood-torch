@@ -2,10 +2,17 @@ namespace gpt2_tape_check
 
 // A frozen GPT-2 on the tape (gpt2_tape.blood) with a low-rank adapter on every qkv projection, at several
 // contexts. Run by verify/gpt2_tape.ps1, which copies this file to app/main.blood next to the library. Arguments:
-// layers width vocab (default 12 768 50257, GPT-2 small, about 124M parameters). Weights are generated with
-// Gpt2Tape.init_flat, so no model file and no network are used. One line each:
+// layers width vocab mode (default 12 768 50257 plain, GPT-2 small, about 124M parameters). Weights are generated with
+// Gpt2Tape.init_flat, so no model file and no network are used. Modes:
+//   plain   GPT-2-scale weights (init_flat as it is: gains 1, biases 0), contexts 128 and 1024, and a control with
+//           GPT-2-scale nonzero biases and gains that are not all 1 (context 128, against the frozen forward)
+//   stress  init_flat plus a periodic offset on every entry (residual stream up to hundreds), context 128, both forwards
+//           against a float64 reference forward of the same weights
+// One line each:
 //   model,<layers>,<width>,<vocab>,<parameters>,<set entries>
 //   check,<context>,<what>,<value>      logits_max_diff, logits_max_abs, logits_mean_diff and loss_diff against the frozen CPU forward (up to 128 positions)
+//   control,<what>,<value>             biases_nonzero, gains_not_one, logits_shift (frozen, plain against control), logits_max_diff, loss_diff
+//   stress,<what>,<value>              stream_max, sigma_min, wte_norm_max, tape_vs_f64, frozen_vs_f64, tape_vs_frozen
 //   result,<context>,<loss>,<grad_norm>,<entries with a gradient>,<non-finite values>,<seconds>,<peak_rss_bytes>
 // Seconds are not a measurement: other work may share the machine.
 
@@ -17,10 +24,66 @@ fn ids(n: u64, vocab: u64, salt: u64) -> Vec<u64> {
     v
 }
 
+// The stress weights: a periodic offset on every entry, gains and biases included.
 fn weights(g: bloodtorch.GPT) -> Vec<f32> {
     let p = bloodtorch.Gpt2Tape.init_flat(g,7)
     for i in 0..p.len() { p[i] = p[i]+(((i*37)%11).to_f32()-5.0)*0.004 }
     p
+}
+
+// The control weights: init_flat with the gains moved by up to 0.05 from 1 and every bias set to up to 0.02, the scale of trained GPT-2
+// norm gains and biases.
+fn set_norm(mut p: Vec<f32>, at: u64, w: u64, k: u64) {
+    for j in 0..w {
+        p[at+j] = p[at+j]+(((j*7+k)%11).to_f32()-5.0)*0.01
+        p[at+w+j] = (((j*5+k)%9).to_f32()-4.0)*0.005
+    }
+}
+
+fn set_bias(mut p: Vec<f32>, d: bloodtorch.Dense, k: u64) {
+    for j in 0..d.outputs { p[d.offset+d.inputs*d.outputs+j] = (((j*3+k)%9).to_f32()-4.0)*0.005 }
+}
+
+fn control_weights(g: bloodtorch.GPT) -> Vec<f32> {
+    let p = bloodtorch.Gpt2Tape.init_flat(g,7)
+    for i in 0..g.layers {
+        let b = g.block(i)
+        set_norm(mut p,b.n1,g.width,i*6)
+        set_norm(mut p,b.n2,g.width,i*6+1)
+        set_bias(mut p,b.qkv,i*6+2)
+        set_bias(mut p,b.out,i*6+3)
+        set_bias(mut p,b.up,i*6+4)
+        set_bias(mut p,b.down,i*6+5)
+    }
+    set_norm(mut p,g.start(g.layers),g.width,99)
+    p
+}
+
+// Counts of the biases that are not zero and the norm gains that are not 1, read back from the weights the model gets.
+fn count_norm(p: [f32], at: u64, w: u64, mut counts: Vec<u64>) {
+    for j in 0..w {
+        if p[at+j] != 1.0 { counts[1] = counts[1]+1 }
+        if p[at+w+j] != 0.0 { counts[0] = counts[0]+1 }
+    }
+}
+
+fn count_bias(p: [f32], d: bloodtorch.Dense, mut counts: Vec<u64>) {
+    for j in 0..d.outputs { if p[d.offset+d.inputs*d.outputs+j] != 0.0 { counts[0] = counts[0]+1 } }
+}
+
+fn count_control(g: bloodtorch.GPT, p: [f32]) -> Vec<u64> {
+    let counts = Vec.filled<u64>(2,0)
+    for i in 0..g.layers {
+        let b = g.block(i)
+        count_norm(p,b.n1,g.width,mut counts)
+        count_norm(p,b.n2,g.width,mut counts)
+        count_bias(p,b.qkv,mut counts)
+        count_bias(p,b.out,mut counts)
+        count_bias(p,b.up,mut counts)
+        count_bias(p,b.down,mut counts)
+    }
+    count_norm(p,g.start(g.layers),g.width,mut counts)
+    counts
 }
 
 fn adapter(g: bloodtorch.GPT, mut ps: bloodtorch.ParamSet) fails { bloodtorch.ParamError, bloodtorch.TensorError } {
@@ -87,25 +150,168 @@ fn run(g: bloodtorch.GPT, flat: [f32], m: bloodtorch.Gpt2Tape, time: u64) needs 
     std.sys.Stdio.write_out("result,$time,$value,${std.f64.sqrt(sq)},$live,$bad,$seconds,$peak\n")?
 }
 
+// The float64 reference forward of the same f32 weights (same tanh GELU constant, epsilon 1e-5, causal softmax over 64-wide heads,
+// learned positions, tied head). Returns the stream after every depth and appends the logits. From the diagnostic of benchmarks/gpt2-tape-141.
+fn ref_ln(x: [f64], p: [f32], base: u64, w: u64) -> Vec<f64> {
+    let y = Vec.filled<f64>(x.len(),0.0)
+    for r in 0..x.len()/w {
+        let mean: f64 = 0.0
+        for j in 0..w { mean = mean+x[r*w+j] }
+        mean = mean/w.to_f64()
+        let var: f64 = 0.0
+        for j in 0..w { var = var+(x[r*w+j]-mean)*(x[r*w+j]-mean) }
+        let inv = 1.0/std.f64.sqrt(var/w.to_f64()+0.00001)
+        for j in 0..w { y[r*w+j] = (x[r*w+j]-mean)*inv*p[base+j].to_f64()+p[base+w+j].to_f64() }
+    }
+    y
+}
+
+fn ref_dense(x: [f64], p: [f32], d: bloodtorch.Dense) -> Vec<f64> {
+    let n = d.inputs
+    let m = d.outputs
+    let rows = x.len()/n
+    let y = Vec.filled<f64>(rows*m,0.0)
+    for r in 0..rows { for j in 0..m {
+        let s: f64 = if d.bias { p[d.offset+m*n+j].to_f64() } else { 0.0 }
+        for k in 0..n { s = s+x[r*n+k]*p[d.offset+j*n+k].to_f64() }
+        y[r*m+j] = s
+    } }
+    y
+}
+
+fn ref_forward(g: bloodtorch.GPT, p: [f32], ids: [u64], time: u64, mut logits: Vec<f64>) -> Vec<f64> {
+    let w = g.width
+    let n = ids.len()
+    let x = Vec.filled<f64>(n*w,0.0)
+    for r in 0..n { for j in 0..w { x[r*w+j] = p[ids[r]*w+j].to_f64()+p[g.memory_offset()+(r%time)*w+j].to_f64() } }
+    for l in 0..g.layers {
+        let b = g.block(l)
+        let qkv = ref_dense(ref_ln(x,p,b.n1,w),p,b.qkv)
+        let att = Vec.filled<f64>(n*w,0.0)
+        let sc = Vec.filled<f64>(time,0.0)
+        for h in 0..w/64 { for i in 0..time {
+            let peak: f64 = -1.0e30
+            for j in 0..(i+1) {
+                let s: f64 = 0.0
+                for c in 0..64 { s = s+qkv[i*3*w+h*64+c]*qkv[j*3*w+w+h*64+c] }
+                sc[j] = s*0.125
+                if sc[j] > peak { peak = sc[j] }
+            }
+            let sum: f64 = 0.0
+            for j in 0..(i+1) { sc[j] = std.f64.exp(sc[j]-peak); sum = sum+sc[j] }
+            for j in 0..(i+1) { for c in 0..64 { att[i*w+h*64+c] = att[i*w+h*64+c]+sc[j]/sum*qkv[j*3*w+2*w+h*64+c] } }
+        } }
+        let o = ref_dense(att,p,b.out)
+        for i in 0..x.len() { x[i] = x[i]+o[i] }
+        let up = ref_dense(ref_ln(x,p,b.n2,w),p,b.up)
+        for i in 0..up.len() {
+            let z = up[i]
+            up[i] = 0.5*z*(1.0+std.f64.tanh(0.7978845608*(z+0.044715*z*z*z)))
+        }
+        let dn = ref_dense(up,p,b.down)
+        for i in 0..x.len() { x[i] = x[i]+dn[i] }
+    }
+    let last = ref_ln(x,p,g.start(g.layers),w)
+    for r in 0..n { for v in 0..g.vocab {
+        let s: f64 = 0.0
+        for c in 0..w { s = s+last[r*w+c]*p[v*w+c].to_f64() }
+        logits.push(s)
+    } }
+    x
+}
+
+fn max_diff64(a: [f32], b: [f64]) -> f64 {
+    assert a.len() == b.len()
+    let d: f64 = 0.0
+    for i in 0..a.len() { d = std.f64.max(d,std.f64.abs(a[i].to_f64()-b[i])) }
+    d
+}
+
+// The stress case: both f32 forwards against the float64 reference at context 128. The bound is derived in verify/gpt2_tape.ps1 from
+// the numbers printed here (stream_max, sigma_min, wte_norm_max).
+fn stress(g: bloodtorch.GPT) needs { std.sys.Stdio } fails { std.sys.IoError, bloodtorch.Gpt2TapeError, bloodtorch.TapeError } {
+    let time: u64 = 128
+    let w = g.width
+    let flat = weights(g)
+    let m = bloodtorch.Gpt2Tape.new(g,flat)?
+    let x = ids(time,g.vocab,time)
+    let want = Vec.new<f64>()
+    let stream = ref_forward(g,flat,x,time,mut want)
+    let smax: f64 = 0.0
+    let sigma: f64 = 1.0e30
+    for r in 0..time {
+        let mean: f64 = 0.0
+        for j in 0..w { smax = std.f64.max(smax,std.f64.abs(stream[r*w+j])); mean = mean+stream[r*w+j] }
+        mean = mean/w.to_f64()
+        let var: f64 = 0.0
+        for j in 0..w { var = var+(stream[r*w+j]-mean)*(stream[r*w+j]-mean) }
+        sigma = std.f64.min(sigma,std.f64.sqrt(var/w.to_f64()))
+    }
+    let wn: f64 = 0.0
+    for v in 0..g.vocab {
+        let s: f64 = 0.0
+        for c in 0..w { s = s+flat[v*w+c].to_f64()*flat[v*w+c].to_f64() }
+        wn = std.f64.max(wn,std.f64.sqrt(s))
+    }
+    let ps = bloodtorch.ParamSet.new()
+    let t = bloodtorch.GradTape.new(false)
+    let tape = t.value(ps,m.forward(mut t,ps,x,time)?).values()
+    let frozen = g.forward(flat,x,time).logits
+    std.sys.Stdio.write_out("stress,stream_max,$smax\n")?
+    std.sys.Stdio.write_out("stress,sigma_min,$sigma\n")?
+    std.sys.Stdio.write_out("stress,wte_norm_max,$wn\n")?
+    std.sys.Stdio.write_out("stress,tape_vs_f64,${max_diff64(tape,want)}\n")?
+    std.sys.Stdio.write_out("stress,frozen_vs_f64,${max_diff64(frozen,want)}\n")?
+    std.sys.Stdio.write_out("stress,tape_vs_frozen,${max_diff(tape,frozen)}\n")?
+}
+
+// The control: GPT-2-scale nonzero biases and gains that are not all 1, context 128, against the frozen forward.
+fn control(g: bloodtorch.GPT) needs { std.sys.Stdio } fails { std.sys.IoError, bloodtorch.Gpt2TapeError, bloodtorch.TapeError } {
+    let time: u64 = 128
+    let flat = control_weights(g)
+    let counts = count_control(g,flat)
+    let m = bloodtorch.Gpt2Tape.new(g,flat)?
+    let x = ids(time,g.vocab,time)
+    let y = ids(time,g.vocab,time+1)
+    let ps = bloodtorch.ParamSet.new()
+    let t = bloodtorch.GradTape.new(false)
+    let tape = t.value(ps,m.forward(mut t,ps,x,time)?).values()
+    let frozen = g.forward(flat,x,time).logits
+    let plain = g.forward(bloodtorch.Gpt2Tape.init_flat(g,7),x,time).logits
+    let t2 = bloodtorch.GradTape.new(false)
+    let l = t2.value(ps,m.loss(mut t2,ps,x,y,time)?).values()[0]
+    std.sys.Stdio.write_out("control,biases_nonzero,${counts[0]}\n")?
+    std.sys.Stdio.write_out("control,gains_not_one,${counts[1]}\n")?
+    std.sys.Stdio.write_out("control,logits_shift,${max_diff(frozen,plain)}\n")?
+    std.sys.Stdio.write_out("control,logits_max_diff,${max_diff(tape,frozen)}\n")?
+    std.sys.Stdio.write_out("control,loss_diff,${std.f32.abs(l-bloodtorch.objective(g,flat,x,y,time))}\n")?
+}
+
 pub fn main() fails { std.sys.IoError, bloodtorch.Gpt2TapeError, bloodtorch.TapeError, bloodtorch.ParamError, bloodtorch.TensorError } {
     provide { std.sys.Host } {
         let args = std.os.args()
         let layers = if args.len() >= 3 { std.num.parse_u64(args[0]) ?? 12 } else { 12 }
         let width = if args.len() >= 3 { std.num.parse_u64(args[1]) ?? 768 } else { 768 }
         let vocab = if args.len() >= 3 { std.num.parse_u64(args[2]) ?? 50257 } else { 50257 }
+        let mode = if args.len() >= 4 { args[3] } else { "plain" }
         let g = bloodtorch.GPT { layers, width, vocab, absolute_head: 64 }
         let problem = bloodtorch.Gpt2Tape.config_error(g)
         if !problem.is_empty() {
             std.sys.Stdio.write_out("refused,$problem\n")?
             return
         }
-        let flat = weights(g)
+        std.sys.Stdio.write_out("model,$layers,$width,$vocab,${g.count()},${2*layers}\n")?
+        if mode == "stress" {
+            stress(g)?
+            return
+        }
+        control(g)?
+        let flat = bloodtorch.Gpt2Tape.init_flat(g,7)
         let wpe = flat[g.memory_offset()..g.memory_offset()+128*width].to_vec()
         // Positions 128 to 1023 are generated like the first 128, so the table is as long as the longest context.
         let table = zeros_vec(1024*width)
         for i in 0..table.len() { table[i] = if i < wpe.len() { wpe[i] } else { (((i*5)%17).to_f32()-8.0)*0.001 } }
         let m = bloodtorch.Gpt2Tape.with_positions(g,flat,table)?
-        std.sys.Stdio.write_out("model,$layers,$width,$vocab,${g.count()},${2*layers}\n")?
         run(g,flat,m,128)?
         run(g,flat,m,1024)?
     }

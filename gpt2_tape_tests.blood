@@ -100,6 +100,39 @@ test "gpt2 tape logits and loss equal the frozen CPU forward, and a changed weig
     assert g2_max_diff(other,g.forward(flat,ids,40).logits) > 10.0*G2_LOGITS
 }
 
+// The realistic fixture of criterion 1 of #141: init_flat as it is (GPT-2 scales, gains 1, biases 0) at the bound of imports, and the
+// same weights with nonzero biases (up to 0.02) and gains not all 1 (up to 0.05 away), so that both are exercised at GPT-2 scale.
+test "gpt2 tape holds the import bound on GPT-2-scale weights, also with nonzero biases and gains" {
+    let g = g2_config()
+    let plain = Gpt2Tape.init_flat(g,11)
+    let moved = plain.clone()
+    let w = g.width
+    let changed: u64 = 0
+    for i in 0..g.layers {
+        let b = g.block(i)
+        for j in 0..w {
+            moved[b.n1+j] = moved[b.n1+j]+(((j*7+i)%11).to_f32()-5.0)*0.01
+            moved[b.n1+w+j] = (((j*5+i)%9).to_f32()-4.0)*0.005
+            moved[b.n2+j] = moved[b.n2+j]-(((j*3+i)%11).to_f32()-5.0)*0.01
+            moved[b.n2+w+j] = (((j*2+i)%9).to_f32()-4.0)*0.005
+        }
+        for d in [b.qkv,b.out,b.up,b.down] {
+            for j in 0..d.outputs { moved[d.offset+d.inputs*d.outputs+j] = (((j*3+i)%9).to_f32()-4.0)*0.005 }
+        }
+    }
+    for j in 0..w { moved[g.start(g.layers)+j] = moved[g.start(g.layers)+j]+(((j*7)%11).to_f32()-5.0)*0.01 }
+    for j in 0..g.count() { if moved[j] != plain[j] { changed = changed+1 } }
+    assert changed > 0
+    let ps = ParamSet.new()
+    let ids = g2_ids(128,g.vocab,5)
+    let base = g2_logits(Gpt2Tape.new(g,plain)?,ps,ids,128,false)?
+    assert g2_max_diff(base,g.forward(plain,ids,128).logits) <= G2_LOGITS
+    let other = g2_logits(Gpt2Tape.new(g,moved)?,ps,ids,128,false)?
+    assert g2_max_diff(other,g.forward(moved,ids,128).logits) <= G2_LOGITS
+    // The biases and gains matter: the logits move by far more than the bound.
+    assert g2_max_diff(other,base) > 10.0*G2_LOGITS
+}
+
 test "gpt2 tape refuses other shapes, wrong lengths and bad inputs before recording anything" {
     let g = g2_config()
     let flat = g2_flat(g,12)
