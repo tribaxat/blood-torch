@@ -56,7 +56,7 @@ See the [coverage map](../docs/test-coverage.md) for inputs, expectations and re
 | Conformance of a backend candidate with the CPU reference, see [conformance](../docs/conformance.md#check) | `conformance.ps1`, and with `-Gpu` the CUDA measures alone on an idle GPU |
 | Root scratch exclusion and invalid UTF-8 in an archive | `build-inputs.ps1` with Git and the pinned compiler, then `candidate.ps1` after commit |
 | Licences, notices and DLLs of the two workers against the [inventory](../docs/worker-notices.md) | `worker_notices.ps1`, which builds both workers and needs the CUDA 13 DLLs, or `-CpuOnly` |
-| Corpus record, manifest hashes and the decontamination method on synthetic text (needs no build); with `-Shards <folder>` also the hashes of the approved downloads | `corpus_record.ps1`; the counts themselves come from the record-only `corpus_counts.py` (Python with pyarrow, not a CI check) |
+| Corpus record, manifest hashes and the decontamination method on synthetic text (needs no build); with `-Shards <folder>` also the hashes of the approved downloads, and with `-Benchmarks <folder>` those of the benchmark files (not checked otherwise) | `corpus_record.ps1`; the counts themselves come from the record-only `corpus_counts.py` (Python with pyarrow, not a CI check) |
 
 After changing `worker-fixture.ps1`, run all five worker checks above, `worker_errors.ps1` and
 `resume.ps1`. Check `resume.ps1 -PassThru` as well because the baseline

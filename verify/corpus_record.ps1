@@ -1,9 +1,10 @@
 #Requires -Version 7.4
 # Checks corpus/record.json and corpus/manifest.json. Downloads nothing and
-# needs no GPU. With -Shards <folder> it also hashes the downloaded shards.
+# needs no GPU. With -Shards <folder> it also hashes the downloaded shards, and with
+# -Benchmarks <folder> the downloaded benchmark files (named repository__path, with / as _).
 # The self-tests run the near-duplicate method on synthetic text in a new
 # folder under runs/, including a planted copy of a held-out document.
-param([string]$Shards)
+param([string]$Shards,[string]$Benchmarks)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $record=Get-Content -Raw "$root/corpus/record.json" | ConvertFrom-Json
@@ -65,13 +66,14 @@ function Test-Record($record,$manifest) {
                 $b=$record.benchmark_text
                 $files=@($b.files)
                 if (!$files.Count) { $e+='benchmark step is counted without benchmark files' }
+                if ((@($files | Measure-Object bytes -Sum).Sum) -ne 18026527) { $e+='benchmark bytes do not sum to 18026527' }
                 if ($b.use -notmatch 'decontamination only') { $e+='benchmark use is not stated as decontamination only' }
                 if ((@($files | Measure-Object rows -Sum).Sum) -ne $r.benchmark_references) { $e+='benchmark rows differ from counts_run references' }
                 foreach ($f in $files) {
                     if ($f.sha256 -notmatch '^[0-9a-f]{64}$') { $e+="benchmark file $($f.path) has no SHA-256" }
                     if ($f.revision -notmatch '^[0-9a-f]{40}$' -or $f.bytes -le 0 -or !$f.fields) { $e+="benchmark file $($f.path) lacks revision, size or fields" }
-                    if ($f.licence_status -notin 'read','not_read' -or !$f.licence) { $e+="benchmark file $($f.path) has no licence status" }
-                    if ($f.licence_status -eq 'read' -and ($f.licence_read -notmatch '^\d{4}-\d{2}-\d{2}$' -or $f.licence_source -notmatch '^https://')) { $e+="benchmark file $($f.path) licence is read without a date or source" }
+                    if ($f.licence_status -notin 'read','read_on_main','not_read' -or !$f.licence) { $e+="benchmark file $($f.path) has no licence status" }
+                    if ($f.licence_status -in 'read','read_on_main' -and ($f.licence_read -notmatch '^\d{4}-\d{2}-\d{2}$' -or $f.licence_source -notmatch '^https://')) { $e+="benchmark file $($f.path) licence is read without a date or source" }
                 }
             }
             if (!$r.python -or !$r.pyarrow -or !$r.helper -or !$r.command) { $e+='counts_run has no tool versions or command' }
@@ -101,6 +103,18 @@ function Test-Shards($manifest,$dir) {
         if (!(Test-Path -LiteralPath $f)) { if ($s.use -eq 'subset') { $e+="missing $f" }; continue }
         if ((Get-Item -LiteralPath $f).Length -ne $s.size) { $e+="size of $f differs"; continue }
         if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower() -ne $s.sha256) { $e+="hash of $f differs" }
+    }
+    $e
+}
+
+# Benchmark files are found by repository and path: owner_name__dir_file.
+function Test-Benchmarks($files,$dir) {
+    $e=@()
+    foreach ($b in $files) {
+        $f=Join-Path $dir (($b.repository -replace '/','_') + '__' + ($b.path -replace '/','_'))
+        if (!(Test-Path -LiteralPath $f)) { $e+="missing $f"; continue }
+        if ((Get-Item -LiteralPath $f).Length -ne $b.bytes) { $e+="size of $f differs"; continue }
+        if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower() -ne $b.sha256) { $e+="hash of $f differs" }
     }
     $e
 }
@@ -156,6 +170,11 @@ if ($Shards) {
     if ($errors) { throw "Shards invalid: $($errors -join '; ')" }
     'shards ok'
 }
+if ($Benchmarks) {
+    $errors=Test-Benchmarks $record.benchmark_text.files $Benchmarks
+    if ($errors) { throw "Benchmark files invalid: $($errors -join '; ')" }
+    'benchmark files ok'
+}
 
 # 2. Counterexamples for the record and the manifest.
 function Copy-Deep($o) { $o | ConvertTo-Json -Depth 20 | ConvertFrom-Json }
@@ -205,6 +224,8 @@ $r=Copy-Deep $record; $r.benchmark_text.use='training'
 Assert-Fails (Test-Record $r $manifest) 'decontamination only' 'a benchmark use other than decontamination passed'
 $r=Copy-Deep $record; $r.benchmark_text.files[0].rows+=1
 Assert-Fails (Test-Record $r $manifest) 'benchmark rows differ' 'a row count that does not match the run passed'
+$r=Copy-Deep $record; $r.benchmark_text.files[0].bytes+=1
+Assert-Fails (Test-Record $r $manifest) 'do not sum' 'a benchmark byte total that does not match passed'
 'record counterexamples ok'
 
 # 3. A changed byte in a shard fails the hash check; the unchanged shard passes.
@@ -221,6 +242,12 @@ try {
     Remove-Item "$dir/a.parquet"
     Assert-Fails (Test-Shards $fm $dir) 'missing' 'a missing shard passed'
     'shard hash check ok'
+    [IO.File]::WriteAllBytes("$dir/o_r__d_a.parquet",[byte[]](1..50))
+    $bf=@([pscustomobject]@{repository='o/r';path='d/a.parquet';bytes=50;sha256=(Get-FileHash "$dir/o_r__d_a.parquet").Hash.ToLower()})
+    Assert (!(Test-Benchmarks $bf $dir)) 'an intact benchmark file failed'
+    $bf[0].sha256='0'*64
+    Assert-Fails (Test-Benchmarks $bf $dir) 'hash of .* differs' 'a wrong benchmark hash passed'
+    'benchmark hash check ok'
 
     # 4. Decontamination on synthetic text: a planted copy must be found and removed.
     $rng=[Random]::new(137)
