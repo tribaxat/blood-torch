@@ -58,6 +58,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | Read | When you |
 | --- | --- |
 | [Ecosystem](ecosystem.md) | Decide which repository owns a piece of work |
+| [Corpus record](../corpus/README.md) | Read which public corpus the 1B-token run uses, its terms, held-out split and cleaning ([#137](https://github.com/tribaxat/blood-torch/issues/137)) |
 | [Contributing](../CONTRIBUTING.md) | Prepare a change |
 | [Test coverage](test-coverage.md) | Find a behavior, its regression checks and verification limits |
 | [Refactoring assessment](refactoring-assessment.md) | Decide which changes are worth making and what must pass first |
