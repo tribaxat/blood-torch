@@ -9,7 +9,7 @@ pwsh -NoProfile -File runtime/build.ps1
 pwsh -NoProfile -File runtime/build.ps1 -Gpu
 ```
 
-The outputs are `runs/bloodtorch-cpu.exe` and `runs/bloodtorch-cuda.exe`. Select an alternate directory with `-OutputDirectory`. For CUDA set `BLOODTORCH_CUDA` or pass `-Cuda` with the CUDA toolkit root. Place the cuBLAS DLLs alongside the executable or on the child process PATH. The regular byte training CLI and the standalone GPU benchmark remain separate.
+The outputs are `runs/bloodtorch-cpu.exe` and `runs/bloodtorch-cuda.exe`. Select an alternate directory with `-OutputDirectory`. For CUDA set `BLOODTORCH_CUDA` or pass `-Cuda` with the CUDA toolkit root. Place the cuBLAS DLLs alongside the executable or on the child process PATH. The [worker notices](../docs/worker-notices.md) list what a host must ship or require. The regular byte training CLI and the standalone GPU benchmark remain separate.
 
 ## Example
 
