@@ -25,7 +25,8 @@ function Read-Constant([string]$Path, [string]$Name) {
     if (!$m.Success) { throw "No constant $Name in $Path" }
     [uint64]$m.Groups[1].Value
 }
-function Read-Snapshot { $m = [regex]::Match([IO.File]::ReadAllText("$root/runtime/worker.blood"), "(?m)^const MAX_SNAPSHOT\s*:\s*u64\s*=\s*(\d+)\+8\*MAX_MERGES\s*$"); if (!$m.Success) { throw "No MAX_SNAPSHOT" }; [uint64]$m.Groups[1].Value }
+# The cap is derived from the parameter ceiling: four FP32 vectors, the merge table, a 52-byte header and two counters.
+function Test-SnapshotRule { if (![regex]::IsMatch([IO.File]::ReadAllText("$root/runtime/worker.blood"), "(?m)^const MAX_SNAPSHOT\s*:\s*u64\s*=\s*16\*MAX_PARAMS\+68\+8\*MAX_MERGES\s*$")) { throw "MAX_SNAPSHOT is not 16*MAX_PARAMS+68+8*MAX_MERGES" } }
 # The rule in runtime/README.md: a worker without these fields is older. Ignore the reply otherwise.
 function Test-Handshake($Reply) { $null -ne $Reply.worker_version -and $null -ne $Reply.protocol -and $null -ne $Reply.limits }
 
@@ -66,12 +67,13 @@ try {
         max_context = Read-Constant 'gpt.blood' 'MAX_CONTEXT'
         max_vocab = $maxVocab
         snapshot_budget = Read-Constant 'runtime/worker.blood' 'DEFAULT_SNAPSHOT_BUDGET'
-        snapshot_max = (Read-Snapshot)+8*$maxMerges
+        snapshot_max = 16*(Read-Constant 'gpt.blood' 'MAX_PARAMS')+68+8*$maxMerges
     }
     if (($reply.limits.PSObject.Properties.Name -join ',') -ne ($expected.Keys -join ',')) { throw 'Unexpected limit names' }
     foreach ($name in $expected.Keys) {
         if ([uint64]$reply.limits.$name -ne $expected[$name]) { throw "limit $name is $($reply.limits.$name), source says $($expected[$name])" }
     }
+    Test-SnapshotRule
     $lim = $reply.limits
     # The snapshot budget follows the request, and never exceeds the hard cap.
     $small = (ConvertFrom-Json (Invoke-Session @($open + @{snapshot_budget_bytes=1000}) ).Lines[0]).limits.snapshot_budget

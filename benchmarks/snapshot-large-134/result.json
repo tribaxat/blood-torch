@@ -1,0 +1,59 @@
+{
+  "issue": 134,
+  "revision": "de40c49e19f42f7fc6ba31e50d4ff4d3b9ed9673",
+  "dirty": true,
+  "started_utc": "2027-01-01T21:29:54.8664334Z",
+  "blood": "blood 0.0.25 (#02fef4fd, store vintage #e480e909)",
+  "worker_sha256": "0CE4459B5F8F696CEA0360D5695F277916FCC6E3099A1D76F1E2CD183BD826AD",
+  "os": "Microsoft Windows NT 10.0.26300.0",
+  "cpu": "AMD Ryzen 7 5700X 8-Core Processor",
+  "memory_total": 68638019584,
+  "memory_free_before": 30563643392,
+  "disk_free_before": 297808187392,
+  "file_system": "NTFS",
+  "shape": "24x2048, vocabulary 257, context 128, rows 1, workers 1, seed 42",
+  "parameters": 1209128960,
+  "file_bytes": 19346063428,
+  "bound_reload_private": "16*parameters + control peak private + 256 MiB",
+  "bound_save_growth": "64 MiB",
+  "control": {
+    "peak_private": 2662400,
+    "peak_working_set": 5038080
+  },
+  "writer": {
+    "open_seconds": 17.0,
+    "step_seconds": [
+      69.8,
+      65.1
+    ],
+    "losses": [
+      6.0812397,
+      6.2656326
+    ],
+    "save_seconds": 10.4,
+    "step": 2,
+    "peak_private": 24746196992,
+    "peak_working_set": 24700284928
+  },
+  "reader": {
+    "open_seconds": 31.8,
+    "save_seconds": 16.1,
+    "before_save": {
+      "peak_private": 19425361920,
+      "peak_working_set": 38696013824
+    },
+    "after_save": {
+      "peak_private": 19425361920,
+      "peak_working_set": 38696013824
+    }
+  },
+  "sha256_first": "34A76F077497E57227201637DC3F00EB2D4BDD2AC5C666948EB90F191D8BC95C",
+  "sha256_second": "34A76F077497E57227201637DC3F00EB2D4BDD2AC5C666948EB90F191D8BC95C",
+  "logits_equal": true,
+  "files_equal": true,
+  "reload_private_limit": 19617161216,
+  "save_growth": 0,
+  "reload_within_bound": true,
+  "save_within_bound": true,
+  "finished_utc": "2027-01-01T21:34:19.1178605Z"
+}

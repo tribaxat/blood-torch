@@ -1,0 +1,19 @@
+{
+  "issue": 134,
+  "revision": "0d1043efb3571c534fd0490472d4cda66d33ab51",
+  "dirty": false,
+  "started_utc": "2027-01-01T21:29:13.6332086Z",
+  "blood": "blood 0.0.25 (#02fef4fd, store vintage #e480e909)",
+  "worker_sha256": "0CE4459B5F8F696CEA0360D5695F277916FCC6E3099A1D76F1E2CD183BD826AD",
+  "os": "Microsoft Windows NT 10.0.26300.0",
+  "cpu": "AMD Ryzen 7 5700X 8-Core Processor",
+  "memory_total": 68638019584,
+  "memory_free_before": 29954248704,
+  "disk_free_before": 297835278336,
+  "file_system": "NTFS",
+  "shape": "24x2048, vocabulary 257, context 128, rows 1, workers 1, seed 42",
+  "parameters": 1209128960,
+  "file_bytes": 19346063428,
+  "bound_reload_private": "16*parameters + control peak private + 256 MiB",
+  "bound_save_growth": "64 MiB"
+}

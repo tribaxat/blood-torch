@@ -1,0 +1,13 @@
+namespace bloodtorch
+
+// Gives the open, empty file `fd` its final `length` before any data is written, so that a volume without the space
+// refuses a save before its first byte instead of failing part way. On NTFS, extending the end of the file allocates
+// its clusters. A file system that extends files sparsely reserves nothing there, and a full disk then fails the
+// write itself. Returns false when the volume reports no space (ENOSPC) and fails with any other error.
+fn reserve_file(fd: std.os.Fd, length: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = std.sys.IoKind.Other { code: std.os.ENOSPC }
+    let refused = try { std.sys.Fs.truncate(fd,length)?; false } catch {
+        e => { if e.kind == full { true } else { fail e } }
+    }
+    !refused
+}

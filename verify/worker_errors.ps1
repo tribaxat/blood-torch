@@ -74,6 +74,8 @@ $over = $projection.Clone()
 $over.path = "$dir/over-projection.bt"
 $r = Invoke-WorkerFixture @($small,$step,$big,$over,$ids,$step,$generate) -ErrorsAt @{2='snapshot_budget';3='snapshot_budget'}
 if (@(Get-ChildItem $dir -Filter 'over-*').Count) { throw 'An over-budget request left a file' }
+foreach ($i in 2,3) { if ([uint64]$r[$i].limit -ne 1000 -or [uint64]$r[$i].bytes -le 1000) { throw "Refusal $i named $($r[$i].bytes) bytes and limit $($r[$i].limit)" } }
+# disk_space needs a volume without room for the file, which no check produces. snapshots.ps1 runs the tests of the reservation behind it.
 if ((ConvertTo-Json $r[4] -Depth 12 -Compress) -cne (ConvertTo-Json $control[2] -Depth 12 -Compress) -or
     $r[5].loss -ne $control[3].loss -or $r[6].text -cne $control[4].text) {
     throw 'An over-budget refusal changed the session'
