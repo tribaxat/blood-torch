@@ -1,0 +1,134 @@
+namespace bloodtorch
+
+// The CPU adapter of the shared backend contract. See docs/backend.md.
+// Every refusal is checked against a control that succeeds on the same adapter.
+
+priv fn bk_filled(shape: [u64], salt: u64) -> Tensor fails { TensorError } {
+    let t = Tensor.zeros(shape)?
+    let v = t.values_mut()
+    for i in 0..v.len() { v[i] = ((i*7+salt*3) % 17).to_f32()/4.0-2.0 }
+    t
+}
+
+test "backend device requests parse and a bad request is refused" {
+    assert DeviceRequest.parse("auto")? == DeviceRequest.Auto
+    assert DeviceRequest.parse("cpu")? == DeviceRequest.Cpu
+    assert DeviceRequest.parse("cuda")? == DeviceRequest.Cuda { index: 0 }
+    assert DeviceRequest.parse("cuda:3")? == DeviceRequest.Cuda { index: 3 }
+    for bad in ["", "gpu", "cuda:", "cuda:x", "cuda:-1", "CPU", "cuda3"] {
+        let e: Option<BackendError> = try { let _ = DeviceRequest.parse(bad)?; Option.None } catch { e => .Some(e) }
+        assert e == Option.Some(BackendError.Request)
+    }
+    assert DeviceRequest.Cuda { index: 3 }.name() == "cuda:3" && DeviceRequest.Auto.name() == "auto"
+}
+
+test "backend the CPU adapter opens for auto and cpu and refuses cuda" {
+    let auto = CpuBackend.open(.Auto)?
+    let cpu = CpuBackend.open(.Cpu)?
+    assert auto.name() == "cpu" && cpu.live() == 0 && cpu.peak() == 0
+    let before = std.perf.heap_allocs()
+    let e: Option<BackendError> = try { let _ = CpuBackend.open(.Cuda { index: 1 })?; Option.None } catch { e => .Some(e) }
+    assert e == Option.Some(BackendError.Unavailable { device: .Cuda { index: 1 } })
+    assert std.perf.heap_allocs() == before
+    // The refusal changed nothing: the same adapters still work.
+    let t = auto.zeros([2,3],.F32)?
+    assert auto.live() == 24 && t.layout().len() == 6
+}
+
+test "backend capabilities name the CPU limits" {
+    let b = CpuBackend.open(.Auto)?
+    let c = b.caps()
+    assert c.device == TensorDevice.Cpu && c.ordered && !c.bf16 && !c.f16
+    assert c.max_tensor_bytes == MAX_TENSOR_BYTES
+    for op in [BackendOp.Add,.Sub,.Mul,.Div,.Sum,.Mean,.Max,.Matmul] { assert c.supports(op) }
+    assert BackendCaps { device: .Cpu, ops: 3, max_tensor_bytes: 0, ordered: true, bf16: false, f16: false }.supports(.Mul) == false
+    assert BackendCaps { device: .Cpu, ops: 3, max_tensor_bytes: 0, ordered: true, bf16: false, f16: false }.supports(.Add)
+}
+
+test "backend a refused allocation leaves the live count, the peak and the heap unchanged" {
+    let b = CpuBackend.open(.Auto)?
+    b.limit(64)
+    let held = b.zeros([16],.F32)?
+    assert b.live() == 64 && b.peak() == 64
+    let before = std.perf.heap_allocs()
+    let e: Option<BackendError> = try { let _ = b.zeros([1],.F32)?; Option.None } catch { e => .Some(e) }
+    assert e == Option.Some(BackendError.OutOfMemory { bytes: 4, limit: 64 })
+    let up: Option<BackendError> = try { let _ = b.upload(held.view())?; Option.None } catch { e => .Some(e) }
+    assert up == Option.Some(BackendError.OutOfMemory { bytes: 64, limit: 64 })
+    assert std.perf.heap_allocs() == before && b.live() == 64 && b.peak() == 64
+    // Control: after a release the same request succeeds.
+    b.release(move held)
+    assert b.live() == 0 && b.peak() == 64
+    let again = b.zeros([1],.F32)?
+    assert b.live() == 4 && again.values()[0] == 0.0
+    // A shape above the tensor limit is a tensor error, also with no memory limit, and counts nothing.
+    b.limit(std.u64.MAX)
+    let huge: Option<BackendError> = try { let _ = b.zeros([std.u64.MAX],.F32)?; Option.None } catch { e => .Some(e) }
+    assert huge == Option.Some(BackendError.Tensor { error: TensorError.Oversized })
+    assert b.live() == 4
+}
+
+test "backend unsupported dtypes and operations are typed refusals that count nothing" {
+    let b = CpuBackend.open(.Auto)?
+    let x = bk_filled([2,3],1)?
+    let y = bk_filled([2,3],2)?
+    let dtype: Option<BackendError> = try { let _ = b.zeros([2],.BF16)?; Option.None } catch { e => .Some(e) }
+    assert dtype == Option.Some(BackendError.Tensor { error: TensorError.UnsupportedDType { dtype: .BF16 } })
+    let wrong: Option<BackendError> = try { let _ = b.binary(x,y,.Sum)?; Option.None } catch { e => .Some(e) }
+    assert wrong == Option.Some(BackendError.Unsupported { op: .Sum, device: .Cpu })
+    let wrong2: Option<BackendError> = try { let _ = b.reduce(x,[0],false,.Add)?; Option.None } catch { e => .Some(e) }
+    assert wrong2 == Option.Some(BackendError.Unsupported { op: .Add, device: .Cpu })
+    let odd = bk_filled([4],1)?
+    let shape: Option<BackendError> = try { let _ = b.binary(x,odd,.Add)?; Option.None } catch { e => .Some(e) }
+    assert shape == Option.Some(BackendError.Tensor { error: TensorError.Broadcast { axis: 1 } })
+    assert b.live() == 0
+    for op in [BackendOp.Add,.Sub,.Mul,.Div,.Sum,.Mean,.Max,.Matmul] { assert b.dispatched(op) == 0 }
+    // Control: the supported operation runs and is counted once.
+    let sum = b.binary(x,y,.Add)?
+    assert b.dispatched(.Add) == 1 && b.live() == 24 && sum.at([1,2]) == x.at([1,2])+y.at([1,2])
+}
+
+test "backend a matmul mismatch and a bad axis are tensor errors that count nothing" {
+    let b = CpuBackend.open(.Auto)?
+    let x = bk_filled([2,3],1)?
+    let held = b.upload(x.view())?
+    let live = b.live()
+    let bad: Option<BackendError> = try { let _ = b.matmul(held,held)?; Option.None } catch { e => .Some(e) }
+    assert bad == Option.Some(BackendError.Tensor { error: TensorError.Length { expected: 3, actual: 2 } })
+    let axis: Option<BackendError> = try { let _ = b.reduce(held,[5],false,.Sum)?; Option.None } catch { e => .Some(e) }
+    assert axis == Option.Some(BackendError.Tensor { error: TensorError.Axis { axis: 5, rank: 2 } })
+    assert b.live() == live && b.dispatched(.Matmul) == 0 && b.dispatched(.Sum) == 0
+    // Control: compatible operands run and are counted once.
+    let w = bk_filled([3,2],2)?
+    let p = b.matmul(held,w)?
+    assert b.dispatched(.Matmul) == 1 && b.live() == live+16 && p.layout().len() == 4
+}
+
+test "backend the diagnostic shows what ran and matches the CPU operators" {
+    let b = CpuBackend.open(.Cpu)?
+    let x = bk_filled([2,3],1)?
+    let w = bk_filled([3,2],2)?
+    let p = b.matmul(x,w)?
+    let s = b.reduce(p,[0],false,.Sum)?
+    let m = b.binary(x,x,.Mul)?
+    let want = x.view().matmul(w.view())?
+    for i in 0..4 { assert p.values()[i] == want.values()[i] }
+    assert s.at([1]) == want.at([0,1])+want.at([1,1]) && m.at([1,1]) == x.at([1,1])*x.at([1,1])
+    assert b.diagnostic() == "device=cpu requested=cpu live=${b.live()} peak=${b.peak()} add=0 sub=0 mul=1 div=0 sum=1 mean=0 max=0 matmul=1"
+    assert b.live() == 16+8+24
+    let copy = b.upload(x.view().transpose(0,1)?)?
+    assert copy.at([2,1]) == x.at([1,2]) && b.download(copy)?.at([2,1]) == x.at([1,2])
+}
+
+test "backend a refused operator result is dropped and not counted" {
+    let b = CpuBackend.open(.Auto)?
+    let x = bk_filled([4],1)?
+    let held = b.upload(x.view())?
+    b.limit(16)
+    let e: Option<BackendError> = try { let _ = b.binary(held,held,.Add)?; Option.None } catch { e => .Some(e) }
+    assert e == Option.Some(BackendError.OutOfMemory { bytes: 16, limit: 16 })
+    assert b.live() == 16 && b.dispatched(.Add) == 0
+    b.limit(32)
+    let ok = b.binary(held,held,.Add)?
+    assert b.live() == 32 && b.dispatched(.Add) == 1 && ok.at([3]) == 2.0*x.at([3])
+}

@@ -65,3 +65,11 @@ fn device_name() -> str needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
     }
     std.text.from_utf8_slice(buf[0..end])?
 }
+
+// Free and total bytes of the current context's device, as the driver reports them now.
+fn device_memory() -> (u64,u64) needs { Cuda, std.sys.Stdio } fails { std.Malformed } {
+    let free = Vec.filled<u64>(1,0)
+    let total = Vec.filled<u64>(1,0)
+    check(Cuda.available(mut free,mut total),"device memory")?
+    (free[0],total[0])
+}

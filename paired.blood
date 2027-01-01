@@ -1,0 +1,139 @@
+namespace bloodtorch
+
+// Paired image and text example for a host that trains on pictures with
+// questions. Contract: docs/paired-inputs.md. The host decodes files.
+const PAIRED_VERSION: u64 = 1
+const PAIRED_CHANNELS: u64 = 3
+const MAX_PAIRED_SIDE: u64 = 256
+const MAX_PAIRED_TEXT: u64 = 512
+
+@derive(Copy, Eq, Show)
+enum PairedError {
+    Size { width: u64, height: u64 },
+    Pixels { expected: u64, actual: u64 },
+    Nonfinite { at: u64 },
+    Range { at: u64 },
+    Text { len: u64 },
+    MaskLength { expected: u64, actual: u64 },
+    MaskValue { at: u64 },
+    MaskTarget,
+    DuplicateScene { scene: u64 },
+    DuplicateComposition { composition: u64 }
+}
+
+@derive(Copy, Eq, Show)
+enum PairedSplit { Train, Validation, Test }
+
+// FNV-1a over the eight little-endian bytes of x.
+fn paired_hash(h: u64, x: u64) -> u64 {
+    let out = h
+    for k in 0..8 { out = (out ^ ((x >> (8*k)) & 255)).wrapping_mul(1099511628211) }
+    out
+}
+
+const PAIRED_BASIS: u64 = 14695981039346656037
+
+// Normalized pixels in channel-first order, [3, height, width], each in
+// [0, 1]. The text is UTF-8 and its ids are its bytes. The mask marks the
+// ids a loss may score. Fields are private so every instance was validated.
+struct PairedExample {
+    priv scene: u64, priv composition: u64, priv question: u64,
+    priv pixels: Tensor, priv ids: Vec<u64>, priv mask: Vec<u8>
+}
+
+priv fn paired_check(width: u64, height: u64, text: str, mask: [u8]) -> u64 fails { PairedError } {
+    if width == 0 || height == 0 || width > MAX_PAIRED_SIDE || height > MAX_PAIRED_SIDE {
+        fail PairedError.Size { width, height }
+    }
+    if text.len() == 0 || text.len() > MAX_PAIRED_TEXT { fail PairedError.Text { len: text.len() } }
+    if mask.len() != text.len() { fail PairedError.MaskLength { expected: text.len(), actual: mask.len() } }
+    let targets: u64 = 0
+    for i in 0..mask.len() {
+        if mask[i] > 1 { fail PairedError.MaskValue { at: i } }
+        targets = targets+mask[i].to_u64()
+    }
+    // A target needs a context token before it, and a loss needs one target.
+    if targets == 0 || mask[0] != 0 { fail PairedError.MaskTarget }
+    PAIRED_CHANNELS*width*height
+}
+
+// Checks everything before it owns a byte. pixels must hold exactly 3*height*width values.
+fn PairedExample.new(scene: u64, composition: u64, question: u64, move pixels: Vec<f32>, width: u64, height: u64, text: str, mask: [u8]) -> PairedExample fails { PairedError } {
+    let expected = paired_check(width,height,text,mask)?
+    if pixels.len() != expected { fail PairedError.Pixels { expected, actual: pixels.len() } }
+    for i in 0..pixels.len() {
+        if !std.f32.is_finite(pixels[i]) { fail PairedError.Nonfinite { at: i } }
+        if pixels[i] < 0.0 || pixels[i] > 1.0 { fail PairedError.Range { at: i } }
+    }
+    let ids = Vec.with_capacity<u64>(text.len())
+    for i in 0..text.len() { ids.push(text.byte(i).to_u64()) }
+    let tensor = try { Tensor.from_vec(move pixels,[PAIRED_CHANNELS,height,width])? } catch {
+        e => fail PairedError.Size { width, height },
+    }
+    PairedExample { scene, composition, question, pixels: tensor, ids, mask: mask.to_vec() }
+}
+
+// Host decoder output: interleaved red, green, blue bytes, row by row. Each byte becomes byte/255.
+fn PairedExample.from_rgb8(scene: u64, composition: u64, question: u64, bytes: [u8], width: u64, height: u64, text: str, mask: [u8]) -> PairedExample fails { PairedError } {
+    let expected = paired_check(width,height,text,mask)?
+    if bytes.len() != expected { fail PairedError.Pixels { expected, actual: bytes.len() } }
+    let plane = width*height
+    let pixels = Vec.filled<f32>(expected,0.0)
+    for i in 0..plane {
+        for c in 0..PAIRED_CHANNELS { pixels[c*plane+i] = bytes[i*PAIRED_CHANNELS+c].to_f32()/255.0 }
+    }
+    PairedExample.new(scene,composition,question,move pixels,width,height,text,mask)?
+}
+
+fn PairedExample.scene(e: PairedExample) -> u64 { e.scene }
+fn PairedExample.composition(e: PairedExample) -> u64 { e.composition }
+fn PairedExample.question(e: PairedExample) -> u64 { e.question }
+fn PairedExample.pixels(e: PairedExample) -> TensorView { e.pixels.view() }
+fn PairedExample.width(e: PairedExample) -> u64 { e.pixels.layout().shape()[2] }
+fn PairedExample.height(e: PairedExample) -> u64 { e.pixels.layout().shape()[1] }
+fn PairedExample.ids(e: PairedExample) -> [u64] { e.ids.view_of() }
+fn PairedExample.mask(e: PairedExample) -> [u8] { e.mask.view_of() }
+
+// Stable name of one question about one composed scene.
+fn PairedExample.identity(e: PairedExample) -> u64 {
+    let h = paired_hash(PAIRED_BASIS,PAIRED_VERSION)
+    h = paired_hash(h,e.scene)
+    h = paired_hash(h,e.composition)
+    paired_hash(h,e.question)
+}
+
+// Hash of the identity and of every value a model would read.
+fn PairedExample.digest(e: PairedExample) -> u64 {
+    let h = paired_hash(e.identity(),e.width()*65536+e.height())
+    for x in e.pixels.values() { h = paired_hash(h,x.to_bits().to_u64()) }
+    for i in 0..e.ids.len() { h = paired_hash(h,e.ids[i]*2+e.mask[i].to_u64()) }
+    h
+}
+
+// Whole compositions go to one side, so a scene and its recolourings never
+// straddle a split. Decide before any augmentation. 80, 10 and 10 percent.
+fn paired_split(composition: u64, salt: u64) -> PairedSplit {
+    let r = paired_hash(paired_hash(PAIRED_BASIS,salt),composition)%10
+    if r < 8 { .Train } else if r == 8 { .Validation } else { .Test }
+}
+
+// Two partitions must share no scene and no composition.
+fn paired_disjoint(a: [PairedExample], b: [PairedExample]) fails { PairedError } {
+    let scenes = Set.new<u64>()
+    let compositions = Set.new<u64>()
+    for e in a {
+        scenes.insert(e.scene)
+        compositions.insert(e.composition)
+    }
+    for e in b {
+        if scenes.contains(e.scene) { fail PairedError.DuplicateScene { scene: e.scene } }
+        if compositions.contains(e.composition) { fail PairedError.DuplicateComposition { composition: e.composition } }
+    }
+}
+
+// One hash for an ordered set, to compare a fixture across machines.
+fn paired_set_digest(all: [PairedExample]) -> u64 {
+    let h = paired_hash(PAIRED_BASIS,all.len())
+    for e in all { h = paired_hash(h,e.digest()) }
+    h
+}

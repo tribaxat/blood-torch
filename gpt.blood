@@ -7,6 +7,8 @@ struct GPT { layers: u64, width: u64, vocab: u64 = 257, memory: bool = false, ab
 
 const MAX_VOCAB: u64 = 32768
 const MAX_MERGES: u64 = MAX_VOCAB-257
+const MAX_PARAMS: u64 = 150000000
+const MAX_CONTEXT: u64 = 4096
 
 // Bound operands before computing offsets. Even the largest candidate block
 // (4096 channels) fits in u32. Check depth by division before multiplying.
@@ -22,7 +24,7 @@ fn GPT.planning_error(g: GPT) -> str {
     if g.absolute_head != 0 || g.epsilon != 0.00001 { return "training requires rotary positions and epsilon 1e-5" }
     let w = g.width
     let fixed = w*(g.vocab+2+(if g.memory { 17 } else { 0 }))
-    if fixed >= 150000000 || g.layers > (150000000-fixed)/(12*w*w+13*w) { return "model exceeds 150000000 parameters" }
+    if fixed >= MAX_PARAMS || g.layers > (MAX_PARAMS-fixed)/(12*w*w+13*w) { return "model exceeds 150000000 parameters" }
     ""
 }
 
@@ -33,7 +35,7 @@ fn tiled_attention(context: u64) -> bool {
 fn GPT.config_error(g: GPT, context: u64, cuda: bool) -> str {
     let problem = g.shape_error()
     if !problem.is_empty() { return problem }
-    if context < 128 || context > 4096 || context%32 != 0 { return "context must be a multiple of 32 in 128..4096" }
+    if context < 128 || context > MAX_CONTEXT || context%32 != 0 { return "context must be a multiple of 32 in 128..4096" }
     if g.memory && tiled_attention(context) { return "auxiliary memory requires context 128, 256 or 512" }
     ""
 }
@@ -139,7 +141,7 @@ fn GPT.forward(g: GPT, p: [f32], ids: [u64], time: u64) -> Prediction {
 
 fn GPT.forward_prefix(g: GPT, p: [f32], ids: [u64], time: u64, depth: u64, with_memory: bool) -> Prediction {
     assert depth <= g.layers && (g.absolute_head == 0 || time <= 128)
-    assert time > 0 && time <= 4096 && ids.len()%time == 0
+    assert time > 0 && time <= MAX_CONTEXT && ids.len()%time == 0
     assert p.len() == g.count()
     let w = g.width
     let x = zeros(ids.len()*w)

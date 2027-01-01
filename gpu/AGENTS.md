@@ -28,4 +28,5 @@ The last two cover learned memory. `workspace 20 1280000000` loads one 20 GiB mo
 - If you change an allocation, check that the [memory plan](../docs/memory.md) still matches it.
 - For [CUDA tensors](../docs/cuda-tensors.md), run `pwsh -NoProfile -File verify/cuda-tensors.ps1` alone. Check the case count, failures and live bytes at close. The trainer checks exercise a different path.
 - Keep device limits, error timing, CPU parity and cache ownership documented with the change. Preserve exact comparisons wherever the test requires them.
+- `backend_cuda.blood` is the CUDA adapter of the [backend contract](../docs/backend.md). Keep its method names, errors and counters equal to `CpuBackend`. A refusal must leave live bytes and counters unchanged. Check with `verify/backend.ps1 -Gpu` alone on the GPU.
 - Do not run checks while another training or benchmark job uses the GPU.

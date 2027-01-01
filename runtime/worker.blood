@@ -33,6 +33,12 @@ fn reply(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 // Caller-selected file budget with a hard cap of 150M parameters,
 // four FP32 vectors, the maximum merge table, header and counters.
 const MAX_SNAPSHOT: u64 = 2400000068+8*MAX_MERGES
+const DEFAULT_SNAPSHOT_BUDGET: u64 = 521000000
+
+// Reported in the opening reply. Keep equal to the package versions.
+const WORKER_VERSION: str = "0.6.2"
+// Raised only when a request changes meaning. Added reply fields do not raise it.
+const WORKER_PROTOCOL: u64 = 1
 
 fn unmap_snapshot(move mapping: std.ReadMap) {
     try { std.ReadMap.close(move mapping)? } catch { std.os.Errno { .. } => () }
@@ -41,7 +47,7 @@ fn unmap_snapshot(move mapping: std.ReadMap) {
 fn read_state(path: str, seed: u64, resume: bool, context: u64, rows: u64, workers: u64, limit: u64, host: u64)
     -> TrainingState needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     if path.ends_with(".btp") && !resume {
-        let data = std.sys.Fs.read_regular_bounded_nofollow(path,std.num.min(limit,521000000))?
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path,std.num.min(limit,DEFAULT_SNAPSHOT_BUDGET))?
         return frozen_model(data.view_of(),seed)?
     }
     let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
@@ -101,16 +107,16 @@ fn stage_state(move fd: std.os.Fd, state: TrainingState, info: Snapshot)
 }
 
 fn write_state(path: str, state: TrainingState, full: bool, context: u64, rows: u64, workers: u64, versioned: bool, limit: u64)
-    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    -> str needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     if !versioned && (!state.g.legacy() || (full && rows != default_rows(context))) {
         std.sys.Stdio.eprintln("Legacy checkpoints require a preset shape and default resume rows. Request versioned=true.")
         fail std.Malformed { at: 0 }
     }
     let info = state.snapshot(full,context,workers,versioned)
     if versioned && rows != default_rows(context) { info.rows = rows }
-    if info.length() > std.num.min(limit,MAX_SNAPSHOT) || std.sys.Fs.exists(path)? {
-        fail std.Malformed { at: info.length() }
-    }
+    // Refusals before the first write leave the state and every file untouched.
+    if info.length() > std.num.min(limit,MAX_SNAPSHOT) { return "{\"error\":\"snapshot_budget\"}" }
+    if std.sys.Fs.exists(path)? { return "{\"error\":\"path_exists\"}" }
     let seed = std.sys.Fs.temp_seed(path)
     let temp = "$path.${seed.0}.${seed.1}.tmp"
     let fd = std.sys.Fs.open(temp,.CreateNew)?
@@ -118,6 +124,7 @@ fn write_state(path: str, state: TrainingState, full: bool, context: u64, rows: 
     stage_state(move fd,state,info)?
     // Creating the final hard link cannot replace a concurrent writer.
     std.sys.Fs.link_os(std.path.OsPath.from_str(temp),std.path.OsPath.from_str(path))?
+    ""
 }
 
 struct Job {
@@ -155,7 +162,7 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
         std.sys.Stdio.eprintln("Use fp32 or CUDA bf16/fp16. Only fp16 accepts loss_scale other than 1 (power of two through 2^30).")
         fail std.Malformed { at: 0 }
     }
-    let snapshot_budget = req.u64_or("snapshot_budget_bytes",521000000)?
+    let snapshot_budget = req.u64_or("snapshot_budget_bytes",DEFAULT_SNAPSHOT_BUDGET)?
     let path = req.str_or("base","")?
     let state = if path != "" {
         read_state(path,seed,req.bool_or("resume",false)?,context,rows,workers,snapshot_budget,host_budget)?
@@ -193,11 +200,10 @@ fn make_job(req: std.json.Cursor) -> Job needs { TrainingHost } fails { std.sys.
 
 fn advance(mut job: Job, req: std.json.Cursor) -> str needs { TrainingHost } fails { std.Malformed, std.json.Bad } {
     if job.state.opt.step >= MAX_TRAINING_STEPS { fail std.Malformed { at: job.state.opt.step } }
-    let rate = req.f64_or("rate",0.003)?.to_f32()
+    let rate = (req.f64_or("rate",0.003) ?? { return "{\"error\":\"invalid_rate\"}" }).to_f32()
     let ctx = job.context
-    if !std.f32.is_finite(rate) || rate < 0.00001 || rate > 0.1 || (job.ids.len() <= ctx+1 && req.get_field("windows")? is .None) {
-        fail std.Malformed { at: 0 }
-    }
+    if !std.f32.is_finite(rate) || rate < 0.00001 || rate > 0.1 { return "{\"error\":\"invalid_rate\"}" }
+    if job.ids.len() <= ctx+1 && req.get_field("windows")? is .None { fail std.Malformed { at: 0 } }
     let count = job.rows
     let targets = count*ctx
     let packed = if req.opt_field("windows")? is .Some(data) { data.decode<Vec<u64>>()? } else { Vec.new<u64>() }
@@ -314,6 +320,17 @@ fn read_choices(s: TrainingState, index: [u64], ctx: u64, qs: [Choice]) -> str n
     "{\"losses\":${std.json.encode(results)}}"
 }
 
+// Name the refusal before any sampling starts. An empty string means the request is valid.
+fn generate_error(req: std.json.Cursor) -> str {
+    let bad = "{\"error\":\"invalid_generate\"}"
+    let length = req.u64_or("length",100) ?? { return bad }
+    let seed = req.u64_or("seed",91) ?? { return bad }
+    let temperature = (req.f64_or("temperature",0.8) ?? { return bad }).to_f32()
+    let _ = req.str_or("prompt","") ?? { return bad }
+    if seed == 0 || seed >= 2147483647 || length > 2048 || temperature < 0.0 || !std.f32.is_finite(temperature) { return bad }
+    ""
+}
+
 fn generate_text(s: TrainingState, index: [u64], ctx: u64, prompt: str, length: u64, temperature: f32, seed: u64) -> str fails { std.Malformed } {
     if seed == 0 || seed >= 2147483647 || length > 2048 || temperature < 0.0 || !std.f32.is_finite(temperature) {
         fail std.Malformed { at: 0 }
@@ -321,12 +338,20 @@ fn generate_text(s: TrainingState, index: [u64], ctx: u64, prompt: str, length: 
     let rng = Random { state: seed }
     let ids = s.tok.documents([prompt.clone()])
     let first = ids.len()
+    // Plain models decode incrementally. Readouts and auxiliary memory need the whole forward pass.
+    // The decoder lives for this call only, so it never sees other weights.
+    // Other models never use `dec`; capacity 1 only satisfies the constructor.
+    let plain = !s.g.memory && s.g.absolute_head == 0 && (index.len() == 0 || index[2] == 0) && s.adapter is .None && s.translation is .None
+    let dec = CachedDecoder.new(s.g,if plain { ctx } else { 1 })
     for _ in 0..length {
         let n = std.num.min(ctx,ids.len())
-        let pred = s.g.forward(s.inference(),ids[(ids.len()-n)..ids.len()],n)
-        readout(s,index,ids[(ids.len()-n)..ids.len()],n,mut pred)
-        let off = (n-1)*s.g.vocab
-        let id = draw_token(mut pred.logits,off,s.g.vocab,temperature,mut rng)
+        let window = ids[(ids.len()-n)..ids.len()]
+        let row = if plain { dec.logits(s.inference(),0,window) } else {
+            let pred = s.g.forward(s.inference(),window,n)
+            readout(s,index,window,n,mut pred)
+            pred.logits.slice((n-1)*s.g.vocab,n*s.g.vocab)
+        }
+        let id = draw_token(mut row,0,s.g.vocab,temperature,mut rng)
         if id == 256 { break }
         ids.push(id)
     }
@@ -343,7 +368,8 @@ priv fn model_logits(s: TrainingState, context: u64, ids: [u64]) -> str fails { 
     "{\"logits\":${std.json.encode(values)}}"
 }
 
-priv fn save_requested(j: Job, state: TrainingState, req: std.json.Cursor, resume: bool)
+// Returns an error object, or an empty string once the file exists.
+priv fn save_requested(j: Job, state: TrainingState, req: std.json.Cursor, resume: bool) -> str
     needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     write_state(req.field("path")?.as_str()?,state,resume,j.context,j.rows,j.workers,req.bool_or("versioned",false)?,j.snapshot_budget)?
 }
@@ -354,7 +380,8 @@ priv fn export_projection(j: Job, req: std.json.Cursor) -> str
     // train_projection folds into live weights. Never export the unfitted average.
     candidate.average = Vec.new<f32>()
     candidate.p = train_projection(j.state,j.context,req.field("batches")?.decode<Vec<Vec<Answer>>>()?,req.field("seed")?.as_u64()?)?
-    save_requested(j,candidate,req,false)?
+    let refused = save_requested(j,candidate,req,false)?
+    if !refused.is_empty() { return refused }
     "{\"updates\":8}"
 }
 
@@ -378,7 +405,7 @@ priv fn read_ablated(j: Job, req: std.json.Cursor) -> str needs { std.tasks.Task
 
 fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    let op = req.field("op")?.as_str()?
+    let op = req.str_or("op","") ?? { return "{\"error\":\"unknown_op\"}" }
     if j.state.g.absolute_head != 0 && (op == "step" || op == "fit" || op == "teacher" || op == "save" ||
         op == "projection" || op == "context" || op == "restore" || op == "xray" || op == "ablated") {
         fail std.Malformed { at: 0 }
@@ -395,6 +422,16 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
     if j.pending.total != 0 { return "{\"error\":\"update_pending\"}" }
     if j.precision.mixed() && (op == "fit" || op == "teacher") { return "{\"error\":\"teacher_requires_fp32\"}" }
     if j.accumulating && (op == "fit" || op == "teacher") { return "{\"error\":\"teacher_requires_single_step\"}" }
+    if op == "generate" {
+        let refusal = generate_error(req)
+        if !refusal.is_empty() { return refusal }
+    }
+    if op == "score" {
+        let docs = try { req.field("docs")?.decode<Vec<str>>()? } catch { _ => return "{\"error\":\"invalid_docs\"}" }
+        let bytes: u64 = 0
+        for doc in docs { bytes = bytes+doc.len() }
+        if bytes == 0 { return "{\"error\":\"invalid_docs\"}" }
+    }
     if op == "prefill" || op == "decode" || ((op == "score" || op == "generate") && req.bool_or("cuda",false)?) {
         let used = if cuda_backend() {
             plan_job(j.state.g,j.context,j.rows,j.workers,!j.teacher.is_empty(),j.accumulating)?.device_bytes()
@@ -444,7 +481,7 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
         if ref_model.g.layers != j.state.g.layers || ref_model.g.width != j.state.g.width ||
             ref_model.g.memory != j.state.g.memory || ref_model.g.vocab != j.state.g.vocab ||
             ref_model.g.count() != j.state.g.count() {
-            fail std.Malformed { at: 0 }
+            return "{\"error\":\"teacher_shape\"}"
         }
         if !ref_model.tok.same_as(j.state.tok) { return "{\"error\":\"teacher_tokenizer\"}" }
         let tokens = j.state.tok.documents(req.field("docs")?.decode<Vec<str>>()?)
@@ -485,7 +522,8 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
     let resume = op == "save" && req.bool_or("resume",false)?
     if resume { j.backend.download(mut j.state)? } else { j.backend.weights(mut j.state)? }
     if op == "save" {
-        save_requested(j,j.state,req,resume)?
+        let refused = save_requested(j,j.state,req,resume)?
+        if !refused.is_empty() { return refused }
         return "{\"step\":${j.state.opt.step}}"
     }
     if op == "adapt" || op == "load_adapter" || op == "save_adapter" || op == "clear_adapter" { return adjust(mut j.state,j.index,req,op)? }
@@ -498,16 +536,20 @@ fn command(mut j: Job, req: std.json.Cursor) -> str needs { TrainingHost }
     if op == "generate" {
         return generate_text(j.state,j.index,j.context,req.str_or("prompt","")?,req.u64_or("length",100)?,req.f64_or("temperature",0.8)?.to_f32(),req.u64_or("seed",91)?)?
     }
-    fail std.Malformed { at: 0 }
+    "{\"error\":\"unknown_op\"}"
 }
 
 fn serve() needs { TrainingHost } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     let r = Reader { buf: std.bytes.Bytes.new() }
     let init = r.line()?
-    let job = make_job(std.json.Cursor.new(init))?
+    // An opening refusal answers once on the reply stream, then ends the worker with the same failure.
+    let job = try { make_job(std.json.Cursor.new(init))? } catch { e => {
+        reply("{\"error\":\"open_failed\"}")?
+        fail e
+    } }
     let g = job.state.g
     let device = backend_name()?
-    reply("{\"device\":${std.json.encode(device)},\"dtype\":\"${job.precision.name()}\",\"storage\":\"fp32\",\"loss_scale\":${job.precision.scale},\"params\":${g.count()},\"width\":${g.width},\"vocab\":${g.vocab},\"memory\":${g.memory},\"step\":${job.state.opt.step},\"rows\":${job.rows},\"targets\":${job.rows*job.context},\"config\":${g.describe(job.context)},\"starts\":${std.json.encode(job.starts)}}")?
+    reply("{\"device\":${std.json.encode(device)},\"dtype\":\"${job.precision.name()}\",\"storage\":\"fp32\",\"loss_scale\":${job.precision.scale},\"params\":${g.count()},\"width\":${g.width},\"vocab\":${g.vocab},\"memory\":${g.memory},\"step\":${job.state.opt.step},\"rows\":${job.rows},\"targets\":${job.rows*job.context},\"config\":${g.describe(job.context)},\"starts\":${std.json.encode(job.starts)},\"worker_version\":\"$WORKER_VERSION\",\"protocol\":$WORKER_PROTOCOL,\"limits\":{\"max_params\":$MAX_PARAMS,\"max_context\":$MAX_CONTEXT,\"max_vocab\":$MAX_VOCAB,\"snapshot_budget\":${std.num.min(job.snapshot_budget,MAX_SNAPSHOT)},\"snapshot_max\":$MAX_SNAPSHOT},\"device_info\":${device_info()?}}")?
     loop {
         let line = r.line()?
         if line.is_empty() || line.trim() == "quit" { break }
