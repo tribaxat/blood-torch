@@ -286,7 +286,7 @@ fn lora_checkpoint(m: Gpt2Tape, tok: Tokenizer, spec: LoraSpec, seed: u64, ps: P
 
 priv fn lora_write(m: Gpt2Tape, tok: Tokenizer, spec: LoraSpec, seed: u64, ps: ParamSet, opt: Vec<u8>, has_state: bool) -> Vec<u8> fails { LoraError } {
     let g = m.config
-    if !lora_fits(g,spec,ps) || tok.vocab() != g.vocab { fail LoraError.Spec }
+    if !lora_fits(g,spec,ps) || tok.vocab() != g.vocab || seed == 0 || seed >= 2147483647 { fail LoraError.Spec }
     let weights = try { ps.save()? } catch { e => fail if e == ParamBytesError.NonFinite { LoraError.NonFinite } else { LoraError.Bytes { error: e } } }
     let b = std.bytes.Bytes.with_capacity(256+weights.len()+opt.len())
     b.push_u32_le(LORA_MAGIC)
@@ -360,7 +360,9 @@ fn lora_load(bytes: [u8], m: Gpt2Tape, tok: Tokenizer) -> LoraFile fails { LoraE
     let width = lora_u32(mut r)?.to_u64()
     let vocab = lora_u32(mut r)?.to_u64()
     let spec = LoraSpec { projections: lora_u32(mut r)?.to_u64(), first: lora_u32(mut r)?.to_u64(), last: lora_u32(mut r)?.to_u64(), rank: lora_u32(mut r)?.to_u64(), alpha: std.f32.from_bits(lora_u32(mut r)?) }
+    let seed_at = r.pos()
     let seed = lora_u64(mut r)?
+    if seed == 0 || seed >= 2147483647 { fail LoraError.Malformed { at: seed_at } }
     let .Some(base) = r.take(32) else { fail lora_eof(r) }
     let .Some(ident) = r.take(32) else { fail lora_eof(r) }
     if layers != g.layers || width != g.width || vocab != g.vocab || !lora_same(base,m.hash()) { fail LoraError.Base }
@@ -378,11 +380,13 @@ fn lora_load(bytes: [u8], m: Gpt2Tape, tok: Tokenizer) -> LoraFile fails { LoraE
 }
 
 // One update of the adapter entries: the mean cross-entropy of the batch through forward_lora, gradients of the set
-// (zeroed first), the optimizer step. Returns the loss before the update. The model is not written.
+// (zeroed first), the optimizer step. Returns the loss before the update. A loss that is NaN or infinite is refused
+// (NonFinite) before any gradient or update: the set and the optimizer are as they were. The model is not written.
 fn lora_step(m: Gpt2Tape, spec: LoraSpec, mut ps: ParamSet, mut o: Optimizer, ids: [u64], targets: [u64], time: u64) -> f32 fails { LoraError } {
     let t = GradTape.new(true)
     let loss = try { m.loss_lora(mut t,ps,spec,ids,targets,time)? } catch { e => fail LoraError.Train { error: Gpt2TapeError.Tape { error: e } } }
     let value = t.value(ps,loss).values()[0]
+    if !std.f32.is_finite(value) { fail LoraError.NonFinite }
     ps.zero_grad()
     try { gpt2_backward(t,mut ps,loss)? } catch { e => fail LoraError.Train { error: e } }
     let _ = try { gpt2_step(mut o,mut ps)? } catch { e => fail LoraError.Train { error: e } }

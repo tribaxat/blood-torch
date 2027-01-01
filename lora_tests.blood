@@ -416,7 +416,12 @@ test "lora file reloads in a new model, and refuses another base, another tokeni
     assert lo_load_error(bytes[0..bytes.len()-1],m,tok) == Option.Some(LoraError.Malformed { at: bytes.len()-33 })
     let flipped = bytes.clone()
     flipped[200] = flipped[200] ^ 1
-    assert !(lo_load_error(flipped,m,tok) == Option.None)
+    assert lo_load_error(flipped,m,tok) == Option.Some(LoraError.Malformed { at: bytes.len()-32 })
+    // A seed the initialization cannot take (0, or 2147483647 and above) is refused at its position, with its own hash right.
+    assert lo_load_error(lo_reseal(bytes,44,0),m,tok) == Option.Some(LoraError.Malformed { at: 44 })
+    assert lo_load_error(lo_reseal(bytes,47,0x80),m,tok) == Option.Some(LoraError.Malformed { at: 44 })
+    let unseeded: Option<LoraError> = try { let _ = lora_save(m,tok,spec,0,ps)?; Option.None } catch { e => .Some(e) }
+    assert unseeded == Option.Some(LoraError.Spec)
     assert lo_load_error(lo_reseal(bytes,0,0x43),m,tok) == Option.Some(LoraError.Malformed { at: 0 })
     assert lo_load_error(lo_reseal(bytes,4,2),m,tok) == Option.Some(LoraError.Malformed { at: 0 })
     assert lo_load_error(lo_reseal(bytes,8,2),m,tok) == Option.Some(LoraError.Malformed { at: 8 })
@@ -429,4 +434,23 @@ test "lora file reloads in a new model, and refuses another base, another tokeni
     assert saved == Option.Some(LoraError.Spec)
     // The control: the unchanged bytes load.
     assert lo_load_error(bytes,m,tok) == Option.None
+}
+
+test "lora step refuses a loss that is not finite, and leaves the adapter and the optimizer as they were" {
+    let g = g2_config()
+    let m = Gpt2Tape.new(g,g2_flat(g,30))?
+    let spec = LoraSpec { rank: 2, alpha: 4.0, projections: 15, first: 0, last: 2 }
+    let ps = lora_init(g,spec,3)?
+    let o = lo_optimizer(ps,0.01)?
+    let (ids,targets) = lo_rows([0u64,3],12)
+    // The control: a finite loss steps once.
+    let _ = lora_step(m,spec,mut ps,mut o,ids,targets,12)?
+    assert o.steps == 1
+    // One NaN in the first A makes the loss NaN: refused before the update.
+    ps.set(ParamId { at: 0 },[0,0],std.f32.NAN)
+    let before = ps.value(ParamId { at: 1 }).values().to_vec()
+    let refused: Option<LoraError> = try { let _ = lora_step(m,spec,mut ps,mut o,ids,targets,12)?; Option.None } catch { e => .Some(e) }
+    assert refused == Option.Some(LoraError.NonFinite)
+    assert o.steps == 1
+    assert g2_max_diff(ps.value(ParamId { at: 1 }).values(),before) == 0.0
 }
