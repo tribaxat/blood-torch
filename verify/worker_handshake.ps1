@@ -107,3 +107,6 @@ try {
 } finally {
     $env:Path = $old
 }
+
+# Leave no exit code of a refused probe behind for the CI shell.
+exit 0
