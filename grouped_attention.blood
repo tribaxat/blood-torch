@@ -8,7 +8,7 @@ namespace bloodtorch
 // of positions start..start+rows and the keys and values of positions 0..start+rows. Each query sees itself and every earlier
 // position. start 0 is a whole sequence.
 
-// Bounds of the head geometry, as in Qwen3Config.check.
+// Bounds of the head geometry, as in Qwen3Config.check, except theta, which must be at least 1 here.
 const GQA_MAX_HEADS: u64 = 1024
 
 @derive(Copy, Eq, Show)
@@ -16,7 +16,7 @@ enum GqaError {
     // heads or kv_heads is zero, or heads is not a whole multiple of kv_heads.
     HeadRatio { heads: u64, kv_heads: u64 },
     // A head width that is zero, odd or past 1024, more than 1024 heads, a context that is zero or past QWEN3_MAX_SIZE, or a
-    // theta that is not positive and finite.
+    // theta that is not finite or below 1.
     Shape,
     // An empty window, or one whose last position is not below the context.
     Positions { start: u64, rows: u64, limit: u64 },
@@ -48,7 +48,10 @@ fn GqaShape.check(s: GqaShape) fails { GqaError } {
     if s.kv_heads == 0 || s.heads == 0 || s.heads%s.kv_heads != 0 { fail GqaError.HeadRatio { heads: s.heads, kv_heads: s.kv_heads } }
     if s.heads > GQA_MAX_HEADS || s.head_dim == 0 || s.head_dim > GQA_MAX_HEADS || s.head_dim%2 != 0 { fail GqaError.Shape }
     if s.context == 0 || s.context > QWEN3_MAX_SIZE { fail GqaError.Shape }
-    if !std.f64.is_finite(s.theta) || s.theta <= 0.0 { fail GqaError.Shape }
+    // A theta below 1 makes the inverse frequency theta^(-2j/head_dim) grow with j: at theta 1e-307 and head width 1024 the
+    // last pair's angle overflows float64 from position 128, and a smaller theta overflows the exponential itself, so the turn
+    // returns NaN. From theta 1 every inverse frequency is at most 1 and every angle is below the context, at most 2^20.
+    if !std.f64.is_finite(s.theta) || s.theta < 1.0 { fail GqaError.Shape }
 }
 
 // Turns each head of x [rows, heads, hd] in place, row r at position first+r. inverse turns by the negative angle, the

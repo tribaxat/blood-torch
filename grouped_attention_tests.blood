@@ -429,3 +429,40 @@ test "grouped attention refuses an invalid head ratio, a window past the context
     let _ = f.backward(x.q)?
     assert (GqaError.HeadRatio { heads: 6, kv_heads: 4 }).message() == "6 query heads do not fit 4 key and value heads"
 }
+
+priv fn ga_finite(x: [f32]) -> bool {
+    for e in x { if !std.f32.is_finite(e) { return false } }
+    true
+}
+
+test "grouped attention refuses a theta below 1, whose rotary angles overflow, and stays finite from theta 1 at the last position" {
+    // The reviewed case: theta 1e-307 and head width 1024. The last pair's angle overflows float64 at position 128.
+    let wide = GqaShape { heads: 1, kv_heads: 1, head_dim: 1024, theta: 1e-307, context: 129 }
+    let turned = ga_values(1024,0)
+    gqa_rotate(mut turned,1,1024,wide.theta,128,false)
+    assert !ga_finite(turned)
+    assert ga_check_error(wide) == Option.Some(GqaError.Shape)
+    let x = ga_inputs(wide,2,129)
+    assert ga_forward_error(wide,x.q,x.k,x.v,127,2) == Option.Some(GqaError.Shape)
+    // Every theta below 1 is refused, also at a narrow head and a short context where the angles would stay finite.
+    let s = ga_shape(4,2,8)
+    let below: [f64] = [0.999999,0.5,1e-300]
+    for theta in below { assert ga_check_error(GqaShape { theta, ..s }) == Option.Some(GqaError.Shape) }
+    // From theta 1 every inverse frequency is at most 1. Theta 1 and theta 1e308 pass the check, and the widest head turns
+    // finitely at the last position of the largest context and turns back.
+    let allowed: [f64] = [1.0,1e308]
+    for theta in allowed {
+        let edge = GqaShape { heads: 1, kv_heads: 1, head_dim: 1024, theta, context: QWEN3_MAX_SIZE }
+        assert ga_check_error(edge) == Option.None
+        let values = ga_values(1024,1)
+        let back = values.clone()
+        gqa_rotate(mut back,1,1024,theta,QWEN3_MAX_SIZE-1,false)
+        assert ga_finite(back)
+        gqa_rotate(mut back,1,1024,theta,QWEN3_MAX_SIZE-1,true)
+        assert ga_far(back,values) <= 0.00001
+        // The reviewed geometry at theta 1 gives a finite attention at positions 127 and 128.
+        let at = GqaShape { theta, ..wide }
+        let f = at.forward(x.q,x.k,x.v,127,2)?
+        assert ga_finite(f.y) && ga_finite(f.backward(ga_values(2048,3))?.dk)
+    }
+}

@@ -46,7 +46,9 @@ Each is a `GqaError` with a `message()`, raised before anything is computed. The
 | Error | When |
 | --- | --- |
 | `HeadRatio { heads, kv_heads }` | Either count is zero or `heads` is not a whole multiple of `kv_heads` |
-| `Shape` | `head_dim` zero, odd or above 1,024, more than 1,024 heads, a context of zero or above 1,048,576, a theta that is not positive and finite |
+| `Shape` | `head_dim` zero, odd or above 1,024, more than 1,024 heads, a context of zero or above 1,048,576, a theta that is not finite or below 1 |
+
+Theta must be at least 1, which is stricter than the descriptor's `Qwen3Config.check`. Below 1 the inverse frequency `theta^(-2j / head_dim)` grows with `j`. At theta 1e-307 and head width 1,024 the last pair's angle overflows float64 from position 128, and a smaller theta overflows the exponential itself, so the turn returns NaN. From theta 1 every inverse frequency is at most 1, so every angle is below the context, at most 2^20.
 | `Positions { start, rows, limit }` | `rows` is zero, or `start + rows` is above `context`. A start near 2^64 does not wrap |
 | `Length { input, expected, actual }` | Queries (0), keys (1), values (2) or the output gradient (3) with another number of values, for example keys of the window only |
 
@@ -75,9 +77,14 @@ The inputs are generated: value `i` of input `s` (0 queries, 1 keys, 2 values, 3
 | Shared `dk` and `dv` against the sum of the copies in an attention with one key head per query head, and against the sum over two windows | 1e-5 |
 | Adjacent rotary pairs, theta 10,000, key heads dealt out in turn, queries of a window turned from position 0, no causal mask, and the gradients of such references | A value must move by more than 1e-3 |
 | Earlier outputs after a changed later key and value, gradients outside the causal cone | Equal bits, exact zeros |
+| Theta 1e-307 at head width 1,024: the turn at position 128 is not finite and the shape is refused. Theta 1 and 1e308 at head width 1,024: the turn at position 1,048,575 is finite and turns back, and the attention at positions 127 and 128 and its key gradient are finite | Refused; turned back within 1e-5 |
 
 Both float64 references follow the conventions on this page and the descriptor, so they would share a wrong reading of the architecture. No comparison with PyTorch or with real Qwen3 weights has been made.
 
 ## Build record
 
-No run of these tests is recorded yet. Record the commit, the commands with their exit codes, the fixture identity and the `measure gqa` lines of the first passing run here.
+| Commit | Command | Exit code | Recorded lines |
+| --- | --- | --- | --- |
+| 4f241fb | `pwsh -NoProfile -File build.ps1` | 0 | Only the example's output (`ok: built tensor_demo.main -> runs/tensor.exe` and the tensor demo lines). No `measure gqa` line |
+
+That run is from before the theta bound and its test. No focused run of `blood.exe test -k "grouped attention"` is recorded, so the fixture identity and the measured gaps are not known yet, and no failure is recorded either. Record the commit, the commands with their exit codes, the fixture identity and the `measure gqa` lines of the first passing focused run here.
