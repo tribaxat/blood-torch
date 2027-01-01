@@ -225,3 +225,55 @@ test "portable load refuses memory, merged, resized, rebatched and damaged files
     assert pt_seed_refusal(file,2147483647) == .Some(PortableError.Seed)
     assert pt_seed_refusal(file,2147483646) is .None
 }
+
+test "portable refusals follow the documented order and a load reports non-finite values as Format" {
+    let s = portable_state(PORTABLE_SEED)?
+    let file = portable_file(s,false)?
+    let resume = portable_file(s,true)?
+    assert pt_load_refusal(file,false) is .None && pt_load_refusal(resume,true) is .None
+    // Load: the seed is checked before any byte, so damaged, legacy and memory files report Seed.
+    assert pt_seed_refusal(file[0..20],0) == .Some(PortableError.Seed)
+    assert pt_seed_refusal(checkpoint(s,false),0) == .Some(PortableError.Seed)
+    let memory = TrainingState.new("small",Tokenizer.restore([])?,true,42)?
+    assert pt_seed_refusal(pt_versioned(memory,false),0) == .Some(PortableError.Seed)
+    assert pt_seed_refusal(pt_versioned(memory,false),1) == .Some(PortableError.Memory)
+    // Load: header refusals come before the reader sees a non-finite weight.
+    let rebatched = file.clone()
+    rebatched[32] = 0
+    rebatched[33] = 1
+    rebatched[rebatched.len()-2] = 192
+    rebatched[rebatched.len()-1] = 127
+    assert pt_load_refusal(rebatched,false) == .Some(PortableError.Batch)
+    // Load: values that export names as Values are Format once written.
+    let broken = s.clone()
+    broken.p[5] = std.f32.from_bits(0x7f800000)
+    for r in [false,true] {
+        assert pt_file_refusal(broken,r) == .Some(PortableError.Values)
+        assert pt_load_refusal(pt_versioned(broken,r),r) == .Some(PortableError.Format)
+    }
+    let moments = s.clone()
+    moments.opt.first[3] = std.f32.from_bits(0x7fc00000)
+    assert pt_file_refusal(moments,true) == .Some(PortableError.Values)
+    assert pt_load_refusal(pt_versioned(moments,true),true) == .Some(PortableError.Format)
+    // The same BTR3 file read for inference is refused for its family, not its moments.
+    assert pt_load_refusal(pt_versioned(moments,true),false) == .Some(PortableError.Format)
+    moments.opt.first[3] = 0.0
+    moments.opt.second[3] = -1.0
+    assert pt_load_refusal(pt_versioned(moments,true),true) == .Some(PortableError.Format)
+    // Export: vectors of the wrong length report Format before non-finite weights report Values.
+    let mismatched = broken.clone()
+    mismatched.average = zeros(3)
+    for r in [false,true] { assert pt_file_refusal(mismatched,r) == .Some(PortableError.Format) }
+    // Export: the resume checks apply to BTR3 only and follow the weight check.
+    let stopped = s.clone()
+    stopped.rng.state = 0
+    assert pt_file_refusal(stopped,false) is .None
+    assert pt_file_refusal(stopped,true) == .Some(PortableError.Format)
+    stopped.p[5] = std.f32.from_bits(0x7f800000)
+    assert pt_file_refusal(stopped,true) == .Some(PortableError.Values)
+    let short = s.clone()
+    short.opt.first = zeros(3)
+    short.opt.second[3] = -1.0
+    assert pt_file_refusal(short,false) is .None
+    assert pt_file_refusal(short,true) == .Some(PortableError.Format)
+}

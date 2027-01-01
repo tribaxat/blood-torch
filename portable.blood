@@ -27,11 +27,12 @@ enum PortableError {
     Vocabulary,
     // Depth, width or epsilon other than 2, 64 and 1e-5.
     Shape,
-    // A file whose context, gradient groups or rows differ from 128, 8 and 16.
+    // Load only: a file whose context, gradient groups or rows differ from 128, 8 and 16.
     Batch,
-    // A weight, moment or average the reader would refuse: not finite, or a negative second moment.
+    // Export only: a weight, moment or average the reader would refuse: not finite, or a negative second moment.
     Values,
-    // Not a versioned file of the requested family, a legacy file, or bytes the reader refuses.
+    // Not a versioned file of the requested family, a legacy file, vectors of the wrong length,
+    // or bytes the reader refuses. A load reports non-finite values as Format, not Values.
     Format,
     // The reference trace could not be captured or differs. `error` names the first difference.
     Trace { error: ReferenceError }
