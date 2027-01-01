@@ -50,7 +50,7 @@ A [Vulkan backend](docs/vulkan.md) is in progress. So far it has the matrix prod
 | Train on my own text and resume later | [JSON-lines worker](runtime/README.md) · [Streaming](docs/stream.md) · [Snapshots](docs/snapshots.md) |
 | Ship a worker and know its licences and notices | [Worker notices](docs/worker-notices.md) |
 | Use BloodTorch in a Blood package | [Install with the Scheduler grant](docs/library.md#install-from-github) · [One update](examples/one-step/main.blood) |
-| Build a model from layers | [Classifier](docs/classifier.md) · [GPT](docs/composable-gpt.md) · [Custom layer](docs/extending.md) |
+| Build a model from layers | [Classifier](docs/classifier.md) · [GPT](docs/composable-gpt.md) · [Frozen GPT-2 for adapters](docs/gpt2-tape.md) · [Custom layer](docs/extending.md) |
 | Choose a backend or model size | [Supported operations](docs/compatibility.md) · [CUDA tensors](docs/cuda-tensors.md) · [Backend contract and device choice](docs/backend.md) · [Conformance suite](docs/conformance.md) · [Model shapes](docs/configuration.md#model-shapes) |
 | Pair pictures with text for a host that trains on both | [Paired inputs](docs/paired-inputs.md) (input type and fixture only, no model reads it yet) |
 
