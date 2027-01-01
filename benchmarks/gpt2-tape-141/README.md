@@ -24,7 +24,7 @@ Files: [run2/raw.txt](run2/raw.txt) (realistic fixture, control, results), [run2
 
 ### Stress fixture
 
-The weights of run 1: the same `init_flat` with a periodic offset of up to 0.02 on every entry, gains and biases included. The residual stream reaches 537, where one FP32 step is 6e-5. The bound `B` is derived in the [guide](../../docs/gpt2-tape.md#the-stress-bound-derived-before-the-run) and at the top of the script from FP32 epsilon 2^-23 and the measured stream size, before the run. Measured on the float64 reference: stream maximum 536.87, smallest row standard deviation 102.02, largest embedding row norm 0.7222. With `L` 12, `W` 768 and gain 1.02, `B` = 3.074e-4.
+The weights of run 1: the same `init_flat` with a periodic offset of up to 0.02 on every entry, gains and biases included. The residual stream reaches 537, where one FP32 step is 6e-5. The bound `B` is derived in the [guide](../../docs/gpt2-tape.md#the-stress-bound-derived-before-the-run) and at the top of the script from FP32 epsilon 2^-23 and the measured stream size, before the run. The run-1 probe differences and the stream values were already known when the formula was written, and its factor 2 for roundings inside a block is an assumption this run tests, not a proof. Measured on the float64 reference: stream maximum 536.87, smallest row standard deviation 102.02, largest embedding row norm 0.7222. With `L` 12, `W` 768 and gain 1.02, `B` = 3.074e-4.
 
 | Quantity, context 128, logits up to 8.54 | Value | Against `B` |
 | --- | --- | --- |

@@ -60,6 +60,8 @@ Two kinds of fixture, decided by the owner after a float64 reference (the [recor
 
    `B = 2L * e * S * G * sqrt(W) * R / sigma`.
 
+The formula was committed before the run that checks it, but not before every measurement: the first float64 probe had already shown the two forwards 5.9e-5 and 8.8e-5 from float64, and the values of `S`, `sigma` and `R`, when it was written. The factor 2 for the roundings inside a block is an assumption that this run tests, not a proof, and the model leaves out amplification through attention and softmax and the error of the row standard deviation.
+
 The script prints `B` from the measured `S`, `sigma` and `R` and fails when either forward is further than `B` from float64. The difference between the two forwards is recorded, not bounded on its own (at most `2B`). The rounding of the head product is not in the model. If a run fails, it is reported: `B` is not changed afterwards.
 
 ## Checks
