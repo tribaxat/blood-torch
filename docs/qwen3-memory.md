@@ -6,7 +6,9 @@ The internal planner in [qwen3.blood](../qwen3.blood) uses the [pinned dense des
 
 ## Selecting a plan
 
-`Qwen3Job.estimate()` returns the byte breakdown for a valid shape, including one that exceeds a budget. For admission, call `job.preflight(limits)` before allocating the model. It recomputes the estimate and returns the plan with the exact job or a `Qwen3PlanError`. The caller supplies the profile. Neither path loads CUDA or reads model data.
+Within the package, `qwen3_estimate(job)` returns the byte breakdown for a valid shape, including one that exceeds a budget. Read the totals with `qwen3_host_bytes(plan)` and `qwen3_device_bytes(plan)`.
+
+For admission, call `qwen3_preflight(job,limits)` before allocating the model. It recomputes the estimate and returns the plan with the exact job or a `Qwen3PlanError`. The caller supplies the profile. For example, a request for CUDA device 1 requires a profile for device 1 even if device 0 has enough memory. Neither path loads CUDA or reads model data.
 
 | Check | Rule |
 | --- | --- |

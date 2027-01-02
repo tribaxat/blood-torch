@@ -267,16 +267,17 @@ priv fn Qwen3Plan.resident(p: Qwen3Plan) -> u64 {
     p.weights+p.adapters+p.gradients+p.moments+p.activations+p.attention+p.output_tiles+p.workspace
 }
 
-priv fn Qwen3Plan.host_bytes(p: Qwen3Plan) -> u64 {
+// Use private free functions for calls from other files in this package.
+priv fn qwen3_host_bytes(p: Qwen3Plan) -> u64 {
     if p.job.device == .Cpu { p.host_staging+p.resident() } else { p.host_staging }
 }
 
-priv fn Qwen3Plan.device_bytes(p: Qwen3Plan) -> u64 {
+priv fn qwen3_device_bytes(p: Qwen3Plan) -> u64 {
     if p.job.device == .Cpu { 0 } else { p.resident() }
 }
 
 // Estimate even when the selected card is too small, so the caller can report each term.
-priv fn Qwen3Job.estimate(j: Qwen3Job) -> Qwen3Plan fails { Qwen3PlanError } {
+priv fn qwen3_estimate(j: Qwen3Job) -> Qwen3Plan fails { Qwen3PlanError } {
     let c = Qwen3Config.qwen3_4b()
     if j.storage != .F32 && (j.storage != .BF16 || j.device == .Cpu) { fail Qwen3PlanError.Precision }
     if j.context == 0 || j.context > c.context || j.rows == 0 || j.rows > 65536/j.context { fail Qwen3PlanError.Batch }
@@ -311,17 +312,17 @@ priv fn Qwen3Job.estimate(j: Qwen3Job) -> Qwen3Plan fails { Qwen3PlanError } {
 
 // The admission path always recomputes the estimate for the exact request. No fallback,
 // model allocation or accelerator initialization, including on a refused CUDA request.
-priv fn Qwen3Job.preflight(j: Qwen3Job, limits: Qwen3Limits) -> Qwen3Plan fails { Qwen3PlanError } {
+priv fn qwen3_preflight(j: Qwen3Job, limits: Qwen3Limits) -> Qwen3Plan fails { Qwen3PlanError } {
     if j.device != limits.device { fail Qwen3PlanError.Device }
     if j.device is .Cuda { index } {
         if index > 2147483647 || limits.sm < 86 { fail Qwen3PlanError.Device }
         if j.storage == .BF16 && !limits.bf16 { fail Qwen3PlanError.Precision }
     }
-    let p = j.estimate()?
-    let host = p.host_bytes()
+    let p = qwen3_estimate(j)?
+    let host = qwen3_host_bytes(p)
     if host > limits.host_budget { fail Qwen3PlanError.HostBudget { need: host, available: limits.host_budget } }
     if j.device == .Cpu { return p }
-    let need = p.device_bytes()
+    let need = qwen3_device_bytes(p)
     if need > limits.device_budget { fail Qwen3PlanError.DeviceBudget { need, available: limits.device_budget } }
     if device_shortfall(need,limits.free_device) != 0 {
         fail Qwen3PlanError.FreeDevice { need: need+DEVICE_HEADROOM, available: limits.free_device }
