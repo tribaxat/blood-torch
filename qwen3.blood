@@ -234,6 +234,102 @@ fn Qwen3Config.count(c: Qwen3Config) -> u64 {
     n
 }
 
+// Frozen 4B preflight, independent of GPT training_plan. See docs/qwen3-memory.md.
+// Only the base changes storage precision. All seven block projections have FP32 LoRA factors.
+@derive(Copy)
+priv struct Qwen3Job {
+    device: TensorDevice, storage: DType, rows: u64, context: u64, rank: u64, vocab_tile: u64
+}
+
+// A profile supplied by the caller, never a driver query. The device budget covers allocations,
+// while free_device must also cover driver headroom. BF16 means native storage and products.
+@derive(Copy)
+priv struct Qwen3Limits {
+    device: TensorDevice, host_budget: u64, device_budget: u64 = 0, free_device: u64 = 0,
+    sm: u64 = 0, bf16: bool = false
+}
+
+@derive(Copy, Eq, Show)
+priv enum Qwen3PlanError {
+    Device, Precision, Batch, Rank, Tile,
+    HostBudget { need: u64, available: u64 },
+    DeviceBudget { need: u64, available: u64 },
+    FreeDevice { need: u64, available: u64 }
+}
+
+@derive(Copy)
+priv struct Qwen3Plan {
+    job: Qwen3Job, weights: u64, adapters: u64, gradients: u64, moments: u64,
+    activations: u64, attention: u64, output_tiles: u64, workspace: u64, host_staging: u64
+}
+
+priv fn Qwen3Plan.resident(p: Qwen3Plan) -> u64 {
+    p.weights+p.adapters+p.gradients+p.moments+p.activations+p.attention+p.output_tiles+p.workspace
+}
+
+// Use private free functions for calls from other files in this package.
+priv fn qwen3_host_bytes(p: Qwen3Plan) -> u64 {
+    if p.job.device == .Cpu { p.host_staging+p.resident() } else { p.host_staging }
+}
+
+priv fn qwen3_device_bytes(p: Qwen3Plan) -> u64 {
+    if p.job.device == .Cpu { 0 } else { p.resident() }
+}
+
+// Estimate even when the selected card is too small, so the caller can report each term.
+priv fn qwen3_estimate(j: Qwen3Job) -> Qwen3Plan fails { Qwen3PlanError } {
+    let c = Qwen3Config.qwen3_4b()
+    if j.storage != .F32 && (j.storage != .BF16 || j.device == .Cpu) { fail Qwen3PlanError.Precision }
+    if j.context == 0 || j.context > c.context || j.rows == 0 || j.rows > 65536/j.context { fail Qwen3PlanError.Batch }
+    if j.rank == 0 || j.rank > LORA_MAX_RANK { fail Qwen3PlanError.Rank }
+    let n = j.rows*j.context
+    if j.vocab_tile == 0 || j.vocab_tile > c.vocab || j.vocab_tile > MAX_TENSOR_BYTES/4/n { fail Qwen3PlanError.Tile }
+
+    // At most 65536 tokens. Even the widest untiled buffer (9728) and a window of
+    // 128 queries per head fit the FP32 tensor bound. All byte sums fit u64.
+    let h = c.hidden
+    let q = c.heads*c.head_dim
+    let kv = c.kv_heads*c.head_dim
+    // Two factors per projection. Every input and output width is a multiple of 64.
+    let widths = 2*(h+q)+2*(h+kv)+3*(h+c.intermediate)
+    let adapters = 4*c.layers*j.rank*widths
+    // Save block inputs and reuse one block of forward and backward buffers during replay.
+    let hidden = aligned_bytes(n*h)
+    let block = 8*hidden+3*aligned_bytes(n*q)+3*aligned_bytes(n*kv)+
+        3*aligned_bytes(n*c.intermediate)+7*aligned_bytes(n*j.rank)
+    let attention = aligned_bytes(n*c.heads*std.num.min(j.context,query_tile()))
+    // Input packet, streaming loss statistics, status and a 32 MiB kernel workspace.
+    let packet = aligned_bytes(3*n)
+    let workspace = packet+aligned_bytes(3*n)+256+33554432
+    // Stream the base through one 64 MiB host buffer. Only CUDA needs a second packet.
+    let host_staging: u64 = if j.device == .Cpu { 67108864 } else { 67108864+packet }
+    Qwen3Plan {
+        job: j, weights: c.count()*j.storage.bytes(), adapters, gradients: adapters, moments: 2*adapters,
+        activations: c.layers*hidden+2*block, attention: 2*attention,
+        output_tiles: 2*aligned_bytes(n*j.vocab_tile), workspace, host_staging
+    }
+}
+
+// The admission path always recomputes the estimate for the exact request. No fallback,
+// model allocation or accelerator initialization, including on a refused CUDA request.
+priv fn qwen3_preflight(j: Qwen3Job, limits: Qwen3Limits) -> Qwen3Plan fails { Qwen3PlanError } {
+    if j.device != limits.device { fail Qwen3PlanError.Device }
+    if j.device is .Cuda { index } {
+        if index > 2147483647 || limits.sm < 86 { fail Qwen3PlanError.Device }
+        if j.storage == .BF16 && !limits.bf16 { fail Qwen3PlanError.Precision }
+    }
+    let p = qwen3_estimate(j)?
+    let host = qwen3_host_bytes(p)
+    if host > limits.host_budget { fail Qwen3PlanError.HostBudget { need: host, available: limits.host_budget } }
+    if j.device == .Cpu { return p }
+    let need = qwen3_device_bytes(p)
+    if need > limits.device_budget { fail Qwen3PlanError.DeviceBudget { need, available: limits.device_budget } }
+    if device_shortfall(need,limits.free_device) != 0 {
+        fail Qwen3PlanError.FreeDevice { need: need+DEVICE_HEADROOM, available: limits.free_device }
+    }
+    p
+}
+
 // Checks the tensor headers of a file, in any order, against the configuration.
 fn Qwen3Config.check_tensors(c: Qwen3Config, given: [Qwen3Tensor]) fails { Qwen3Error } {
     c.check()?

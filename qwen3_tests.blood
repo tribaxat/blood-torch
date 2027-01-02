@@ -365,6 +365,129 @@ test "qwen3 tiny fixture logits equal a second formulation with stored keys, and
     assert q3_diff(moved.logits[6*24..7*24],r.logits[6*24..7*24]) > Q3_MOVED
 }
 
+priv fn q3_job() -> Qwen3Job {
+    Qwen3Job { device: .Cuda { index: 0 }, storage: .BF16, rows: 1, context: 2048, rank: 16, vocab_tile: 4096 }
+}
+
+priv fn q3_card() -> Qwen3Limits {
+    Qwen3Limits { device: .Cuda { index: 0 }, host_budget: 1073741824, device_budget: 25769803776,
+        free_device: 25769803776, sm: 86, bf16: true }
+}
+
+priv fn q3_refusal(job: Qwen3Job, limits: Qwen3Limits) -> Option<Qwen3PlanError> {
+    try { let _ = qwen3_preflight(job,limits)?; Option.None } catch { e => .Some(e) }
+}
+
+test "qwen3 memory counts the tied BF16 base once and trains only the seven adapter pairs per block" {
+    let job = q3_job()
+    let p = qwen3_preflight(job,q3_card())?
+    assert p.weights == 8044936192 && p.weights == 2*Qwen3Config.qwen3_4b().count()
+    // Sum both axes of each of the 252 projection matrices directly from the descriptor.
+    let factors = 0u64
+    let tensors = Qwen3Config.qwen3_4b().tensors()
+    for i in 1..tensors.len() {
+        if tensors[i].shape.len() == 2 { factors = factors+16*(tensors[i].shape[0]+tensors[i].shape[1]) }
+    }
+    assert factors == 33030144 && p.adapters == 4*factors
+    assert p.gradients == 132120576 && p.moments == 264241152
+    assert p.activations == 1822162944 && p.attention == 67108864
+    assert p.output_tiles == 67108864 && p.workspace == 33603840
+    assert p.host_staging == 67133440 && qwen3_host_bytes(p) == 67133440
+    assert qwen3_device_bytes(p) == 10563403008 && qwen3_device_bytes(p)+DEVICE_HEADROOM == 10831838464
+    let full = qwen3_preflight(Qwen3Job { storage: .F32, ..job },q3_card())?
+    assert full.weights == 16089872384 && qwen3_device_bytes(full) == 18608339200
+    assert qwen3_device_bytes(full)-qwen3_device_bytes(p) == p.weights
+    let half = qwen3_preflight(Qwen3Job { rank: 8, ..job },q3_card())?
+    assert 2*half.adapters == p.adapters && 2*half.gradients == p.gradients && 2*half.moments == p.moments
+    assert half.weights == p.weights && p.activations-half.activations == 2*7*2048*8*4
+    provide { std.sys.Host } {
+        std.sys.Stdio.write_out("measure qwen3 memory v1 bf16 rows=1 device=${qwen3_device_bytes(p)} host=${qwen3_host_bytes(p)}\n")?
+        std.sys.Stdio.write_out("measure qwen3 memory v1 fp32 rows=1 device=${qwen3_device_bytes(full)} host=${qwen3_host_bytes(full)}\n")?
+    }
+}
+
+test "qwen3 memory rejects nine rows on 24 GiB and eight rows fit only with reduced storage" {
+    let card = q3_card()
+    let job = q3_job()
+    let eight = Qwen3Job { rows: 8, ..job }
+    assert qwen3_device_bytes(qwen3_preflight(eight,card)?) == 24258411776
+    let expanded = Qwen3Job { storage: .F32, ..eight }
+    assert q3_refusal(expanded,card) == Option.Some(Qwen3PlanError.DeviceBudget { need: 32303347968, available: 25769803776 })
+    let nine = Qwen3Job { rows: 9, ..job }
+    let p = qwen3_estimate(nine)?
+    assert p.activations == 16399466496 && p.attention == 603979776 && p.output_tiles == 603979776
+    assert p.workspace == 33997056 && qwen3_host_bytes(p) == 67330048 && qwen3_device_bytes(p) == 26214841600
+    assert q3_refusal(nine,card) == Option.Some(Qwen3PlanError.DeviceBudget { need: 26214841600, available: 25769803776 })
+    let short = device_shortfall(qwen3_device_bytes(p),card.free_device)
+    assert short == 713473280
+    let uncapped = Qwen3Limits { device_budget: std.u64.MAX, ..card }
+    assert q3_refusal(nine,uncapped) == Option.Some(Qwen3PlanError.FreeDevice { need: 26483277056, available: 25769803776 })
+    provide { std.sys.Host } {
+        std.sys.Stdio.write_out("measure qwen3 memory v1 bf16 rows=9 device=${qwen3_device_bytes(p)} host=${qwen3_host_bytes(p)} short=$short\n")?
+    }
+}
+
+test "qwen3 memory checks host staging, device budget and free bytes with headroom to the byte" {
+    let job = q3_job()
+    let card = q3_card()
+    let exact = Qwen3Limits { host_budget: 67133440, device_budget: 10563403008, free_device: 10831838464, ..card }
+    assert q3_refusal(job,exact) == Option.None
+    let host = Qwen3Limits { host_budget: 67133439, ..exact }
+    let device = Qwen3Limits { device_budget: 10563403007, ..exact }
+    let free = Qwen3Limits { free_device: 10831838463, ..exact }
+    assert q3_refusal(job,host) == Option.Some(Qwen3PlanError.HostBudget { need: 67133440, available: 67133439 })
+    assert q3_refusal(job,device) == Option.Some(Qwen3PlanError.DeviceBudget { need: 10563403008, available: 10563403007 })
+    assert q3_refusal(job,free) == Option.Some(Qwen3PlanError.FreeDevice { need: 10831838464, available: 10831838463 })
+}
+
+test "qwen3 memory binds the requested device and precision without a fallback or a CUDA probe" {
+    let card = q3_card()
+    let job = q3_job()
+    let cpu = Qwen3Limits { device: .Cpu, host_budget: 18675448064 }
+    let local = Qwen3Job { device: .Cpu, storage: .F32, ..job }
+    let p = qwen3_preflight(local,cpu)?
+    assert qwen3_device_bytes(p) == 0 && qwen3_host_bytes(p) == 18675448064 && p.host_staging == 67108864
+    let tight = Qwen3Limits { host_budget: 18675448063, ..cpu }
+    assert q3_refusal(local,tight) == Option.Some(Qwen3PlanError.HostBudget { need: 18675448064, available: 18675448063 })
+    let device = Option.Some(Qwen3PlanError.Device)
+    let precision = Option.Some(Qwen3PlanError.Precision)
+    assert q3_refusal(job,cpu) == device && q3_refusal(local,card) == device
+    assert q3_refusal(job,Qwen3Limits { device: .Cuda { index: 1 }, ..card }) == device
+    let second = Qwen3Job { device: .Cuda { index: 1 }, ..job }
+    let selected = qwen3_preflight(second,Qwen3Limits { device: second.device, ..card })?
+    assert selected.job.device == second.device && selected.job.storage == .BF16
+    assert q3_refusal(second,card) == device
+    assert q3_refusal(job,Qwen3Limits { sm: 85, ..card }) == device
+    let huge = TensorDevice.Cuda { index: std.u64.MAX }
+    assert q3_refusal(Qwen3Job { device: huge, ..job },Qwen3Limits { device: huge, ..card }) == device
+    assert q3_refusal(Qwen3Job { storage: .BF16, ..local },cpu) == precision
+    let fp32 = Qwen3Limits { bf16: false, ..card }
+    assert q3_refusal(job,fp32) == precision
+    assert q3_refusal(Qwen3Job { storage: .F32, ..job },fp32) == Option.None
+    for dtype in [DType.F16,.I64] { assert q3_refusal(Qwen3Job { storage: dtype, ..job },card) == precision }
+}
+
+test "qwen3 memory bounds products before multiplication and aligns partial output tiles" {
+    let job = q3_job()
+    let card = q3_card()
+    let batch = Option.Some(Qwen3PlanError.Batch)
+    for bad in [0u64,40961,std.u64.MAX] { assert q3_refusal(Qwen3Job { context: bad, ..job },card) == batch }
+    for bad in [0u64,33,std.u64.MAX] { assert q3_refusal(Qwen3Job { rows: bad, ..job },card) == batch }
+    for bad in [0u64,257,std.u64.MAX] {
+        assert q3_refusal(Qwen3Job { rank: bad, ..job },card) == Option.Some(Qwen3PlanError.Rank)
+    }
+    for bad in [0u64,151937,std.u64.MAX] {
+        assert q3_refusal(Qwen3Job { vocab_tile: bad, ..job },card) == Option.Some(Qwen3PlanError.Tile)
+    }
+    let largest = Qwen3Job { rows: 32, rank: 256, vocab_tile: 16384, ..job }
+    assert qwen3_estimate(largest)?.output_tiles == 8589934592
+    assert q3_refusal(Qwen3Job { vocab_tile: 16385, ..largest },card) == Option.Some(Qwen3PlanError.Tile)
+    let small = qwen3_preflight(Qwen3Job { context: 1, rank: 1, vocab_tile: 65, ..job },card)?
+    assert small.output_tiles == 1024 && small.attention == 512 && small.workspace == 33555200
+    let whole = qwen3_preflight(Qwen3Job { vocab_tile: 151936, ..job },card)?
+    assert whole.output_tiles == 2u64*2048*151936*4 && whole.activations == qwen3_estimate(job)?.activations
+}
+
 test "qwen3 fixture identity distinguishes theta and epsilon changes below FP32 precision" {
     let c = Qwen3Config.tiny()
     let w = qwen3_tiny_weights()
