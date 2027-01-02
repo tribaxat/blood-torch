@@ -184,6 +184,15 @@ priv fn bl_direction(p: BlPoint, part: u64) -> BlPoint {
     BlPoint { x: bl_part(p.x.len(),5,part), gain: bl_part(p.gain.len(),6,part), gate: bl_part(p.gate.len(),7,part), up: bl_part(p.up.len(),8,part), down: bl_part(p.down.len(),9,part) }
 }
 
+// bl_direction with each input value moving in proportion to its size, at least 1, so that a step moves a value at the FP32
+// limit by the same fraction as a small one.
+priv fn bl_scaled(p: BlPoint, part: u64) -> BlPoint {
+    let v = bl_direction(p,part)
+    let x = v.x.clone()
+    for j in 0..x.len() { x[j] = x[j]*std.f64.max(1.0,std.f64.abs(p.x[j])) }
+    BlPoint { x, gain: v.gain.clone(), gate: v.gate.clone(), up: v.up.clone(), down: v.down.clone() }
+}
+
 // sum(dy*y) of the float64 feed-forward, or of the block when `block`, in the given mode.
 priv fn bl_loss(p: BlPoint, dy: [f64], hidden: u64, inner: u64, eps: f64, block: bool, mode: u64) -> f64 {
     let y = if block { bl_block(p.x,p.gain,p.gate,p.up,p.down,eps,inner,mode) } else { bl_mlp(p.x,p.gate,p.up,p.down,hidden,inner,mode) }
@@ -302,7 +311,8 @@ test "block layers rms norm keeps a zero row at zero, bounds rows of extreme fin
     assert bl_gap(gz.dx,steep) <= BL_FORWARD
     // A row at the limit normalizes to the gain.
     assert bl_gap(n.forward(Vec.filled<f32>(w,big),gain)?.y,bl_wide(gain)) <= BL_FORWARD
-    // The smallest epsilon is accepted, and the output stays bounded for zeros and subnormal values.
+    // A small epsilon of 1e-300 is accepted, and the output stays bounded for zeros and subnormal values. The check also
+    // accepts smaller positive finite values, down to the least subnormal float64, which this case does not exercise.
     let sharp = RmsNorm { width: w, epsilon: 1.0e-300 }
     let soft = Vec.new<Vec<f32>>()
     soft.push(zeros(w))
@@ -315,6 +325,76 @@ test "block layers rms norm keeps a zero row at zero, bounds rows of extreme fin
     provide { std.sys.Host } {
         std.sys.Stdio.write_out("measure layers norm extremes max_rel forward=$forward bound=$BL_FORWARD\n")?
         std.sys.Stdio.write_out("measure layers norm direction max_rel=$slope bound=$BL_DIRECTION\n")?
+    }
+}
+
+// The input gradient of the norm in the form inv*(a - u*mean(u*a)) with u = x*inv and a = gain*dy, in float64: the form
+// that loses epsilon when mean(x^2)+epsilon rounds to mean(x^2).
+priv fn bl_norm_dx_late(x: [f64], gain: [f64], eps: f64, dy: [f64]) -> Vec<f64> {
+    let n = gain.len()
+    let dx = bl_zero(x.len())
+    for r in 0..x.len()/n {
+        let sq: f64 = 0.0
+        for j in 0..n { sq = sq+x[r*n+j]*x[r*n+j] }
+        let inv = 1.0/std.f64.sqrt(sq/n.to_f64()+eps)
+        let dot: f64 = 0.0
+        for j in 0..n { dot = dot+x[r*n+j]*inv*gain[j]*dy[r*n+j] }
+        let mean = dot/n.to_f64()
+        for j in 0..n { dx[r*n+j] = inv*(gain[j]*dy[r*n+j]-x[r*n+j]*inv*mean) }
+    }
+    dx
+}
+
+test "block layers rms norm keeps epsilon in the input gradient of a row whose mean square absorbs it, and its FP32 results overflow only where the real values do" {
+    let eps: f64 = 0.000001
+    let n = RmsNorm { width: 2, epsilon: eps }
+    // The row [2^20, 2^20] with unit gains and the output gradient [2^75, 2^75]. mean(x^2) = 2^40, and 2^40 + 1e-6 rounds
+    // to 2^40 in float64, because half its ulp is 2^-13.
+    let p20 = std.f32.from_bits(0x49800000)
+    let p75 = std.f32.from_bits(0x65000000)
+    assert p20.to_f64() == 1048576.0 && p75.to_f64() == 37778931862957161709568.0
+    let ms: f64 = 1099511627776.0
+    assert ms+eps == ms
+    let x: [f32] = [p20,p20]
+    let ones: [f32] = [1.0,1.0]
+    let dy: [f32] = [p75,p75]
+    let f = n.forward(x,ones)?
+    let g = f.backward(dy)?
+    // Closed form for a row of equal values, equal gains and equal dy: dx = gain*dy*epsilon/(ms+epsilon)^1.5, which is
+    // 2^75*1e-6/2^60 = 0.032768 up to a relative 1.5e-6/2^40. dgain = dy*x/sqrt(ms+epsilon), 2^75 to the same order.
+    let want = 32768.0*eps
+    let closed = Vec.filled<f64>(2,want)
+    let absorbed = bl_gap_at(g.dx,closed,want)
+    assert absorbed <= BL_FORWARD
+    assert g.dx[0] > 0.0 && g.dx[1] > 0.0
+    assert bl_gap_at(g.dgain,Vec.filled<f64>(2,p75.to_f64()),1.0) <= BL_FORWARD
+    // The form that takes epsilon only inside the scale returns exactly zero for both.
+    let late = bl_norm_dx_late(bl_wide(x),bl_wide(ones),eps,bl_wide(dy))
+    assert late[0] == 0.0 && late[1] == 0.0
+    assert bl_gap_at(g.dx,late,want) > BL_MOVED
+    // The output is infinite where its real value passes FP32: [FP32_MAX, 0] with the first gain FP32_MAX gives
+    // sqrt(2)*FP32_MAX. Half that gain gives a finite output that matches the float64 reference.
+    let big = std.f32.from_bits(0x7f7fffff)
+    let half = std.f32.from_bits(0x7effffff)
+    assert half.to_f64()*2.0 == big.to_f64()
+    let edge: [f32] = [big,0.0]
+    let over: [f32] = [big,1.0]
+    let fo = n.forward(edge,over)?
+    assert !std.f32.is_finite(fo.y[0]) && fo.y[0] > 0.0 && fo.y[1] == 0.0
+    let fits: [f32] = [half,1.0]
+    let fh = n.forward(edge,fits)?
+    assert bl_finite(fh.y)
+    assert bl_gap(fh.y,bl_norm(bl_wide(edge),bl_wide(fits),eps,0)) <= BL_FORWARD
+    // The input gradient of a zero row with unit gains is dy/sqrt(epsilon): infinite for dy = FP32_MAX, whose real value is
+    // 1000*FP32_MAX, and finite for dy = 1.
+    let zero = n.forward(zeros(2),ones)?
+    let top: [f32] = [big,big]
+    let gt = zero.backward(top)?
+    assert !std.f32.is_finite(gt.dx[0]) && !std.f32.is_finite(gt.dx[1])
+    let gu = zero.backward(ones)?
+    assert bl_gap(gu.dx,Vec.filled<f64>(2,1.0/std.f64.sqrt(eps))) <= BL_FORWARD
+    provide { std.sys.Host } {
+        std.sys.Stdio.write_out("measure layers norm absorbed epsilon max_rel=$absorbed bound=$BL_FORWARD\n")?
     }
 }
 
@@ -463,16 +543,51 @@ test "block layers feed-forward block adds the gated output of the normalized st
         mixed[12+j] = 0.0
         mixed[24+j] = extreme[j]
     }
+    // The output gradient of the zero row starts with a negative zero.
     let dm = bl_values(3*12,3)
+    dm[12] = std.f32.from_bits(0x80000000)
     let e = b.forward(mixed,gain,gate,up,down)?
     let ge = e.backward(gate,up,down,dm)?
-    assert bl_finite(e.out) && bl_finite(ge.dx) && bl_finite(ge.norm.dgain) && bl_finite(ge.mlp.dgate) && bl_finite(ge.mlp.dup) && bl_finite(ge.mlp.ddown)
+    assert bl_finite(e.out) && bl_finite(ge.dx) && bl_finite(ge.norm.dx) && bl_finite(ge.norm.dgain) && bl_finite(ge.mlp.dgate) && bl_finite(ge.mlp.dup) && bl_finite(ge.mlp.ddown)
     let pm = bl_point(mixed,gain,gate,up,down)
     let extremes = bl_gap(e.out,bl_block(pm.x,pm.gain,pm.gate,pm.up,pm.down,c.epsilon,20,0))
     assert extremes <= BL_FORWARD
-    // The zero row stays zero, and its input gradient is the output gradient: the residual alone, bit for bit.
-    for j in 12..24 { assert e.out[j] == 0.0 }
-    assert bl_same(ge.dx[12..24],dm[12..24])
+    // dx is the output gradient plus the gradient through the norm, in FP32.
+    for i in 0..36 { assert ge.dx[i].to_bits() == (dm[i]+ge.norm.dx[i]).to_bits() }
+    // The zero row stays zero, and its input gradient equals the output gradient: the residual alone. The sum is an IEEE
+    // addition, so equality is numerical: a negative zero in dy can come back as a positive zero.
+    assert dm[12].to_bits() == 0x80000000
+    for j in 12..24 { assert e.out[j] == 0.0 && ge.dx[j] == dm[j] }
+    // Directional derivatives at all three rows, the extreme one included, with each input value moving in proportion to
+    // its size. On the extreme row the residual term dy.v of the loss is about 1e38 times the rest, and the input gradient
+    // through the norm is below 1e-38, so dx there rounds to dy. The gradient through the norm, norm.dx, and those of the
+    // gain and matrices are therefore compared with central differences of the block without its residual (mode 3), and dx
+    // is dy plus norm.dx, checked above.
+    let edge: f64 = 0.0
+    for part in [0u64,1,2,3,4,5] {
+        let v = bl_scaled(pm,part)
+        let value = bl_sum(ge.norm.dx,v.x)+bl_sum(ge.norm.dgain,v.gain)+bl_sum(ge.mlp.dgate,v.gate)+bl_sum(ge.mlp.dup,v.up)+bl_sum(ge.mlp.ddown,v.down)
+        let size = bl_size(ge.norm.dx,v.x)+bl_size(ge.norm.dgain,v.gain)+bl_size(ge.mlp.dgate,v.gate)+bl_size(ge.mlp.dup,v.up)+bl_size(ge.mlp.ddown,v.down)
+        let off = bl_off(value,size,bl_slope(pm,v,bl_wide(dm),12,20,c.epsilon,true,3))
+        edge = std.f64.max(edge,off)
+        assert off <= BL_DIRECTION
+        // Without the residual term these are not the derivatives of the whole block.
+        if part == 5 { assert bl_off(value,size,bl_slope(pm,v,bl_wide(dm),12,20,c.epsilon,true,0)) > BL_MOVED }
+    }
+    // The extreme row on its own: a wrong finite gradient there cannot hide behind the other rows.
+    let xe = mixed[24..36].to_vec()
+    let pe = bl_point(xe,gain,gate,up,down)
+    let fe = b.forward(xe,gain,gate,up,down)?
+    let gx = fe.backward(gate,up,down,dm[24..36])?
+    for part in [0u64,1,5] {
+        let v = bl_scaled(pe,part)
+        let value = bl_sum(gx.norm.dx,v.x)+bl_sum(gx.norm.dgain,v.gain)+bl_sum(gx.mlp.dgate,v.gate)+bl_sum(gx.mlp.dup,v.up)+bl_sum(gx.mlp.ddown,v.down)
+        let size = bl_size(gx.norm.dx,v.x)+bl_size(gx.norm.dgain,v.gain)+bl_size(gx.mlp.dgate,v.gate)+bl_size(gx.mlp.dup,v.up)+bl_size(gx.mlp.ddown,v.down)
+        let off = bl_off(value,size,bl_slope(pe,v,bl_wide(dm[24..36]),12,20,c.epsilon,true,3))
+        edge = std.f64.max(edge,off)
+        assert off <= BL_DIRECTION
+    }
+    slope = std.f64.max(slope,edge)
     // Values far past the feed-forward's output keep their bits.
     for j in 24..36 { if std.f32.abs(mixed[j]) >= 1.0e30 { assert e.out[j].to_bits() == mixed[j].to_bits() } }
     // Rows are independent: the ordinary row equals its pass alone.
@@ -489,7 +604,7 @@ test "block layers feed-forward block adds the gated output of the normalized st
     assert zoff <= BL_DIRECTION
     provide { std.sys.Host } {
         std.sys.Stdio.write_out("measure layers block max_rel forward=$forward extremes=$extremes bound=$BL_FORWARD\n")?
-        std.sys.Stdio.write_out("measure layers block direction max_rel=$slope bound=$BL_DIRECTION\n")?
+        std.sys.Stdio.write_out("measure layers block direction max_rel=$slope extremes=$edge bound=$BL_DIRECTION\n")?
     }
 }
 

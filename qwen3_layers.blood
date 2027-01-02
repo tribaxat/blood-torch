@@ -59,8 +59,20 @@ struct RmsForward { norm: RmsNorm, x: Vec<f32>, gain: Vec<f32>, inv: Vec<f64>, y
 // Gradients of the input rows and of the gain, which adds up every row.
 struct RmsGrads { dx: Vec<f32>, dgain: Vec<f32> }
 
+// mean(x^2) of row r in float64. The square of an FP32 value is exact in float64 and cannot overflow there.
+priv fn layer_mean_square(x: [f32], r: u64, w: u64) -> f64 {
+    let sq: f64 = 0.0
+    for j in 0..w {
+        let v = x[r*w+j].to_f64()
+        sq = sq+v*v
+    }
+    sq/w.to_f64()
+}
+
 // The statistics are taken in float64, so that a row of values near the FP32 limit neither overflows when squared nor loses
-// its small entries, and each output is rounded to FP32 once. |y| is at most sqrt(width) times |gain| for any accepted epsilon.
+// its small entries, and each output is rounded to FP32 once. In exact arithmetic |y| is at most sqrt(width) times |gain|
+// for any accepted epsilon. The FP32 output is finite where that real value fits in FP32 and infinite where it does not,
+// such as the first output of the row [FP32_MAX, 0] with the gain FP32_MAX at width 2.
 fn RmsNorm.forward(n: RmsNorm, x: [f32], gain: [f32]) -> RmsForward fails { Qwen3LayerError } {
     n.check()?
     layer_rows(x,n.width,0)?
@@ -70,19 +82,19 @@ fn RmsNorm.forward(n: RmsNorm, x: [f32], gain: [f32]) -> RmsForward fails { Qwen
     let inv = Vec.filled<f64>(rows,0.0)
     let y = zeros(x.len())
     for r in 0..rows {
-        let sq: f64 = 0.0
-        for j in 0..w {
-            let v = x[r*w+j].to_f64()
-            sq = sq+v*v
-        }
-        inv[r] = 1.0/std.f64.sqrt(sq/w.to_f64()+n.epsilon)
+        inv[r] = 1.0/std.f64.sqrt(layer_mean_square(x,r,w)+n.epsilon)
         for j in 0..w { y[r*w+j] = (x[r*w+j].to_f64()*inv[r]*gain[j].to_f64()).to_f32() }
     }
     RmsForward { norm: n, x: x.to_vec(), gain: gain.to_vec(), inv, y }
 }
 
-// With u = x*inv: dx = inv*(gain*dy - u*mean(u*gain*dy)) and dgain = the sum over rows of dy*u, in float64 and rounded once.
-// |dx| is at most (1+sqrt(width))*max|gain*dy|/sqrt(epsilon), so a tiny epsilon can give an input gradient past FP32.
+// With a = gain*dy, m = mean(x^2), s = m+epsilon and inv = 1/sqrt(s): dx = inv*(a - x*mean(x*a)/s), and dgain = the sum
+// over rows of dy*x*inv, in float64 and rounded once. dx is evaluated as inv*((a*m - x*mean(x*a))/s + a*(epsilon/s)), which
+// is the same real value, so that epsilon's share survives where s rounds to m in float64. For the row [2^20, 2^20] with
+// unit gains and dy = [2^75, 2^75] at epsilon 1e-6, the bracket cancels exactly and epsilon alone gives 2^15*1e-6 each, where
+// the form inv*(a - u*mean(u*a)) with u = x*inv returns zero. In exact arithmetic |dx| is at most
+// (1+sqrt(width))*max|gain*dy|/sqrt(epsilon). The FP32 gradient is infinite where the real value does not fit in FP32, such
+// as a zero row with unit gains and dy = FP32_MAX, or a row near zero with a tiny epsilon.
 fn RmsForward.backward(f: RmsForward, dy: [f32]) -> RmsGrads fails { Qwen3LayerError } {
     layer_length(dy,f.x.len(),5)?
     let w = f.norm.width
@@ -90,18 +102,22 @@ fn RmsForward.backward(f: RmsForward, dy: [f32]) -> RmsGrads fails { Qwen3LayerE
     let sums = Vec.filled<f64>(w,0.0)
     for r in 0..f.inv.len() {
         let inv = f.inv[r]
+        let m = layer_mean_square(f.x,r,w)
+        let s = m+f.norm.epsilon
+        let keep = f.norm.epsilon/s
         let dot: f64 = 0.0
         for j in 0..w {
             let i = r*w+j
-            dot = dot+f.x[i].to_f64()*inv*f.gain[j].to_f64()*dy[i].to_f64()
+            dot = dot+f.x[i].to_f64()*(f.gain[j].to_f64()*dy[i].to_f64())
         }
         let mean = dot/w.to_f64()
         for j in 0..w {
             let i = r*w+j
-            let unit = f.x[i].to_f64()*inv
+            let v = f.x[i].to_f64()
             let g = dy[i].to_f64()
-            sums[j] = sums[j]+g*unit
-            dx[i] = (inv*(f.gain[j].to_f64()*g-unit*mean)).to_f32()
+            let a = f.gain[j].to_f64()*g
+            sums[j] = sums[j]+g*(v*inv)
+            dx[i] = (inv*((a*m-v*mean)/s+a*keep)).to_f32()
         }
     }
     let dgain = zeros(w)
