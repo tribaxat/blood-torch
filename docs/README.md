@@ -35,6 +35,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [Worker notices](worker-notices.md) | List the licences, notices and DLLs a host must know before it ships a worker ([#150](https://github.com/tribaxat/blood-torch/issues/150)) |
 | [Configuration](configuration.md) | Choose a model shape or look up historical settings |
 | [Memory](memory.md) | Estimate or limit memory before training |
+| [Frozen Qwen3-4B memory](qwen3-memory.md) | Compare BF16 and FP32 base storage, check a 24 GiB budget and [compare peaks](qwen3-memory.md#comparing-peaks) for a proposed adapter workload |
 | [Snapshots](snapshots.md) | Save, resume or change a model file format |
 | [Release 0.6.2](release-0.6.2.md) | Upgrade from v0.6.1, above all if you use an imported GPT-2 model with text that is not plain ASCII |
 | [Release 0.6.1](release-0.6.1.md) | Upgrade from v0.6.0 and score held-out text on the GPU while training |
