@@ -1,0 +1,359 @@
+namespace bloodtorch
+
+// RMS norm and the gated SiLU feed-forward of the dense Qwen3 block (qwen3.blood, docs/qwen3.md#conventions), in FP32 on
+// the CPU, forward and backward. See docs/qwen3-layers.md. No Python or PyTorch is involved. The GPT path (kernels.blood,
+// layers.blood and the tape) is neither used nor changed.
+//
+// Norm: y = x/sqrt(mean(x^2)+epsilon)*gain over each row of `width` values, with no mean and no bias. A row is the hidden
+// state of one position, or one head of a query or key projection for the per-head norms q_norm and k_norm.
+// Feed-forward: down(silu(gate(x))*up(x)) with silu(z) = z/(1+exp(-z)) and no bias.
+// Feed-forward block: x + mlp(norm(x)). The residual adds to the stream as it was before the norm.
+
+@derive(Copy, Eq, Show)
+enum Qwen3LayerError {
+    // A width of zero or past QWEN3_MAX_SIZE, an epsilon that is not positive and finite, or a norm and a feed-forward of
+    // different widths.
+    Shape,
+    // An input that is empty or not a whole number of rows of `width` values. `input` is numbered as in Length.
+    Rows { input: u64, width: u64, actual: u64 },
+    // An input with another number of values: 0 the input rows, 1 the gain, 2 gate_proj, 3 up_proj, 4 down_proj, 5 the
+    // output gradient, 6 the residual added to a stream.
+    Length { input: u64, expected: u64, actual: u64 },
+    // A forward pass, given to backward, whose saved parts do not fit its shape and saved input: 1 the gain, 2 the row
+    // scales, 3 the output, 4 the gate projection, 5 the up projection, 6 their product, 7 the feed-forward input of a block
+    // against its norm output, 8 the block output. A saved input that is not whole rows is Rows with input 0.
+    Pass { part: u64, expected: u64, actual: u64 }
+}
+
+fn Qwen3LayerError.message(e: Qwen3LayerError) -> str {
+    match e {
+        .Shape => "a width or epsilon is not supported",
+        .Rows { input, width, actual } => "input ${input} has ${actual} values, not a whole positive number of rows of ${width}",
+        .Length { input, expected, actual } => "input ${input} has ${actual} values, expected ${expected}",
+        .Pass { part, expected, actual } => "saved part ${part} of the pass has ${actual} values, expected ${expected}",
+    }
+}
+
+priv fn layer_rows(x: [f32], width: u64, input: u64) fails { Qwen3LayerError } {
+    if x.len() == 0 || x.len()%width != 0 { fail Qwen3LayerError.Rows { input, width, actual: x.len() } }
+}
+
+priv fn layer_length(x: [f32], expected: u64, input: u64) fails { Qwen3LayerError } {
+    if x.len() != expected { fail Qwen3LayerError.Length { input, expected, actual: x.len() } }
+}
+
+priv fn layer_saved(actual: u64, expected: u64, part: u64) fails { Qwen3LayerError } {
+    if actual != expected { fail Qwen3LayerError.Pass { part, expected, actual } }
+}
+
+// The norm of rows of `width` values. epsilon is kept in float64, as in the descriptor, and added inside the square root.
+@derive(Copy, Eq, Show)
+struct RmsNorm { width: u64, epsilon: f64 }
+
+// input_layernorm, post_attention_layernorm and model.norm: one row per position.
+fn RmsNorm.hidden(c: Qwen3Config) -> RmsNorm { RmsNorm { width: c.hidden, epsilon: c.epsilon } }
+
+// q_norm and k_norm: one row per head of head_dim values, with the gain shared by every head. A projection
+// [rows, heads*head_dim] is then rows*heads rows.
+fn RmsNorm.head(c: Qwen3Config) -> RmsNorm { RmsNorm { width: c.head_dim, epsilon: c.epsilon } }
+
+fn RmsNorm.check(n: RmsNorm) fails { Qwen3LayerError } {
+    if !qwen3_size(n.width) { fail Qwen3LayerError.Shape }
+    if !std.f64.is_finite(n.epsilon) || n.epsilon <= 0.0 { fail Qwen3LayerError.Shape }
+}
+
+// What backward needs: the input, the gain, and 1/sqrt(mean(x^2)+epsilon) of each row in float64. y is the output.
+struct RmsForward { norm: RmsNorm, x: Vec<f32>, gain: Vec<f32>, inv: Vec<f64>, y: Vec<f32> }
+
+// Gradients of the input rows and of the gain, which adds up every row.
+struct RmsGrads { dx: Vec<f32>, dgain: Vec<f32> }
+
+// mean(x^2) of row r in float64. The square of an FP32 value is exact in float64 and cannot overflow there.
+priv fn layer_mean_square(x: [f32], r: u64, w: u64) -> f64 {
+    let sq: f64 = 0.0
+    for j in 0..w {
+        let v = x[r*w+j].to_f64()
+        sq = sq+v*v
+    }
+    sq/w.to_f64()
+}
+
+// The statistics are taken in float64, so that a row of values near the FP32 limit neither overflows when squared nor loses
+// its small entries, and each output is rounded to FP32 once. In exact arithmetic |y| is at most sqrt(width) times |gain|
+// for any accepted epsilon, and no float64 intermediate overflows for finite inputs. Rounding to nearest turns a float64
+// value into infinity only from FP32_MAX plus half its ulp (2^128 - 2^103) on, so a real value just above FP32_MAX can
+// round to FP32_MAX. The first output of the row [FP32_MAX, 0] with the gain FP32_MAX at width 2, sqrt(2)*FP32_MAX, is
+// infinite.
+fn RmsNorm.forward(n: RmsNorm, x: [f32], gain: [f32]) -> RmsForward fails { Qwen3LayerError } {
+    n.check()?
+    layer_rows(x,n.width,0)?
+    layer_length(gain,n.width,1)?
+    let w = n.width
+    let rows = x.len()/w
+    let inv = Vec.filled<f64>(rows,0.0)
+    let y = zeros(x.len())
+    for r in 0..rows {
+        inv[r] = 1.0/std.f64.sqrt(layer_mean_square(x,r,w)+n.epsilon)
+        for j in 0..w { y[r*w+j] = (x[r*w+j].to_f64()*inv[r]*gain[j].to_f64()).to_f32() }
+    }
+    RmsForward { norm: n, x: x.to_vec(), gain: gain.to_vec(), inv, y }
+}
+
+// The saved parts of a pass, which a caller can build or change, against its norm and its saved input: the norm, then
+// whole rows of x, then the gain, one scale per row and the output.
+fn RmsForward.check(f: RmsForward) fails { Qwen3LayerError } {
+    f.norm.check()?
+    layer_rows(f.x,f.norm.width,0)?
+    layer_saved(f.gain.len(),f.norm.width,1)?
+    layer_saved(f.inv.len(),f.x.len()/f.norm.width,2)?
+    layer_saved(f.y.len(),f.x.len(),3)?
+}
+
+// With a = gain*dy, Q = sum(x^2), D = sum(x*a), s = Q/width+epsilon and inv = 1/sqrt(s): dx = inv*(a - x*D/(width*s)),
+// and dgain = the sum over rows of dy*x*inv, in float64 and rounded once. Entry j of dx is evaluated as
+// inv*((a_j*Q_j - x_j*D_j)/(width*s) + a_j*(epsilon/s)), where Q_j and D_j leave out entry j. That is the same real value,
+// because the own term a_j*x_j^2 - x_j*x_j*a_j is zero, but the large entry's own square no longer absorbs the others:
+// for x = [2^40, 1], unit gains, dy = [2^120, 0] and epsilon 1e-6, dx_0 is 2^120*(1/2+epsilon)/s^1.5, about 1.414216, where
+// the form with the whole sums cancels to 2^1.5*epsilon. The float64 error of the bracket is a few ulps of the sum over the
+// other entries k of |x_k|*(|a_j*x_k| + |x_j*a_k|), so a value whose other entries cancel among themselves can still lose
+// digits. epsilon's share also survives where s rounds to Q/width: for the row [2^20, 2^20] with unit gains and
+// dy = [2^75, 2^75], the bracket cancels exactly and epsilon alone gives 2^15*1e-6 each, where the form
+// inv*(a - u*mean(u*a)) with u = x*inv returns zero. In exact arithmetic |dx| is at most
+// (1+sqrt(width))*max|gain*dy|/sqrt(epsilon), and no float64 intermediate overflows for finite inputs. Each result is
+// rounded once to nearest, so it is infinite from 2^128 - 2^103 on: a zero row with unit gains and dy = FP32_MAX gives
+// 1000*FP32_MAX at epsilon 1e-6, which is infinite, and FP32_MAX*(1+2^-31) at epsilon 1-2^-30, which rounds to FP32_MAX.
+// The pass and dy are checked before anything is computed.
+fn RmsForward.backward(f: RmsForward, dy: [f32]) -> RmsGrads fails { Qwen3LayerError } {
+    f.check()?
+    layer_length(dy,f.x.len(),5)?
+    let w = f.norm.width
+    let wide = w.to_f64()
+    let dx = zeros(f.x.len())
+    let sums = Vec.filled<f64>(w,0.0)
+    // Sums of x^2 and of x*a over the entries from j to the end of the row.
+    let later_sq = Vec.filled<f64>(w+1,0.0)
+    let later_dot = Vec.filled<f64>(w+1,0.0)
+    for r in 0..f.inv.len() {
+        let inv = f.inv[r]
+        let o = r*w
+        let s = layer_mean_square(f.x,r,w)+f.norm.epsilon
+        let keep = f.norm.epsilon/s
+        for t in 0..w {
+            let j = w-1-t
+            let v = f.x[o+j].to_f64()
+            later_sq[j] = later_sq[j+1]+v*v
+            later_dot[j] = later_dot[j+1]+v*(f.gain[j].to_f64()*dy[o+j].to_f64())
+        }
+        // The same sums over the entries before j.
+        let early_sq: f64 = 0.0
+        let early_dot: f64 = 0.0
+        for j in 0..w {
+            let v = f.x[o+j].to_f64()
+            let g = dy[o+j].to_f64()
+            let a = f.gain[j].to_f64()*g
+            let others_sq = early_sq+later_sq[j+1]
+            let others_dot = early_dot+later_dot[j+1]
+            sums[j] = sums[j]+g*(v*inv)
+            dx[o+j] = (inv*((a*others_sq-v*others_dot)/(wide*s)+a*keep)).to_f32()
+            early_sq = early_sq+v*v
+            early_dot = early_dot+v*a
+        }
+    }
+    let dgain = zeros(w)
+    for j in 0..w { dgain[j] = sums[j].to_f32() }
+    RmsGrads { dx, dgain }
+}
+
+// SiLU in float64. For z below about -709, exp(-z) is infinite and the result is -0.
+priv fn layer_silu(z: f64) -> f64 { z/(1.0+std.f64.exp(-z)) }
+
+// d/dz silu(z) = s*(1+z*(1-s)) with s = sigmoid(z). It is 0.5 at 0, goes to 1 for large z and to -0 for very negative z.
+priv fn layer_slope(z: f64) -> f64 {
+    let s = 1.0/(1.0+std.f64.exp(-z))
+    s*(1.0+z*(1.0-s))
+}
+
+// SiLU of an FP32 value, computed in float64 and rounded once. Finite for every finite z.
+fn gated_silu(z: f32) -> f32 { layer_silu(z.to_f64()).to_f32() }
+
+// The derivative of gated_silu, computed the same way. Finite for every finite z.
+fn gated_silu_slope(z: f32) -> f32 { layer_slope(z.to_f64()).to_f32() }
+
+// Each row of x [rows, inputs] through the [outputs, inputs] matrix w, as safetensors stores it. FP32 sums in input order.
+// gqa_dot and gqa_add are scalar loops: dot and add_scaled in kernels.blood handle whole groups of eight only.
+priv fn layer_project(x: [f32], w: [f32], inputs: u64, outputs: u64) -> Vec<f32> {
+    let rows = x.len()/inputs
+    let y = zeros(rows*outputs)
+    for r in 0..rows { for j in 0..outputs { y[r*outputs+j] = gqa_dot(x,r*inputs,w,j*inputs,inputs) } }
+    y
+}
+
+// For y = layer_project(x, w) and the float64 output gradient g [rows, outputs]: dx[r, i] += sum over o of g[r, o]*w[o, i],
+// in float64.
+priv fn layer_back_input(g: [f64], w: [f32], inputs: u64, outputs: u64, mut dx: [f64]) {
+    for r in 0..g.len()/outputs { for o in 0..outputs {
+        let e = g[r*outputs+o]
+        for i in 0..inputs { dx[r*inputs+i] = dx[r*inputs+i]+e*w[o*inputs+i].to_f64() }
+    } }
+}
+
+// The gradient of the [outputs, inputs] matrix of the same product: dw[o, i] = sum over rows of g[r, o]*x[r, i], summed in
+// float64 and rounded once.
+priv fn layer_back_weight(g: [f64], x: [f32], inputs: u64, outputs: u64) -> Vec<f32> {
+    let rows = x.len()/inputs
+    let dw = zeros(outputs*inputs)
+    let acc = Vec.filled<f64>(inputs,0.0)
+    for o in 0..outputs {
+        for i in 0..inputs { acc[i] = 0.0 }
+        for r in 0..rows {
+            let e = g[r*outputs+o]
+            for i in 0..inputs { acc[i] = acc[i]+e*x[r*inputs+i].to_f64() }
+        }
+        for i in 0..inputs { dw[o*inputs+i] = acc[i].to_f32() }
+    }
+    dw
+}
+
+// The gated feed-forward of one block. gate_proj and up_proj are [intermediate, hidden], down_proj [hidden, intermediate].
+@derive(Copy, Eq, Show)
+struct GatedMlp { hidden: u64, intermediate: u64 }
+
+fn GatedMlp.from_qwen3(c: Qwen3Config) -> GatedMlp { GatedMlp { hidden: c.hidden, intermediate: c.intermediate } }
+
+fn GatedMlp.check(m: GatedMlp) fails { Qwen3LayerError } {
+    if !qwen3_size(m.hidden) || !qwen3_size(m.intermediate) { fail Qwen3LayerError.Shape }
+}
+
+priv fn layer_weights(m: GatedMlp, gate: [f32], up: [f32], down: [f32]) fails { Qwen3LayerError } {
+    let n = m.hidden*m.intermediate
+    layer_length(gate,n,2)?
+    layer_length(up,n,3)?
+    layer_length(down,n,4)?
+}
+
+// What backward needs: the input, the gate and up projections [rows, intermediate] before the product, and the product
+// silu(gate)*up that enters down_proj. y [rows, hidden] is the output. The weights are not copied, so backward takes them again.
+struct MlpForward { mlp: GatedMlp, x: Vec<f32>, gate_out: Vec<f32>, up_out: Vec<f32>, act: Vec<f32>, y: Vec<f32> }
+
+// Gradients of the input and of the three matrices, in their stored layouts.
+struct MlpGrads { dx: Vec<f32>, dgate: Vec<f32>, dup: Vec<f32>, ddown: Vec<f32> }
+
+// Everything is checked before the first product.
+fn GatedMlp.forward(m: GatedMlp, x: [f32], gate: [f32], up: [f32], down: [f32]) -> MlpForward fails { Qwen3LayerError } {
+    m.check()?
+    layer_rows(x,m.hidden,0)?
+    layer_weights(m,gate,up,down)?
+    let g = layer_project(x,gate,m.hidden,m.intermediate)
+    let u = layer_project(x,up,m.hidden,m.intermediate)
+    let act = zeros(g.len())
+    // The SiLU and the product are taken in float64 and rounded once.
+    for i in 0..g.len() { act[i] = (layer_silu(g[i].to_f64())*u[i].to_f64()).to_f32() }
+    let y = layer_project(act,down,m.intermediate,m.hidden)
+    MlpForward { mlp: m, x: x.to_vec(), gate_out: g, up_out: u, act, y }
+}
+
+// The saved parts of a pass against its shape and its saved input: the shape, whole rows of x, then the gate and up
+// projections and their product [rows, intermediate] and the output [rows, hidden].
+fn MlpForward.check(f: MlpForward) fails { Qwen3LayerError } {
+    f.mlp.check()?
+    layer_rows(f.x,f.mlp.hidden,0)?
+    let inner = f.x.len()/f.mlp.hidden*f.mlp.intermediate
+    layer_saved(f.gate_out.len(),inner,4)?
+    layer_saved(f.up_out.len(),inner,5)?
+    layer_saved(f.act.len(),inner,6)?
+    layer_saved(f.y.len(),f.x.len(),3)?
+}
+
+// Pass the same weights as to the forward. The pass, the weights and dy are checked in that order before anything is
+// computed. The gradient of the product and those of the gate and up projections stay in float64, and every gradient is
+// summed in float64 and rounded once. For finite forward values no float64 intermediate overflows, so no NaN arises from
+// an overflowed intermediate times zero: a zero input gives exactly zero gradients for any finite dy. A result whose real
+// value passes FP32 rounds to infinity as in the norm.
+fn MlpForward.backward(f: MlpForward, gate: [f32], up: [f32], down: [f32], dy: [f32]) -> MlpGrads fails { Qwen3LayerError } {
+    f.check()?
+    let m = f.mlp
+    layer_weights(m,gate,up,down)?
+    layer_length(dy,f.y.len(),5)?
+    let h = m.hidden
+    let k = m.intermediate
+    let g = Vec.filled<f64>(dy.len(),0.0)
+    for i in 0..dy.len() { g[i] = dy[i].to_f64() }
+    let dact = Vec.filled<f64>(f.act.len(),0.0)
+    layer_back_input(g,down,k,h,mut dact)
+    let dg = Vec.filled<f64>(dact.len(),0.0)
+    let du = Vec.filled<f64>(dact.len(),0.0)
+    for i in 0..dact.len() {
+        let z = f.gate_out[i].to_f64()
+        du[i] = dact[i]*layer_silu(z)
+        dg[i] = dact[i]*f.up_out[i].to_f64()*layer_slope(z)
+    }
+    let wide = Vec.filled<f64>(f.x.len(),0.0)
+    layer_back_input(dg,gate,h,k,mut wide)
+    layer_back_input(du,up,h,k,mut wide)
+    let dx = zeros(f.x.len())
+    for i in 0..dx.len() { dx[i] = wide[i].to_f32() }
+    MlpGrads { dx, dgate: layer_back_weight(dg,f.x,h,k), dup: layer_back_weight(du,f.x,h,k), ddown: layer_back_weight(g,f.act,k,h) }
+}
+
+// The second half of a block: post_attention_layernorm, then the gated feed-forward, added to the stream before the norm.
+@derive(Copy, Eq, Show)
+struct Qwen3FeedForward { norm: RmsNorm, mlp: GatedMlp }
+
+fn Qwen3FeedForward.from_qwen3(c: Qwen3Config) -> Qwen3FeedForward { Qwen3FeedForward { norm: RmsNorm.hidden(c), mlp: GatedMlp.from_qwen3(c) } }
+
+fn Qwen3FeedForward.check(b: Qwen3FeedForward) fails { Qwen3LayerError } {
+    b.norm.check()?
+    b.mlp.check()?
+    if b.norm.width != b.mlp.hidden { fail Qwen3LayerError.Shape }
+}
+
+// The norm and feed-forward passes, and out = x + mlp(norm(x)) [rows, hidden].
+struct FeedForwardPass { block: Qwen3FeedForward, norm: RmsForward, mlp: MlpForward, out: Vec<f32> }
+
+// dx includes the residual: dy + the gradient through the norm. norm.dgain is the gain's gradient, mlp.dx that of the
+// normalized stream, and mlp.dgate, mlp.dup and mlp.ddown those of the matrices.
+struct FeedForwardGrads { dx: Vec<f32>, norm: RmsGrads, mlp: MlpGrads }
+
+// The shape, the rows, the gain and the three matrices are checked in that order, before the first product.
+fn Qwen3FeedForward.forward(b: Qwen3FeedForward, x: [f32], gain: [f32], gate: [f32], up: [f32], down: [f32]) -> FeedForwardPass fails { Qwen3LayerError } {
+    b.check()?
+    layer_rows(x,b.norm.width,0)?
+    layer_length(gain,b.norm.width,1)?
+    layer_weights(b.mlp,gate,up,down)?
+    let n = b.norm.forward(x,gain)?
+    let m = b.mlp.forward(n.y,gate,up,down)?
+    let out = zeros(x.len())
+    for i in 0..x.len() { out[i] = x[i]+m.y[i] }
+    FeedForwardPass { block: b, norm: n, mlp: m, out }
+}
+
+// The saved parts of a block pass: the block, a norm and feed-forward equal to its own (Shape otherwise), each of their
+// passes, then the feed-forward input against the norm output and the block output against the input.
+fn FeedForwardPass.check(f: FeedForwardPass) fails { Qwen3LayerError } {
+    f.block.check()?
+    if f.norm.norm != f.block.norm || f.mlp.mlp != f.block.mlp { fail Qwen3LayerError.Shape }
+    f.norm.check()?
+    f.mlp.check()?
+    layer_saved(f.mlp.x.len(),f.norm.y.len(),7)?
+    layer_saved(f.out.len(),f.norm.x.len(),8)?
+}
+
+// Pass the same matrices as to the forward. The pass, the matrices and dy are checked in that order before anything is
+// computed.
+fn FeedForwardPass.backward(f: FeedForwardPass, gate: [f32], up: [f32], down: [f32], dy: [f32]) -> FeedForwardGrads fails { Qwen3LayerError } {
+    f.check()?
+    layer_weights(f.block.mlp,gate,up,down)?
+    layer_length(dy,f.out.len(),5)?
+    let m = f.mlp.backward(gate,up,down,dy)?
+    let n = f.norm.backward(m.dx)?
+    let dx = zeros(dy.len())
+    for i in 0..dy.len() { dx[i] = dy[i]+n.dx[i] }
+    FeedForwardGrads { dx, norm: n, mlp: m }
+}
+
+// stream += delta: the residual of the attention half, whose output is added to the stream before its norm. A delta of
+// another length is refused before the first value is written, so the stream is left as it was.
+fn qwen3_residual_add(mut stream: [f32], delta: [f32]) fails { Qwen3LayerError } {
+    if delta.len() != stream.len() { fail Qwen3LayerError.Length { input: 6, expected: stream.len(), actual: delta.len() } }
+    for i in 0..stream.len() { stream[i] = stream[i]+delta[i] }
+}

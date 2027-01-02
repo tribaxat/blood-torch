@@ -4,6 +4,8 @@
 
 **No Qwen3 model loads or runs in BloodTorch yet.** There is no weight reader, tokenizer, FP32 or BF16 forward, CUDA path or worker support here. The reference computes one short sequence in float64 and is for checks only. It is native: no Python or PyTorch is used.
 
+FP32 building blocks for these conventions exist but no model uses them yet: [grouped-query attention](grouped-attention.md) and the [RMS norms and gated feed-forward](qwen3-layers.md).
+
 ## Source
 
 `Qwen/Qwen3-4B`, `config.json` at revision `1cfa9a7208912126459214e8b04321603b3df60c`. `Qwen3Config.qwen3_4b()` returns these values.

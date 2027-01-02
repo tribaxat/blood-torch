@@ -24,6 +24,7 @@ Start with the [project README](../README.md) for installation and the [project 
 | [BTP2 frozen base](btp2.md) | Write, load by path in bounded memory and identify a frozen GPT-2 base of several GB, and the refusals of a bad file ([#142](https://github.com/tribaxat/blood-torch/issues/142)) |
 | [Qwen3-4B descriptor](qwen3.md) | Write an importer or runtime for the dense Qwen3-4B text model: tensor names, shapes, conventions, refusals and a tiny generated reference. No such model runs yet ([#155](https://github.com/tribaxat/blood-torch/issues/155)) |
 | [Grouped-query attention](grouped-attention.md) | Compute causal attention with fewer key and value heads than query heads and the pinned Qwen3 rotary layout, forward and backward, on a whole sequence or an offset window ([#157](https://github.com/tribaxat/blood-torch/issues/157)) |
+| [Qwen3 norm and feed-forward](qwen3-layers.md) | Compute the RMS norms, the per-head query and key norms and the gated SiLU feed-forward of a dense Qwen3 block with its residual, forward and backward ([#156](https://github.com/tribaxat/blood-torch/issues/156)) |
 | [Classifier](classifier.md) | Train, save and reload a non-GPT model from its own package (0.5.0) |
 | [Compatibility matrix](compatibility.md) | Check which operators, dtypes and devices the v0.5 tensor API supports, its numerical limits and what it refuses (0.5.0) |
 | [Composable GPT example](composable-gpt.md#running-it-from-your-own-project) | Run the GPT and classifier examples from independent projects with `verify/examples.ps1` (0.5.0) |

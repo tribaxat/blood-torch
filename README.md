@@ -57,6 +57,7 @@ A [Vulkan backend](docs/vulkan.md) is in progress. So far it has the matrix prod
 | Choose a backend or model size | [Supported operations](docs/compatibility.md) · [CUDA tensors](docs/cuda-tensors.md) · [Backend contract and device choice](docs/backend.md) · [Conformance suite](docs/conformance.md) · [Model shapes](docs/configuration.md#model-shapes) |
 | Write an importer or runtime for Qwen3-4B | [Descriptor and tiny reference](docs/qwen3.md) (architecture and test target only, no Qwen3 model loads or runs yet) |
 | Compute attention with shared key and value heads and Qwen3 rotary positions | [Grouped-query attention](docs/grouped-attention.md) (FP32 CPU forward and backward, not used by any model yet) |
+| Compute Qwen3 RMS norms and the gated SiLU feed-forward | [Qwen3 norm and feed-forward](docs/qwen3-layers.md) (FP32 CPU forward and backward, not used by any model yet) |
 | Pair pictures with text for a host that trains on both | [Paired inputs](docs/paired-inputs.md) (input type and fixture only, no model reads it yet) |
 | Turn an image into patch embeddings | [Patch embedding](docs/patch-embedding.md) (CPU layer with gradients, no model reads it yet) |
 
