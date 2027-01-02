@@ -29,7 +29,19 @@ checkout containing scratch sources. The build preserves existing manifests.
 Keep tracked text in UTF-8. The [candidate check](../verify/candidate.ps1)
 validates the committed bytes and names a file with invalid encoding.
 
-[Staged module lists](../scripts/modules.ps1) specify the model shared with the parity fixture, the training modules used by both workers and the trainer, and the tensor modules for CUDA. The [worker build](../runtime/build.ps1) adds the worker-only modules. Test from empty staging directories after renaming a module so stale copies cannot mask an omission.
+### Staged module lists
+
+A root module joins a list only when a file that is already staged uses it. Otherwise it needs no entry. Test the builds below from empty staging directories after adding or renaming a module, so stale copies cannot mask an omission.
+
+| List | Staged by |
+| --- | --- |
+| `$modelModules` in [scripts/modules.ps1](../scripts/modules.ps1) | The Vulkan check and the optional parity fixture, and both workers and the CUDA trainer through the training list |
+| `$trainingModules` in the same file, which adds to the model list | Both workers and the CUDA trainer |
+| `$cudaTensorModules` in the same file | The CUDA worker and the CUDA trainer |
+| `$deviceModules` in the same file | The CPU worker only |
+| `$workerModules` in [runtime/build.ps1](../runtime/build.ps1): the training list, the worker-only modules, then the CUDA tensor list or the device list | Both workers |
+
+The [Vulkan build](../vulkan/build.ps1) takes the model list and names `adamw` and `stories` itself. It does not use the training list.
 
 ## Toolchain
 

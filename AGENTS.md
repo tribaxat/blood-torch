@@ -2,6 +2,7 @@
 
 Owner: tribaxat. BloodTorch trains GPTs in Blood on CPU or CUDA, as a library, a command-line trainer and JSON-lines workers.
 Work from the active checkout root. Before editing a directory, read its local guide.
+A limit given with a task, such as what you may edit or run, can only narrow what this guide allows. It never lifts an ask-first rule or a safety rule. Report what you could not run or change.
 
 | Scope | Local rules |
 | --- | --- |
@@ -45,7 +46,7 @@ Use these [project skills](docs/ai-setup.md) from the active checkout. The linke
 - [Code review](.agents/skills/bloodtorch-code-review/SKILL.md) for implementations, build scripts and tests.
 - [Documentation](.agents/skills/bloodtorch-docs/SKILL.md) for every change. Update the main README, changelog, affected guides, commands, examples and contracts in the same change or explain why they remain accurate.
 
-These describe the order of recurring work. They grant no permission.
+These describe the order of recurring work. They grant no permission. Work branch, release, handoff and measurements assume somebody who may push and run checks.
 
 - [Work branch](.agents/skills/bloodtorch-work-branch/SKILL.md) from the worktree to the merge and the cleanup.
 - [Measurements](.agents/skills/bloodtorch-measurements/SKILL.md) for benchmarks, PyTorch comparisons and checks on certain hardware.
@@ -74,7 +75,11 @@ Review independently of the implementation. Apply both reviews when scopes overl
 
 ## Easy to miss
 
-- **Adding or renaming a root module.** Update the shared [module lists](scripts/modules.ps1) or the worker-only list in `runtime/build.ps1`. Check both workers, the GPU trainer and the Vulkan check from empty staging directories. The root build cannot detect missing staged dependencies. The optional parity fixture uses only the model list.
+- **Adding or renaming a root module.**
+  - Add it to a list in [scripts/modules.ps1](scripts/modules.ps1), or to the worker-only list in `runtime/build.ps1`, only when a file that is already staged uses it. Otherwise it needs no entry.
+  - When you rename a module that is already in a list, change its old entry too. Staging fails on the missing file.
+  - The [staged module lists](docs/stack.md#staged-module-lists) say which builds stage each list. Build each of them from empty staging directories.
+  - The root build cannot detect missing staged dependencies.
 - **Changing the version.** It is stored in `package.blood`, `gpu/package.blood`, `vulkan/package.blood` and as `WORKER_VERSION` in `runtime/worker.blood`. `verify/candidate.ps1` checks for the exact value in the first two. `verify/worker_handshake.ps1` compares `WORKER_VERSION` with `package.blood`.
 - **Adding a file type.** `verify/candidate.ps1` checks committed files against the extension list, requires valid UTF-8 and rejects broken relative links in Markdown.
 - **Scratch programs.** Run `build.ps1 -CheckOnly` once to establish the ignored [package boundary](docs/stack.md#components) before direct compiler commands. Keep disposable sources under `runs/`.
