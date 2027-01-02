@@ -3,8 +3,11 @@ namespace bloodtorch
 // Tests of the RMS norm and the gated feed-forward of the dense Qwen3 block (qwen3_layers.blood). Bounds, fixed before the
 // first run: FP32 outputs against float64 references 1e-5, analytic directional derivatives against central differences
 // (step 1e-6) of the float64 references 1e-4, and two composed tiny blocks and the final norm against the descriptor
-// reference 1e-4. An output difference is divided by the larger of 1 and the reference value, a directional one by 1 plus
-// the sum of the absolute terms of the analytic value. A broken convention must move a value by more than 1e-3, and leaving
+// reference 1e-4. An output difference is divided by the larger of a floor and the absolute reference value (bl_gap_at).
+// The floor is 1, except for the feed-forward at input scale s, where it is max(1, s^2), so 16,777,216 at scale 4,096, and
+// for gradients against closed forms, where each is divided by its own closed-form value. A directional difference is
+// divided by 1 plus the sum of the absolute terms of the analytic value. A broken convention must move a value by more
+// than 1e-3, and leaving
 // out the query and key norms must move the first block by more than 1e-4, the bound of the descriptor's own counterexample.
 const BL_FORWARD: f64 = 0.00001
 const BL_DIRECTION: f64 = 0.0001
@@ -345,7 +348,31 @@ priv fn bl_norm_dx_late(x: [f64], gain: [f64], eps: f64, dy: [f64]) -> Vec<f64> 
     dx
 }
 
-test "block layers rms norm keeps epsilon in the input gradient of a row whose mean square absorbs it, and its FP32 results overflow only where the real values do" {
+// The input gradient in the form inv*((a*m - x*mean(x*a))/s + a*epsilon/s) with the whole sums m = mean(x^2) and
+// mean(x*a), in float64: the form in which a large entry's own square absorbs the smaller entries.
+priv fn bl_norm_dx_whole(x: [f64], gain: [f64], eps: f64, dy: [f64]) -> Vec<f64> {
+    let n = gain.len()
+    let dx = bl_zero(x.len())
+    for r in 0..x.len()/n {
+        let sq: f64 = 0.0
+        let dot: f64 = 0.0
+        for j in 0..n {
+            sq = sq+x[r*n+j]*x[r*n+j]
+            dot = dot+x[r*n+j]*gain[j]*dy[r*n+j]
+        }
+        let m = sq/n.to_f64()
+        let mean = dot/n.to_f64()
+        let s = m+eps
+        let inv = 1.0/std.f64.sqrt(s)
+        for j in 0..n {
+            let a = gain[j]*dy[r*n+j]
+            dx[r*n+j] = inv*((a*m-x[r*n+j]*mean)/s+a*(eps/s))
+        }
+    }
+    dx
+}
+
+test "block layers rms norm keeps epsilon and small entries in the input gradient of a row whose mean square absorbs them, and its FP32 results round to infinity only past FP32_MAX plus half an ulp" {
     let eps: f64 = 0.000001
     let n = RmsNorm { width: 2, epsilon: eps }
     // The row [2^20, 2^20] with unit gains and the output gradient [2^75, 2^75]. mean(x^2) = 2^40, and 2^40 + 1e-6 rounds
@@ -372,29 +399,58 @@ test "block layers rms norm keeps epsilon in the input gradient of a row whose m
     let late = bl_norm_dx_late(bl_wide(x),bl_wide(ones),eps,bl_wide(dy))
     assert late[0] == 0.0 && late[1] == 0.0
     assert bl_gap_at(g.dx,late,want) > BL_MOVED
-    // The output is infinite where its real value passes FP32: [FP32_MAX, 0] with the first gain FP32_MAX gives
-    // sqrt(2)*FP32_MAX. Half that gain gives a finite output that matches the float64 reference.
+    // The row [2^40, 1] with unit gains and dy = [2^120, 0]. mean(x^2) = 2^79 + 1/2 rounds to 2^79 in float64, so sums over
+    // the whole row lose the second entry. Closed forms with s = mean(x^2) + epsilon: dx_0 = dy_0*(x_1^2/2 + epsilon)/s^1.5,
+    // about 1.414216, and dx_1 = -x_1*x_0*dy_0/(2*s^1.5) = -2^40.5. Each is compared with its own value.
+    let p40 = std.f32.from_bits(0x53800000)
+    let p120 = std.f32.from_bits(0x7b800000)
+    assert p40.to_f64() == 1099511627776.0 && p120.to_f64() == p40.to_f64()*p40.to_f64()*p40.to_f64()
+    let tall: [f32] = [p40,1.0]
+    let pull: [f32] = [p120,0.0]
+    let gl = n.forward(tall,ones)?.backward(pull)?
+    let s = (p40.to_f64()*p40.to_f64()+1.0)/2.0+eps
+    let cube = s*std.f64.sqrt(s)
+    let first = p120.to_f64()*(0.5+eps)/cube
+    let second = -(p40.to_f64()*p120.to_f64()/2.0)/cube
+    assert std.f64.abs(first-1.414216) <= 0.000001
+    assert bl_finite(gl.dx) && gl.dx[0] > 0.0 && gl.dx[1] < 0.0
+    let kept = std.f64.max(std.f64.abs(gl.dx[0].to_f64()-first)/first,std.f64.abs(gl.dx[1].to_f64()-second)/std.f64.abs(second))
+    assert kept <= BL_FORWARD
+    // The form with sums over the whole row gives about 2^1.5*epsilon for dx_0, and the usual form gives zero.
+    let whole = bl_norm_dx_whole(bl_wide(tall),bl_wide(ones),eps,bl_wide(pull))
+    assert std.f64.abs(whole[0]-first)/first > BL_MOVED
+    assert std.f64.abs(bl_norm_dx_late(bl_wide(tall),bl_wide(ones),eps,bl_wide(pull))[0]-first)/first > BL_MOVED
+    // The output is infinite where its real value passes FP32 by more than half an ulp: [FP32_MAX, 0] with the first gain
+    // FP32_MAX gives sqrt(2)*FP32_MAX, positive infinity. Half that gain gives a finite output that matches the float64
+    // reference.
     let big = std.f32.from_bits(0x7f7fffff)
     let half = std.f32.from_bits(0x7effffff)
     assert half.to_f64()*2.0 == big.to_f64()
     let edge: [f32] = [big,0.0]
     let over: [f32] = [big,1.0]
     let fo = n.forward(edge,over)?
-    assert !std.f32.is_finite(fo.y[0]) && fo.y[0] > 0.0 && fo.y[1] == 0.0
+    assert fo.y[0] == std.f32.INFINITY && fo.y[1] == 0.0
     let fits: [f32] = [half,1.0]
     let fh = n.forward(edge,fits)?
     assert bl_finite(fh.y)
     assert bl_gap(fh.y,bl_norm(bl_wide(edge),bl_wide(fits),eps,0)) <= BL_FORWARD
-    // The input gradient of a zero row with unit gains is dy/sqrt(epsilon): infinite for dy = FP32_MAX, whose real value is
-    // 1000*FP32_MAX, and finite for dy = 1.
+    // The input gradient of a zero row with unit gains is dy/sqrt(epsilon): positive infinity for dy = FP32_MAX, whose real
+    // value is 1000*FP32_MAX, and finite for dy = 1.
     let zero = n.forward(zeros(2),ones)?
     let top: [f32] = [big,big]
     let gt = zero.backward(top)?
-    assert !std.f32.is_finite(gt.dx[0]) && !std.f32.is_finite(gt.dx[1])
+    assert gt.dx[0] == std.f32.INFINITY && gt.dx[1] == std.f32.INFINITY
     let gu = zero.backward(ones)?
     assert bl_gap(gu.dx,Vec.filled<f64>(2,1.0/std.f64.sqrt(eps))) <= BL_FORWARD
+    // At epsilon 1 - 2^-30 the real gradient FP32_MAX*(1 + 2^-31) passes FP32_MAX by less than half an ulp, so it rounds
+    // to FP32_MAX and stays finite.
+    let wide_eps = 1.0-1.0/1073741824.0
+    let loose = RmsNorm { width: 2, epsilon: wide_eps }
+    let gr = loose.forward(zeros(2),ones)?.backward(top)?
+    assert big.to_f64()/std.f64.sqrt(wide_eps) > big.to_f64()
+    assert gr.dx[0].to_bits() == big.to_bits() && gr.dx[1].to_bits() == big.to_bits()
     provide { std.sys.Host } {
-        std.sys.Stdio.write_out("measure layers norm absorbed epsilon max_rel=$absorbed bound=$BL_FORWARD\n")?
+        std.sys.Stdio.write_out("measure layers norm absorbed epsilon max_rel=$absorbed other_entry=$kept bound=$BL_FORWARD\n")?
     }
 }
 
@@ -491,7 +547,44 @@ test "block layers gated feed-forward matches a float64 reference and its direct
             if scale == 1.0 && part == 5 { assert bl_off(value,size,bl_slope(p,v,bl_wide(dy),12,20,c.epsilon,false,1)) > BL_MOVED }
         }
     }
+    // Hidden and intermediate widths 1, gate = up = 1, down = 2 and dy = FP32_MAX. The gradient of the product is
+    // 2*FP32_MAX, past FP32: in FP32 it would be infinite, and infinity times the zero gate and up values is NaN.
+    let big = std.f32.from_bits(0x7f7fffff)
+    let twice = big*2.0
+    let lost = twice*0.0
+    assert twice == std.f32.INFINITY && lost != lost
+    let single = GatedMlp { hidden: 1, intermediate: 1 }
+    let one: [f32] = [1.0]
+    let two: [f32] = [2.0]
+    let nothing: [f32] = [0.0]
+    let top: [f32] = [big]
+    // At x = 0 every gradient is exactly zero, and the feed-forward block with a unit gain returns dx = dy.
+    let gz = single.forward(nothing,one,one,two)?.backward(one,one,two,top)?
+    assert gz.dx[0] == 0.0 && gz.dgate[0] == 0.0 && gz.dup[0] == 0.0 && gz.ddown[0] == 0.0
+    let tiny_block = Qwen3FeedForward { norm: RmsNorm { width: 1, epsilon: c.epsilon }, mlp: single }
+    let bz = tiny_block.forward(nothing,one,one,one,two)?.backward(one,one,two,top)?
+    assert bz.dx[0].to_bits() == big.to_bits() && bz.norm.dx[0] == 0.0 && bz.norm.dgain[0] == 0.0
+    assert bz.mlp.dx[0] == 0.0 && bz.mlp.dgate[0] == 0.0 && bz.mlp.dup[0] == 0.0 && bz.mlp.ddown[0] == 0.0
+    // At x = 1 with up = 1/4 the input gradient 2*FP32_MAX/4*(silu'(1) + silu(1)), about 0.83*FP32_MAX, fits in FP32
+    // although the intermediate does not. The up_proj gradient 2*FP32_MAX*silu(1), about 1.46*FP32_MAX, does not fit and
+    // is positive infinity. Each finite one is compared with its closed form, relative to it.
+    let quarter: [f32] = [0.25]
+    let fq = single.forward(one,one,quarter,two)?
+    let gq = fq.backward(one,quarter,two,top)?
+    let sig = 1.0/(1.0+std.f64.exp(-1.0))
+    let silu_one = bl_sigmoid_times(1.0)
+    let slope_one = sig*(2.0-sig)
+    let want_dx = big.to_f64()*0.5*(slope_one+silu_one)
+    let want_dgate = big.to_f64()*0.5*slope_one
+    let want_ddown = big.to_f64()*silu_one*0.25
+    let steep = std.f64.abs(gq.dx[0].to_f64()-want_dx)/want_dx
+    steep = std.f64.max(steep,std.f64.abs(gq.dgate[0].to_f64()-want_dgate)/want_dgate)
+    steep = std.f64.max(steep,std.f64.abs(gq.ddown[0].to_f64()-want_ddown)/want_ddown)
+    assert bl_finite(gq.dx) && bl_finite(gq.dgate) && bl_finite(gq.ddown)
+    assert steep <= BL_FORWARD
+    assert gq.dup[0] == std.f32.INFINITY
     provide { std.sys.Host } {
+        std.sys.Stdio.write_out("measure layers mlp wide intermediate max_rel=$steep bound=$BL_FORWARD\n")?
         std.sys.Stdio.write_out("measure layers mlp max_rel forward=$forward bound=$BL_FORWARD\n")?
         std.sys.Stdio.write_out("measure layers mlp direction max_rel=$slope bound=$BL_DIRECTION\n")?
     }
@@ -700,7 +793,29 @@ priv fn bl_add_error(mut stream: [f32], delta: [f32]) -> Option<Qwen3LayerError>
     try { qwen3_residual_add(mut stream,delta)?; Option.None } catch { e => .Some(e) }
 }
 
-test "block layers refuse a bad width or epsilon, inputs that are not whole rows and weights or gradients of the wrong length before writing" {
+priv fn bl_rms_back_error(f: RmsForward, dy: [f32]) -> Option<Qwen3LayerError> {
+    try { let _ = f.backward(dy)?; Option.None } catch { e => .Some(e) }
+}
+
+priv fn bl_cut(v: [f32], cut: bool) -> Vec<f32> { if cut { v[0..v.len()-1].to_vec() } else { v.to_vec() } }
+
+priv fn bl_cut_wide(v: [f64], cut: bool) -> Vec<f64> { if cut { v[0..v.len()-1].to_vec() } else { v.to_vec() } }
+
+// A copy of a saved pass with the last value of one part cut off, numbered as in Qwen3LayerError.Pass with 0 the input. Any
+// other number copies the pass unchanged.
+priv fn bl_rms_cut(f: RmsForward, part: u64) -> RmsForward {
+    RmsForward { norm: f.norm, x: bl_cut(f.x,part == 0), gain: bl_cut(f.gain,part == 1), inv: bl_cut_wide(f.inv,part == 2), y: bl_cut(f.y,part == 3) }
+}
+
+priv fn bl_mlp_cut(f: MlpForward, part: u64) -> MlpForward {
+    MlpForward { mlp: f.mlp, x: bl_cut(f.x,part == 0), gate_out: bl_cut(f.gate_out,part == 4), up_out: bl_cut(f.up_out,part == 5), act: bl_cut(f.act,part == 6), y: bl_cut(f.y,part == 3) }
+}
+
+priv fn bl_block_copy(f: FeedForwardPass, block: Qwen3FeedForward, cut_out: bool) -> FeedForwardPass {
+    FeedForwardPass { block, norm: bl_rms_cut(f.norm,99), mlp: bl_mlp_cut(f.mlp,99), out: bl_cut(f.out,cut_out) }
+}
+
+test "block layers refuse a bad width or epsilon, inputs that are not whole rows, weights or gradients of the wrong length and saved passes that do not fit before writing" {
     let c = Qwen3Config.tiny()
     let n = RmsNorm.hidden(c)
     assert bl_check_error(n) == Option.None
@@ -733,6 +848,21 @@ test "block layers refuse a bad width or epsilon, inputs that are not whole rows
     let short: Option<Qwen3LayerError> = try { let _ = f.backward(x[0..23])?; Option.None } catch { e => .Some(e) }
     assert short == Option.Some(Qwen3LayerError.Length { input: 5, expected: 24, actual: 23 })
     assert bl_same(f.backward(x)?.dx,n.forward(x,gain)?.backward(x)?.dx)
+    // A saved pass whose parts do not fit is refused before backward reads them: a width-2 pass of one row with its input
+    // cut to one value, one row scale and a gradient of one value, then a gain, row scales or an output cut by one value,
+    // and an epsilon that is not accepted. The unchanged copy is accepted.
+    let pair = RmsNorm { width: 2, epsilon: eps }
+    let pf = pair.forward(x[0..2],gain[0..2])?
+    assert pf.inv.len() == 1
+    assert bl_rms_back_error(bl_rms_cut(pf,0),x[0..1]) == Option.Some(Qwen3LayerError.Rows { input: 0, width: 2, actual: 1 })
+    assert bl_rms_back_error(bl_rms_cut(pf,99),x[0..2]) == Option.None
+    assert bl_rms_back_error(bl_rms_cut(f,1),x) == Option.Some(Qwen3LayerError.Pass { part: 1, expected: 12, actual: 11 })
+    assert bl_rms_back_error(bl_rms_cut(f,2),x) == Option.Some(Qwen3LayerError.Pass { part: 2, expected: 2, actual: 1 })
+    assert bl_rms_back_error(bl_rms_cut(f,3),x) == Option.Some(Qwen3LayerError.Pass { part: 3, expected: 24, actual: 23 })
+    let loose = RmsForward { norm: RmsNorm { width: 12, epsilon: 0.0 }, x: f.x.clone(), gain: f.gain.clone(), inv: f.inv.clone(), y: f.y.clone() }
+    assert bl_rms_back_error(loose,x) == Option.Some(Qwen3LayerError.Shape)
+    // The pass is checked before the gradient.
+    assert bl_rms_back_error(bl_rms_cut(f,2),x[0..23]) == Option.Some(Qwen3LayerError.Pass { part: 2, expected: 2, actual: 1 })
     // The feed-forward: sizes, rows, then gate_proj, up_proj and down_proj. A transposed matrix has the same number of values
     // and cannot be told apart here.
     let m = GatedMlp.from_qwen3(c)
@@ -758,6 +888,16 @@ test "block layers refuse a bad width or epsilon, inputs that are not whole rows
     assert bl_mlp_back_error(mf,gate,up,down,x) == Option.None
     assert bl_mlp_back_error(mf,gate,up,down[0..200],x[0..23]) == Option.Some(Qwen3LayerError.Length { input: 4, expected: 240, actual: 200 })
     assert bl_mlp_back_error(mf,gate,up,down,x[0..23]) == Option.Some(Qwen3LayerError.Length { input: 5, expected: 24, actual: 23 })
+    // Saved feed-forward passes whose parts do not fit, checked before the matrices and the gradient: the input, the gate
+    // and up projections, their product and the output cut by one value, and a shape with another intermediate size.
+    assert bl_mlp_back_error(bl_mlp_cut(mf,99),gate,up,down,x) == Option.None
+    assert bl_mlp_back_error(bl_mlp_cut(mf,0),gate,up,down,x) == Option.Some(Qwen3LayerError.Rows { input: 0, width: 12, actual: 23 })
+    assert bl_mlp_back_error(bl_mlp_cut(mf,4),gate,up,down,x) == Option.Some(Qwen3LayerError.Pass { part: 4, expected: 40, actual: 39 })
+    assert bl_mlp_back_error(bl_mlp_cut(mf,5),gate,up,down,x) == Option.Some(Qwen3LayerError.Pass { part: 5, expected: 40, actual: 39 })
+    assert bl_mlp_back_error(bl_mlp_cut(mf,6),gate,up,down,x) == Option.Some(Qwen3LayerError.Pass { part: 6, expected: 40, actual: 39 })
+    assert bl_mlp_back_error(bl_mlp_cut(mf,3),none,up,down,x[0..1]) == Option.Some(Qwen3LayerError.Pass { part: 3, expected: 24, actual: 23 })
+    let narrow = MlpForward { mlp: GatedMlp { hidden: 12, intermediate: 16 }, x: mf.x.clone(), gate_out: mf.gate_out.clone(), up_out: mf.up_out.clone(), act: mf.act.clone(), y: mf.y.clone() }
+    assert bl_mlp_back_error(narrow,gate,up,down,x) == Option.Some(Qwen3LayerError.Pass { part: 4, expected: 32, actual: 40 })
     // The feed-forward block: norm and feed-forward of different widths, then rows, gain and matrices.
     let b = Qwen3FeedForward.from_qwen3(c)
     let apart = Qwen3FeedForward { norm: RmsNorm { width: 16, epsilon: eps }, mlp: m }
@@ -773,6 +913,16 @@ test "block layers refuse a bad width or epsilon, inputs that are not whole rows
     assert bl_block_back_error(bf,gate,up,down,x) == Option.None
     assert bl_block_back_error(bf,gate[0..12],up,down,x) == Option.Some(Qwen3LayerError.Length { input: 2, expected: 240, actual: 12 })
     assert bl_block_back_error(bf,gate,up,down,x[0..12]) == Option.Some(Qwen3LayerError.Length { input: 5, expected: 24, actual: 12 })
+    // Saved block passes: an unchanged copy, a block whose norm differs from the saved norm pass, a saved norm pass whose
+    // row scales are cut, a feed-forward pass of one row under a norm pass of two, and an output cut by one value.
+    assert bl_block_back_error(bl_block_copy(bf,b,false),gate,up,down,x) == Option.None
+    let other_eps = Qwen3FeedForward { norm: RmsNorm { width: 12, epsilon: 0.00001 }, mlp: m }
+    assert bl_block_back_error(bl_block_copy(bf,other_eps,false),gate,up,down,x) == Option.Some(Qwen3LayerError.Shape)
+    let scales_cut = FeedForwardPass { block: b, norm: bl_rms_cut(bf.norm,2), mlp: bl_mlp_cut(bf.mlp,99), out: bf.out.clone() }
+    assert bl_block_back_error(scales_cut,gate,up,down,x) == Option.Some(Qwen3LayerError.Pass { part: 2, expected: 2, actual: 1 })
+    let short_mlp = FeedForwardPass { block: b, norm: bl_rms_cut(bf.norm,99), mlp: m.forward(x[0..12],gate,up,down)?, out: bf.out.clone() }
+    assert bl_block_back_error(short_mlp,gate,up,down,x) == Option.Some(Qwen3LayerError.Pass { part: 7, expected: 24, actual: 12 })
+    assert bl_block_back_error(bl_block_copy(bf,b,true),gate,up,down,x) == Option.Some(Qwen3LayerError.Pass { part: 8, expected: 24, actual: 23 })
     // The residual of the attention half: a delta of another length leaves the stream as it was.
     let stream = bl_values(24,4)
     let before = stream.clone()
