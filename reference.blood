@@ -334,7 +334,8 @@ fn reference_check_model(text: str, model: [u8], tolerance: f32) -> ReferenceRep
     ref_verify(text,stored,s,tolerance)?
 }
 
-priv fn ref_verify(text: str, stored: StoredReference, s: TrainingState, tolerance: f32) -> ReferenceReport fails { ReferenceError } {
+// Fingerprints, header and every recaptured case, without the negative controls.
+priv fn ref_match(text: str, stored: StoredReference, s: TrainingState, tolerance: f32) -> Vec<ReferenceCase> fails { ReferenceError } {
     ref_supported(s,stored.context)?
     // The model file contains the merges, so name a tokenizer mismatch first.
     if stored.tokenizer != ref_hex(s.tok.identity()) { fail ReferenceError.Tokenizer }
@@ -343,6 +344,11 @@ priv fn ref_verify(text: str, stored: StoredReference, s: TrainingState, toleran
     let cases = ref_cases(s,stored.context)?
     if stored.cases.len() != cases.len() { fail ReferenceError.Case { item: std.num.min(stored.cases.len(),cases.len()) } }
     for i in 0..cases.len() { ref_compare(stored.cases[i],cases[i],i,tolerance)? }
+    cases
+}
+
+priv fn ref_verify(text: str, stored: StoredReference, s: TrainingState, tolerance: f32) -> ReferenceReport fails { ReferenceError } {
+    let cases = ref_match(text,stored,s,tolerance)?
     let report = ref_controls(s,stored.context,cases,std.f32.max(tolerance,REFERENCE_MARGIN))?
     if tolerance == 0.0 && text != ref_json(s,stored.context,cases) { fail ReferenceError.Format }
     report

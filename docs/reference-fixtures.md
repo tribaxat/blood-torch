@@ -97,6 +97,8 @@ and is then refused. For a state with averaged weights, the fixture and that fil
 both describe the average, stored as plain weights, so `predictor` records
 `"average":false`. The capture refuses learned memory, adapters,
 translation readouts and imported GPT-2 models. See [reference.blood](../reference.blood).
+The [portable preset](portable-preset.md#reference-trace) explains how to check
+a versioned BT03 export, whose header differs from the file that is fingerprinted.
 
 ## Negative controls
 

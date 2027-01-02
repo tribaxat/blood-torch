@@ -50,6 +50,7 @@ A [Vulkan backend](docs/vulkan.md) is in progress. So far it has the matrix prod
 | Train on my own text and resume later | [JSON-lines worker](runtime/README.md) · [Streaming](docs/stream.md) · [Snapshots](docs/snapshots.md) |
 | Check the architecture, token IDs and active readouts after loading a model | [Worker predictor descriptor](runtime/README.md#predictor-descriptor) |
 | Check another runtime against exact token IDs and logits | [Reference fixtures](docs/reference-fixtures.md) |
+| Train a fixed small model from scratch for a converter | [Portable preset](docs/portable-preset.md) |
 | Ship a worker and know its licences and notices | [Worker notices](docs/worker-notices.md) |
 | Use BloodTorch in a Blood package | [Install with the Scheduler grant](docs/library.md#install-from-github) · [One update](examples/one-step/main.blood) |
 | Build a model from layers | [Classifier](docs/classifier.md) · [GPT](docs/composable-gpt.md) · [Frozen GPT-2 for adapters](docs/gpt2-tape.md) · [LoRA adapters on it](docs/lora.md) · [BTP2 base of several GB](docs/btp2.md) · [Custom layer](docs/extending.md) |

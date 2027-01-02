@@ -69,7 +69,13 @@ priv fn resume_vectors(s: TrainingState) -> [ResumeVector; 3] {
 }
 
 fn checkpoint(s: TrainingState, resume: bool) -> Vec<u8> {
-    let info = s.snapshot(resume,128,8,!s.g.legacy())
+    snapshot_bytes(s,s.snapshot(resume,128,8,!s.g.legacy()))
+}
+
+// One in-memory writer for every family. `info` selects the magic, the header
+// fields and which vectors follow the weights.
+priv fn snapshot_bytes(s: TrainingState, info: Snapshot) -> Vec<u8> {
+    let resume = info.resume
     let b = std.bytes.Bytes.with_capacity(info.length())
     snapshot_prefix(s,info,mut b)
     for w in snapshot_weights(s,resume) { b.push_u32_le(w.to_bits()) }

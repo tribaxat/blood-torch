@@ -94,6 +94,7 @@ No single local command matches CI. `build.ps1` covers its library step. Select 
 | Library API | [Library guide](library.md) |
 | Paired image and text inputs, preprocessing version 1 | [Paired inputs](paired-inputs.md) |
 | Reference tokens, logits and continuations, version 1 | [Reference fixtures](reference-fixtures.md) |
+| Portable scratch-training preset, version 1 | [Portable preset](portable-preset.md) |
 | Patch embedding, patch order and position tables | [Patch embedding](patch-embedding.md) |
 
 ## Boundaries
